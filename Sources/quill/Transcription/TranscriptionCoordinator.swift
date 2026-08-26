@@ -1,0 +1,272 @@
+import FluidAudio
+import Foundation
+
+/// Post-recording pipeline: a serial queue of session folders to transcribe.
+/// mic.caf → "me", system.caf → "them"; each track's segments are shifted by
+/// its start offset, merged by timestamp, and written as transcript.json
+/// (canonical) plus transcript.md (readable). The filesystem is the queue —
+/// `resumePending()` rescans at launch, so a crash or quit mid-transcription
+/// just retries on next run. Failures append to the session's transcribe.log
+/// and never block later jobs.
+actor TranscriptionCoordinator {
+    enum Status: Sendable {
+        case idle
+        case transcribing(session: String, queued: Int)
+        case failed(session: String)
+    }
+
+    private var queue: [URL] = []
+    private var draining = false
+    private var engine: TranscriptionEngine?
+    private var diarizer: SpeakerDiarizer?
+    private var lastFailure: String?
+    private var statusHandler: (@Sendable (Status) -> Void)?
+
+    func setStatusHandler(_ handler: @escaping @Sendable (Status) -> Void) {
+        statusHandler = handler
+    }
+
+    /// Queue a finished session. With transcription disabled in config, the
+    /// on_stop hook still fires — it just gets an untranscribed folder.
+    func enqueue(_ sessionDir: URL) {
+        guard Config.transcriptionEnabled() else {
+            runHook(for: sessionDir)
+            return
+        }
+        queue.append(sessionDir)
+        drainIfIdle()
+    }
+
+    /// Scan the recordings root for sessions that finished (meta.json exists)
+    /// but were never transcribed. Folder names sort chronologically, so
+    /// oldest-first is a name sort.
+    func resumePending(root: URL) {
+        guard Config.transcriptionEnabled() else { return }
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil
+        ) else { return }
+
+        let fm = FileManager.default
+        let pending = entries
+            .filter {
+                fm.fileExists(atPath: $0.appendingPathComponent("meta.json").path)
+                    && !fm.fileExists(atPath: $0.appendingPathComponent("transcript.json").path)
+            }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for dir in pending where !queue.contains(dir) {
+            queue.append(dir)
+        }
+        if !pending.isEmpty {
+            FileHandle.standardError.write(Data(
+                "resuming \(pending.count) untranscribed session(s)\n".utf8
+            ))
+        }
+        drainIfIdle()
+    }
+
+    // MARK: -
+
+    private func drainIfIdle() {
+        guard !draining, !queue.isEmpty else { return }
+        draining = true
+        lastFailure = nil
+        Task { await drain() }
+    }
+
+    private func drain() async {
+        while !queue.isEmpty {
+            let dir = queue.removeFirst()
+            publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
+            do {
+                try await transcribe(dir)
+                notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
+                runHook(for: dir)
+            } catch {
+                log(dir, "transcription failed: \(error)")
+                lastFailure = dir.lastPathComponent
+                notifyUser(
+                    title: "quill — transcription failed",
+                    body: "\(dir.lastPathComponent) — see transcribe.log"
+                )
+            }
+        }
+        await engine?.release()
+        engine = nil
+        diarizer?.release()
+        diarizer = nil
+        publish(lastFailure.map { .failed(session: $0) } ?? .idle)
+        draining = false
+        // An enqueue that landed between the loop exiting and the release
+        // finishing would otherwise sit until the next enqueue.
+        drainIfIdle()
+    }
+
+    private func transcribe(_ dir: URL) async throws {
+        let meta = try SessionMeta.read(from: dir)
+        let engine = try await preparedEngine()
+
+        // Diarize the system track first (when enabled and present) so its
+        // segments carry speaker labels during merging. Failure degrades to
+        // the plain "them" label rather than failing the transcript.
+        var labeler: SpeakerLabeler?
+        if Config.diarizationEnabled(),
+            let systemTrack = meta.tracks.first(where: { $0.speaker == "them" })
+        {
+            let audio = dir.appendingPathComponent(systemTrack.file)
+            if FileManager.default.fileExists(atPath: audio.path) {
+                do {
+                    log(dir, "diarizing \(systemTrack.file)")
+                    let diarizer =
+                        self.diarizer
+                        ?? SpeakerDiarizer(
+                            threshold: Config.diarizationThreshold()
+                                ?? SpeakerDiarizer.meetingThreshold)
+                    self.diarizer = diarizer
+                    let result = try await diarizer.diarize(audio)
+                    let built = SpeakerLabeler(result: result, registry: SpeakerRegistry())
+                    try built.writeSidecar(to: dir)
+                    labeler = built
+                    log(dir, "diarization: \(built.labelSummary)")
+                } catch {
+                    log(dir, "diarization failed (continuing with plain labels): \(error)")
+                }
+            }
+        }
+
+        var merged: [Transcript.Segment] = []
+        for track in meta.tracks {
+            let audio = dir.appendingPathComponent(track.file)
+            guard FileManager.default.fileExists(atPath: audio.path) else {
+                log(dir, "skipping missing track \(track.file)")
+                continue
+            }
+            log(dir, "transcribing \(track.file) (\(engine.name))")
+            // One bad track (empty, truncated) shouldn't cost us the other's
+            // transcript — log it and keep going.
+            let segments: [TranscriptSegment]
+            do {
+                segments = try await engine.transcribe(audio)
+            } catch {
+                log(dir, "skipping \(track.file): \(error)")
+                continue
+            }
+            let offset = TimeInterval(track.offsetMs) / 1000
+            merged += segments.map { seg in
+                let speaker: String
+                if track.speaker == "them", let labeler {
+                    speaker = labeler.label(start: seg.start, end: seg.end) ?? track.speaker
+                } else {
+                    speaker = track.speaker
+                }
+                return Transcript.Segment(
+                    speaker: speaker,
+                    start_ms: Int((seg.start + offset) * 1000),
+                    end_ms: Int((seg.end + offset) * 1000),
+                    text: seg.text
+                )
+            }
+        }
+        merged.sort { $0.start_ms < $1.start_ms }
+
+        let transcript = Transcript(
+            engine: engine.name,
+            model: engine.model,
+            created_at: ISO8601DateFormatter().string(from: Date()),
+            segments: merged
+        )
+        try transcript.write(to: dir)
+        log(dir, "done — \(merged.count) segments")
+    }
+
+    private func preparedEngine() async throws -> TranscriptionEngine {
+        if let engine { return engine }
+        let configured = Config.transcriptionEngine()
+        let version = ParakeetEngine.version(forConfigured: configured)
+        if version == nil {
+            FileHandle.standardError.write(Data(
+                "warning: unknown transcription engine \"\(configured)\" — using parakeet\n".utf8
+            ))
+        }
+        let engine = ParakeetEngine(version: version ?? .v3)
+        try await engine.prepare()
+        self.engine = engine
+        return engine
+    }
+
+    /// Fires the configured on_stop shell command with the session directory
+    /// as its sole argument, after the transcript exists (or immediately after
+    /// recording when transcription is disabled).
+    private func runHook(for dir: URL) {
+        guard let cmd = Config.onStop() else { return }
+        let task = Process()
+        task.launchPath = "/bin/sh"
+        task.arguments = ["-c", "\(cmd) \"$0\"", dir.path]
+        do {
+            try task.run()
+        } catch {
+            log(dir, "on_stop hook failed to launch: \(error)")
+        }
+    }
+
+    private func log(_ dir: URL, _ message: String) {
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+        let url = dir.appendingPathComponent("transcribe.log")
+        if let handle = FileHandle(forWritingAtPath: url.path) {
+            handle.seekToEndOfFile()
+            handle.write(Data(line.utf8))
+            try? handle.close()
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
+    }
+
+    private func publish(_ status: Status) {
+        statusHandler?(status)
+    }
+}
+
+/// The slice of meta.json the coordinator needs: which files exist, who they
+/// represent, and how far each track started after the earliest one.
+private struct SessionMeta {
+    struct Track {
+        let file: String
+        let speaker: String
+        let offsetMs: Int
+    }
+
+    let tracks: [Track]
+
+    enum MetaError: Error, CustomStringConvertible {
+        case unreadable(URL)
+
+        var description: String {
+            switch self {
+            case .unreadable(let url): return "can't parse \(url.path)"
+            }
+        }
+    }
+
+    static func read(from dir: URL) throws -> SessionMeta {
+        let url = dir.appendingPathComponent("meta.json")
+        guard
+            let data = try? Data(contentsOf: url),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let files = json["files"] as? [String: String]
+        else { throw MetaError.unreadable(url) }
+
+        // Sessions recorded before offsets were captured default to 0 —
+        // tracks start within tens of milliseconds of each other anyway.
+        let offsets = json["start_offset_ms"] as? [String: Int] ?? [:]
+        var tracks: [Track] = []
+        if let mic = files["mic"] {
+            tracks.append(Track(file: mic, speaker: "me", offsetMs: offsets["mic"] ?? 0))
+        }
+        if let system = files["system"] {
+            tracks.append(Track(file: system, speaker: "them", offsetMs: offsets["system"] ?? 0))
+        }
+        return SessionMeta(tracks: tracks)
+    }
+}
+
+// Transcript moved to Transcription/Transcript.swift so `quill speakers`
+// can read and rewrite it.

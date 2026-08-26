@@ -1,0 +1,10 @@
+.build/
+.DS_Store
+
+# Local agent scaffolding: keep out of shared remotes
+AGENTS.md
+CLAUDE.md
+.claude/
+.grok/
+.mcp.json
+.commitmsg
