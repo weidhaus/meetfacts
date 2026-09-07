@@ -36,8 +36,8 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 
 | File | Contents |
 |---|---|
-| `mic.caf` | your side (default input device, AAC) |
-| `system.caf` | everything the Mac played — the other side of the call (AAC) |
+| `mic.caf` | your side (LPCM while recording, AAC once stopped) |
+| `system.caf` | everything the Mac played — the other side of the call (same) |
 | `meta.json` | start/end timestamps, duration, per-track start offsets |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
@@ -45,9 +45,16 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 
 Two tracks on purpose: speech models do better on clean single-source audio,
 and mic-vs-system is free two-party diarization — `me` vs `them` with no
-speaker-identification model. CAF on purpose: unlike m4a, it needs no
-finalization pass — if the process dies mid-meeting, everything already
-written is still readable.
+speaker-identification model.
+
+CAF on purpose, and **LPCM while recording**: AAC keeps its packet boundaries
+in a chunk written only when the file is closed, so a recording interrupted
+mid-meeting is undecodable — the audio sits on disk and no tool can read it.
+LPCM has a fixed frame size, so any prefix of the file reads back fine. On a
+clean stop the tracks are compressed to AAC (roughly 50x smaller) *after*
+meta.json is written, so a failure there costs disk space rather than the
+recording. A session interrupted before meta.json exists is rebuilt from the
+tracks on next launch, marked `"recovered": true` with unknown track offsets.
 
 ## Transcription
 
@@ -93,7 +100,18 @@ Optional, at `~/.config/quill/config.json`:
 ```
 
 - `recordings_dir` — where sessions land. Resolution order: `--out` flag >
-  config > `~/Recordings`.
+  config > `~/Recordings`. Set it without editing JSON:
+
+  ```sh
+  quill config                                    # show current settings
+  quill config --recordings-dir ~/Meetings        # change where sessions save
+  quill install --launch-at-login --out ~/Meetings
+  ```
+
+  The directory is created and checked for writability when you set it, rather
+  than failing at the start of a meeting. `install --out` writes to the config
+  file rather than baking a path into the LaunchAgent, so changing it later is
+  one command plus a restart.
 - `transcription.enabled` — set `false` to just record.
 - `mic_voice_processing` — Apple's echo cancellation on the mic (default off).
   Set `true` when recording meetings through the speakers, so playback doesn't
@@ -128,6 +146,25 @@ quill install --uninstall
 - **FluidAudio / Parakeet** — on-device Core ML transcription
 - **NSStatusItem** — the whole UI
 
+## Credits
+
+Models are downloaded from Hugging Face on first use and are not redistributed
+here. Parakeet TDT 0.6B (v2/v3) is by **NVIDIA**, used under
+[CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). Speaker diarization
+derives from **pyannote** `speaker-diarization-community-1` (segmentation by
+Plaquet & Bredin; WeSpeaker embeddings by Wang et al.), also CC-BY-4.0. Both
+were converted to Core ML by [FluidInference](https://github.com/FluidInference/FluidAudio).
+
+Third-party code licences are in [NOTICE](NOTICE); model weight terms are in
+[MODELS.md](MODELS.md).
+
+## Disk while recording
+
+Tracks are uncompressed until you stop, so a meeting needs roughly **15 MB per
+minute** transiently — about 1.3 GB for 90 minutes — dropping to ~25 MB once
+compressed. That is the price of a recording that survives a crash, and it is
+the right trade for the one artifact you cannot re-create.
+
 ## Gotchas
 
 - A global tap records *everything* the Mac plays — notification dings,
@@ -139,3 +176,17 @@ quill install --uninstall
   "parakeet-v2"` pins the English-only v2 model.
 - The binary embeds its Info.plist (`__TEXT,__info_plist`) so TCC can
   attribute permissions to quill itself when running as a LaunchAgent.
+
+## Licence
+
+[Functional Source License 1.1, Apache 2.0 future licence](LICENSE)
+(`FSL-1.1-ALv2`). Read it, build it, run it — personally or commercially,
+inside your company, in client work. The one thing it forbids is shipping a
+competing product built on it. Each release converts to the plain Apache
+License 2.0 two years after it is published.
+
+Commit `f1c28eb` predates this change and was published under the MIT
+Licence. It stays MIT: anyone may fork from that commit under those terms.
+
+Third-party code licences are in [NOTICE](NOTICE). Model weight terms — and
+what CC-BY-4.0 obliges us to credit — are in [MODELS.md](MODELS.md).

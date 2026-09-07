@@ -7,7 +7,7 @@ struct Quill: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, Install.self, Speakers.self, Diarize.self],
+        subcommands: [Run.self, Doctor.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
         defaultSubcommand: Run.self
     )
 }
@@ -22,8 +22,9 @@ struct Run: ParsableCommand {
     var out: String?
 
     func run() throws {
-        // ArgumentParser invokes run() on the main thread; promote that fact
-        // to the type system so AppKit calls are cleanly isolated.
+        // Synchronous entry on purpose — see RunBlocking.swift. Awaiting
+        // runMain instead would put NSApplication.run() inside a Task, which
+        // leaves the main dispatch queue undrained for the life of the daemon.
         try MainActor.assumeIsolated { try runMain() }
     }
 
@@ -57,6 +58,52 @@ struct Run: ParsableCommand {
             "quill up · recordings → \(root.path) · ^C to quit\n".utf8
         ))
         app.run()
+    }
+}
+
+struct ConfigCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "config",
+        abstract: "Show settings, or set where recordings are saved."
+    )
+
+    @Option(name: .long, help: "Set the recordings directory and save it to the config file.")
+    var recordingsDir: String?
+
+    func run() throws {
+        if let dir = recordingsDir {
+            let expanded = (dir as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded, isDirectory: true)
+
+            // Create it now rather than failing at the start of a meeting.
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            guard FileManager.default.isWritableFile(atPath: url.path) else {
+                FileHandle.standardError.write(Data("not writable: \(url.path)\n".utf8))
+                throw ExitCode(1)
+            }
+
+            // Store the path as given, tilde and all, so it still points at the
+            // right place if the home directory ever moves.
+            try Config.set("recordings_dir", to: dir)
+            print("recordings_dir = \(dir)")
+            print("  resolves to: \(url.path)")
+            print()
+            print("Restart the daemon to pick it up:")
+            print("  launchctl kickstart -k gui/$UID/com.digimata.quill")
+            return
+        }
+
+        let file = Config.load()
+        print("config: \(Config.path.path)\(file == nil ? "  (not present)" : "")")
+        print()
+        let configured = Config.recordingsDir()
+        print("  recordings_dir     \(configured?.path ?? Config.defaultRoot.path)  (\(configured == nil ? "default" : "config"))")
+        print("  transcription      \(Config.transcriptionEnabled() ? "on" : "off")")
+        print("  engine             \(Config.transcriptionEngine())")
+        print("  diarization        \(Config.diarizationEnabled() ? "on" : "off")")
+        print("  on_stop            \(Config.onStop() ?? "—")")
+        print()
+        print("`--out` on `quill run` overrides recordings_dir for that run.")
     }
 }
 
