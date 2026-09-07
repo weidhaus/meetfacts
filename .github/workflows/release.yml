@@ -1,0 +1,96 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build arm64 macOS binary
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: swift version
+        run: swift --version
+
+      - name: cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: build
+        run: swift build -c release --arch arm64
+
+      - name: selftest
+        run: swift run -c release --arch arm64 quill selftest
+
+      - name: smoke — daemon must start, not trap
+        run: |
+          set -u
+          BIN=.build/arm64-apple-macosx/release/quill
+          "$BIN" run > smoke.log 2>&1 &
+          PID=$!
+          sleep 10
+          # SIGINT is handled on DispatchQueue.main. If the daemon ever goes
+          # back to entering NSApplication.run() from inside a Task, the main
+          # queue stops draining, this handler never fires, and the process has
+          # to be SIGKILLed — which is exactly how the hotkey bug presented.
+          kill -INT $PID 2>/dev/null || true
+          sleep 5
+          if kill -0 $PID 2>/dev/null; then
+            cat smoke.log
+            kill -9 $PID 2>/dev/null || true
+            echo "::error::daemon ignored SIGINT — main dispatch queue is not draining"
+            exit 1
+          fi
+          wait $PID; CODE=$?
+          cat smoke.log
+          grep -q "shutting down" smoke.log || { echo "::error::SIGINT handler never ran"; exit 1; }
+          # 133 = 128 + SIGTRAP. A Swift runtime precondition failing at
+          # startup (wrong actor isolation, bad force-unwrap) lands here, and
+          # a crash-looping LaunchAgent is invisible until a user reports it.
+          if [ "$CODE" -eq 133 ]; then
+            echo "::error::quill SIGTRAPped at startup"
+            exit 1
+          fi
+          grep -q "quill up" smoke.log || { echo "::error::daemon never reached its run loop"; exit 1; }
+          echo "startup ok (exit $CODE)"
+
+      - name: stage
+        run: |
+          BIN=.build/arm64-apple-macosx/release/quill
+          file "$BIN"
+          mkdir -p dist
+          cp "$BIN" dist/quill
+
+      - name: strip
+        run: strip -x dist/quill
+
+      - name: package
+        run: |
+          cd dist
+          tar -czf quill-macos-arm64.tar.gz quill
+          shasum -a 256 quill-macos-arm64.tar.gz > quill-macos-arm64.tar.gz.sha256
+          ls -lh
+
+      - name: release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            dist/quill-macos-arm64.tar.gz
+            dist/quill-macos-arm64.tar.gz.sha256
+          generate_release_notes: true
+          fail_on_unmatched_files: true

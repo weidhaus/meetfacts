@@ -5,7 +5,7 @@ import Foundation
 /// mono. Buffers stream straight to disk — nothing is held in memory, so
 /// session length is unbounded.
 ///
-/// With voice processing on (the default), Apple's echo canceller subtracts
+/// With voice processing on (opt-in via `mic_voice_processing`), Apple's echo canceller subtracts
 /// speaker playback from the mic so the system track doesn't bleed into the
 /// mic track. VoiceProcessingIO is a duplex unit, not an input effect: it
 /// needs a rendered output path and one explicit mono client format on both
@@ -28,12 +28,36 @@ final class MicRecorder: @unchecked Sendable {
     }
 
     private var engine = AVAudioEngine()
-    private var file: AVAudioFile?
     private var url: URL?
     private(set) var isRecording = false
+
+    /// `file` and `firstBufferAt` are the only state shared between the main
+    /// thread and the audio tap callback, so they live behind this lock. The
+    /// tap already writes to disk and allocates, so it is not a real-time-safe
+    /// path to begin with and a lock costs nothing it wasn't already paying.
+    private let lock = NSLock()
+    private var _file: AVAudioFile?
+    private var _firstBufferAt: Date?
+
+    private var file: AVAudioFile? {
+        get { lock.lock(); defer { lock.unlock() }; return _file }
+        set { lock.lock(); defer { lock.unlock() }; _file = newValue }
+    }
+
     /// Wall-clock time of the first captured buffer — the track's true start,
     /// used to offset-align the two tracks' transcript timestamps.
-    private(set) var firstBufferAt: Date?
+    private(set) var firstBufferAt: Date? {
+        get { lock.lock(); defer { lock.unlock() }; return _firstBufferAt }
+        set { lock.lock(); defer { lock.unlock() }; _firstBufferAt = newValue }
+    }
+
+    /// Stamp the first buffer's arrival exactly once, without racing a second
+    /// callback that read nil at the same moment.
+    private func markFirstBuffer() {
+        lock.lock()
+        defer { lock.unlock() }
+        if _firstBufferAt == nil { _firstBufferAt = Date() }
+    }
 
     // Liveness check state (voice-processing path only). Written from the tap
     // callback, read on main when deciding to fall back.
@@ -100,10 +124,18 @@ final class MicRecorder: @unchecked Sendable {
             throw RecorderError.formatUnsupported(inputFormat)
         }
 
+        // 16-bit LPCM, not AAC. AAC in CAF stores packet boundaries in a
+        // `pakt` chunk written only on close, so a recording interrupted
+        // mid-meeting is undecodable — verified: CoreAudio and ffmpeg both
+        // refuse one. LPCM has a fixed frame size, so any prefix of the file
+        // reads back fine. Compressed on clean stop; see Transcode.swift.
         let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: monoFormat.sampleRate,
             AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
         ]
         do {
             file = try AVAudioFile(
@@ -153,7 +185,7 @@ final class MicRecorder: @unchecked Sendable {
         let checkFrames = Int(format.sampleRate)
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
             guard let self, let file = self.file else { return }
-            if self.firstBufferAt == nil { self.firstBufferAt = Date() }
+            self.markFirstBuffer()
 
             if !self.livenessSettled {
                 let frames = Int(buffer.frameLength)
@@ -192,7 +224,7 @@ final class MicRecorder: @unchecked Sendable {
         }
         input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
             guard let self, let file = self.file else { return }
-            if self.firstBufferAt == nil { self.firstBufferAt = Date() }
+            self.markFirstBuffer()
             guard let mono = AVAudioPCMBuffer(
                 pcmFormat: monoFormat,
                 frameCapacity: buffer.frameCapacity

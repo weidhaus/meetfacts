@@ -20,16 +20,18 @@ struct Transcript: Codable {
         return try JSONDecoder().decode(Transcript.self, from: data)
     }
 
-    /// Write transcript.json and render transcript.md. Both writes are atomic
-    /// (temp file + rename), so a partially written transcript never exists on
-    /// disk — resumePending treats presence of transcript.json as "done".
+    /// Render transcript.md, then write transcript.json. Both writes are atomic
+    /// (temp file + rename), and the order matters: resumePending treats the
+    /// presence of transcript.json as "done", so it is written last. Reversed,
+    /// a crash between the two writes leaves a session that is never retried
+    /// and never gets its markdown.
     func write(to dir: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(self)
-            .write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
+        let json = try encoder.encode(self)
         try Data(rendered(title: dir.lastPathComponent).utf8)
             .write(to: dir.appendingPathComponent("transcript.md"), options: .atomic)
+        try json.write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
     }
 
     private func rendered(title: String) -> String {

@@ -32,12 +32,33 @@ final class SystemAudioRecorder {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
-    private var file: AVAudioFile?
     private let queue = DispatchQueue(label: "com.digimata.quill.system-tap")
     private(set) var isRecording = false
+
+    /// `file` and `firstBufferAt` cross between the main thread (start/stop/
+    /// cleanup) and the IO proc block running on `queue`, so they live behind
+    /// this lock — cleanup() niling the file mid-write is otherwise a race.
+    private let lock = NSLock()
+    private var _file: AVAudioFile?
+    private var _firstBufferAt: Date?
+
+    private var file: AVAudioFile? {
+        get { lock.lock(); defer { lock.unlock() }; return _file }
+        set { lock.lock(); defer { lock.unlock() }; _file = newValue }
+    }
+
     /// Wall-clock time of the first captured buffer — the track's true start,
     /// used to offset-align the two tracks' transcript timestamps.
-    private(set) var firstBufferAt: Date?
+    private(set) var firstBufferAt: Date? {
+        get { lock.lock(); defer { lock.unlock() }; return _firstBufferAt }
+        set { lock.lock(); defer { lock.unlock() }; _firstBufferAt = newValue }
+    }
+
+    private func markFirstBuffer() {
+        lock.lock()
+        defer { lock.unlock() }
+        if _firstBufferAt == nil { _firstBufferAt = Date() }
+    }
 
     /// Start capturing system audio, encoding AAC into `url` (use a .caf
     /// extension — CAF needs no finalization pass, so a crash mid-meeting
@@ -117,10 +138,14 @@ final class SystemAudioRecorder {
     }
 
     private func makeFile(url: URL, format: AVAudioFormat) throws -> AVAudioFile {
+        // 16-bit LPCM — see MicRecorder for why AAC cannot be written live.
         let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: format.sampleRate,
             AVNumberOfChannelsKey: format.channelCount,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
         ]
         do {
             return try AVAudioFile(
@@ -138,7 +163,7 @@ final class SystemAudioRecorder {
         var status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) {
             [weak self] _, inInputData, _, _, _ in
             guard let self, let file = self.file else { return }
-            if self.firstBufferAt == nil { self.firstBufferAt = Date() }
+            self.markFirstBuffer()
             guard let buffer = AVAudioPCMBuffer(
                 pcmFormat: format,
                 bufferListNoCopy: inInputData,

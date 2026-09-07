@@ -1,4 +1,7 @@
 .build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
 .DS_Store
 
 # Local agent scaffolding: keep out of shared remotes

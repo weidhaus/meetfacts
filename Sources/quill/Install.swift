@@ -3,6 +3,10 @@ import Foundation
 
 /// Manage quill's LaunchAgent so the daemon starts at login.
 ///
+/// Logs go to ~/Library/Logs, never /tmp: /tmp is world-readable and
+/// world-writable, so a predictable path there leaks whatever the daemon
+/// prints and lets anyone pre-create the file as a symlink before first run.
+///
 /// We deliberately do NOT use SMAppService.mainApp here — that requires a full
 /// .app bundle. Since quill ships as a single binary in /usr/local/bin, a
 /// plain LaunchAgent plist is the simpler, more honest mechanism.
@@ -10,6 +14,9 @@ struct Install: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Install or remove the launch-at-login LaunchAgent."
     )
+
+    @Option(name: .long, help: "Where recordings are saved. Written to the config file, not baked into the agent.")
+    var out: String?
 
     @Flag(name: .long, help: "Register quill to start at login.")
     var launchAtLogin: Bool = false
@@ -46,14 +53,29 @@ struct Install: ParsableCommand {
     private func writeAgent() throws {
         let binary = try resolveBinaryPath()
 
+        // Settings go in the config file rather than the plist, so changing
+        // one means editing a file and restarting — not reinstalling.
+        if let out {
+            let url = URL(
+                fileURLWithPath: (out as NSString).expandingTildeInPath, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Config.set("recordings_dir", to: out)
+        }
+
+        let logDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        let outLog = logDir.appendingPathComponent("quill.out.log").path
+        let errLog = logDir.appendingPathComponent("quill.err.log").path
+
         let plist: [String: Any] = [
             "Label": Self.label,
             "ProgramArguments": [binary, "run"],
             "RunAtLoad": true,
             "KeepAlive": ["SuccessfulExit": false] as [String: Any],
             "ProcessType": "Interactive",
-            "StandardOutPath": "/tmp/quill.out.log",
-            "StandardErrorPath": "/tmp/quill.err.log",
+            "StandardOutPath": outLog,
+            "StandardErrorPath": errLog,
         ]
 
         let url = plistURL
@@ -80,7 +102,9 @@ struct Install: ParsableCommand {
         print("✓ launch-at-login installed")
         print("  plist:  \(url.path)")
         print("  binary: \(binary)")
-        print("  logs:   /tmp/quill.out.log, /tmp/quill.err.log")
+        print("  logs:   \(outLog), \(errLog)")
+        print("  config: \(Config.path.path)")
+        print("  saves:  \(Config.recordingsDir()?.path ?? Config.defaultRoot.path)")
     }
 
     private func removeAgent() throws {

@@ -47,6 +47,17 @@ actor TranscriptionCoordinator {
         ) else { return }
 
         let fm = FileManager.default
+
+        // A session killed mid-meeting has audio but no meta.json, since that
+        // is only written on a clean stop. The tracks are LPCM and perfectly
+        // readable, so rebuild the missing meta rather than stranding the
+        // recording — an interrupted meeting is exactly when you still want
+        // the transcript.
+        for dir in entries where !fm.fileExists(atPath: dir.appendingPathComponent("meta.json").path)
+        {
+            Self.recoverMeta(in: dir)
+        }
+
         let pending = entries
             .filter {
                 fm.fileExists(atPath: $0.appendingPathComponent("meta.json").path)
@@ -62,6 +73,52 @@ actor TranscriptionCoordinator {
             ))
         }
         drainIfIdle()
+    }
+
+    /// Write a meta.json for a session that never got one, using whatever
+    /// tracks are on disk. Start offsets are unknown here — they are measured
+    /// live during recording — so both are zero, which can misalign the two
+    /// tracks slightly. A slightly skewed transcript beats none.
+    static func recoverMeta(in dir: URL) {
+        let fm = FileManager.default
+        var files: [String: String] = [:]
+        for (key, name) in [("mic", "mic.caf"), ("system", "system.caf")]
+        where fm.fileExists(atPath: dir.appendingPathComponent(name).path) {
+            let url = dir.appendingPathComponent(name)
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            // Skip empty stubs: a zero-byte track means capture never started.
+            if size > 0 { files[key] = name }
+        }
+        guard !files.isEmpty else { return }
+
+        let attrs = try? fm.attributesOfItem(atPath: dir.path)
+        let started = (attrs?[.creationDate] as? Date) ?? Date()
+        let ended =
+            files.values
+            .compactMap {
+                try? fm.attributesOfItem(atPath: dir.appendingPathComponent($0).path)[
+                    .modificationDate] as? Date
+            }
+            .compactMap { $0 }
+            .max() ?? started
+
+        let iso = ISO8601DateFormatter()
+        let meta: [String: Any] = [
+            "started": iso.string(from: started),
+            "ended": iso.string(from: ended),
+            "duration_seconds": Int(ended.timeIntervalSince(started)),
+            "files": files,
+            "start_offset_ms": ["mic": 0, "system": 0],
+            "recovered": true,
+        ]
+        guard
+            let data = try? JSONSerialization.data(
+                withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
+        else { return }
+        try? data.write(to: dir.appendingPathComponent("meta.json"))
+        FileHandle.standardError.write(Data(
+            "recovered interrupted session \(dir.lastPathComponent) — track offsets unknown\n"
+                .utf8))
     }
 
     // MARK: -
@@ -226,8 +283,9 @@ actor TranscriptionCoordinator {
 }
 
 /// The slice of meta.json the coordinator needs: which files exist, who they
-/// represent, and how far each track started after the earliest one.
-private struct SessionMeta {
+/// represent, and how far each track started after the earliest one. Shared
+/// with `quill speakers redo`, which needs the same system-track lookup.
+struct SessionMeta {
     struct Track {
         let file: String
         let speaker: String
@@ -238,12 +296,25 @@ private struct SessionMeta {
 
     enum MetaError: Error, CustomStringConvertible {
         case unreadable(URL)
+        case unsafeTrackName(String)
 
         var description: String {
             switch self {
             case .unreadable(let url): return "can't parse \(url.path)"
+            case .unsafeTrackName(let name):
+                return "meta.json names a track outside the session: \(name)"
             }
         }
+    }
+
+    /// Track filenames must stay inside the session folder. They are written by
+    /// quill itself, but resumePending adopts any folder carrying a meta.json —
+    /// if the recordings root is ever synced or shared, this is the boundary.
+    private static func validated(_ name: String) throws -> String {
+        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
+            throw MetaError.unsafeTrackName(name)
+        }
+        return name
     }
 
     static func read(from dir: URL) throws -> SessionMeta {
@@ -259,10 +330,14 @@ private struct SessionMeta {
         let offsets = json["start_offset_ms"] as? [String: Int] ?? [:]
         var tracks: [Track] = []
         if let mic = files["mic"] {
-            tracks.append(Track(file: mic, speaker: "me", offsetMs: offsets["mic"] ?? 0))
+            tracks.append(
+                Track(file: try validated(mic), speaker: "me", offsetMs: offsets["mic"] ?? 0))
         }
         if let system = files["system"] {
-            tracks.append(Track(file: system, speaker: "them", offsetMs: offsets["system"] ?? 0))
+            tracks.append(
+                Track(
+                    file: try validated(system), speaker: "them",
+                    offsetMs: offsets["system"] ?? 0))
         }
         return SessionMeta(tracks: tracks)
     }

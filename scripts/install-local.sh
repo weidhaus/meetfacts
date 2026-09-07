@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+#
+# Build the local source and install it over /usr/local/bin, then restart the
+# LaunchAgent if one is loaded.
+#
+# The whole point is step 3: copying a new binary does nothing to the process
+# already running, and a hash check afterwards is the only thing that catches a
+# copy that silently didn't land. Both mistakes are easy to make by hand.
+#
+#   ./scripts/install-local.sh
+#
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NAME="$(basename "$REPO")"
+BIN="$REPO/.build/release/$NAME"
+DEST="/usr/local/bin/$NAME"
+LABEL="com.digimata.$NAME"
+
+bold() { printf '\033[1m%s\033[0m\n' "$1"; }
+dim()  { printf '\033[2m%s\033[0m\n' "$1"; }
+red()  { printf '\033[31m%s\033[0m\n' "$1" >&2; }
+
+bold "→ building $NAME"
+(cd "$REPO" && swift build -c release)
+[ -x "$BIN" ] || { red "no binary at $BIN"; exit 1; }
+
+bold "→ installing to $DEST"
+dim "  (sudo: /usr/local/bin is root-owned)"
+sudo cp "$BIN" "$DEST"
+
+# Verify before restarting. A stale binary looks exactly like a broken feature.
+built=$(shasum -a 256 "$BIN" | cut -d' ' -f1)
+installed=$(shasum -a 256 "$DEST" | cut -d' ' -f1)
+if [ "$built" != "$installed" ]; then
+    red "✗ $DEST does not match the build — install did not land"
+    exit 1
+fi
+echo "✓ installed ${built:0:12}"
+
+# A running agent keeps executing the old code from memory until restarted.
+if launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; then
+    bold "→ restarting $LABEL"
+    launchctl kickstart -k "gui/$UID/$LABEL"
+else
+    dim "  $LABEL is not loaded — \`$NAME install --launch-at-login\` starts it"
+fi
+
+echo
+bold "→ $NAME doctor"
+# Non-fatal: doctor exits non-zero on any warning, which is normal here.
+"$DEST" doctor || true
+
+echo
+dim "Note: replacing an unsigned binary can reset its Privacy & Security grants."
+dim "If recording stops working, re-check Microphone and Screen & System Audio Recording."

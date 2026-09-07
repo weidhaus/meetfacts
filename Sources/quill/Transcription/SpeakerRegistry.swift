@@ -19,6 +19,11 @@ struct SpeakerRegistry {
 
     private(set) var profiles: [Profile]
 
+    /// Seed a registry directly, bypassing the on-disk store (tests).
+    init(profiles: [Profile]) {
+        self.profiles = profiles
+    }
+
     init() {
         if let data = try? Data(contentsOf: Self.url),
             let decoded = try? JSONDecoder().decode([Profile].self, from: data)
@@ -125,16 +130,26 @@ struct SpeakerLabeler {
             firstSeen.append(id)
         }
 
-        var labels: [String: String] = [:]
-        var unnamedIndex = 0
+        var named: [String: String] = [:]
         for id in firstSeen {
             if let embedding = result.embeddings[id],
                 let known = registry.bestMatch(for: embedding)
             {
+                named[id] = known
+            }
+        }
+
+        // Numbering counts only the voices we could not name: a call with one
+        // known speaker and one stranger reads "Andres" and "them".
+        let unnamedCount = firstSeen.count - named.count
+        var labels: [String: String] = [:]
+        var unnamedIndex = 0
+        for id in firstSeen {
+            if let known = named[id] {
                 labels[id] = known
             } else {
                 unnamedIndex += 1
-                labels[id] = firstSeen.count == 1 ? "them" : "them \(unnamedIndex)"
+                labels[id] = unnamedCount == 1 ? "them" : "them \(unnamedIndex)"
             }
         }
         labelByCluster = labels

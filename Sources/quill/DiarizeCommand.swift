@@ -25,22 +25,7 @@ struct Diarize: ParsableCommand {
             threshold: threshold ?? SpeakerDiarizer.meetingThreshold,
             numSpeakers: numSpeakers)
 
-        final class Box: @unchecked Sendable {
-            var outcome: Result<SpeakerDiarizer.Result, Error>?
-        }
-        let box = Box()
-        let sem = DispatchSemaphore(value: 0)
-        Task.detached {
-            do {
-                box.outcome = .success(try await diarizer.diarize(url))
-            } catch {
-                box.outcome = .failure(error)
-            }
-            sem.signal()
-        }
-        sem.wait()
-
-        let result = try box.outcome!.get()
+        let result = try runBlocking { try await diarizer.diarize(url) }
         var seconds: [String: TimeInterval] = [:]
         var turnCount: [String: Int] = [:]
         for turn in result.turns {
