@@ -78,39 +78,21 @@ struct Speakers: ParsableCommand {
         func run() throws {
             let dir = try Speakers.resolveSession(session)
 
-            // Minimal meta read: the system track's filename and start offset.
-            let metaURL = dir.appendingPathComponent("meta.json")
-            guard
-                let data = try? Data(contentsOf: metaURL),
-                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let files = json["files"] as? [String: String],
-                let systemFile = files["system"]
+            guard let systemTrack = try SessionMeta.read(from: dir)
+                .tracks.first(where: { $0.speaker == "them" })
             else {
                 FileHandle.standardError.write(Data("no system track in \(dir.path)\n".utf8))
                 throw ExitCode(1)
             }
-            let offsets = json["start_offset_ms"] as? [String: Int] ?? [:]
-            let offset = TimeInterval(offsets["system"] ?? 0) / 1000
-            let audio = dir.appendingPathComponent(systemFile)
+            let offset = TimeInterval(systemTrack.offsetMs) / 1000
+            let audio = dir.appendingPathComponent(systemTrack.file)
 
-            FileHandle.standardError.write(Data("re-diarizing \(systemFile) with \(speakers) speaker(s)…\n".utf8))
-            final class Box: @unchecked Sendable {
-                var outcome: Result<SpeakerDiarizer.Result, Error>?
-            }
-            let box = Box()
-            let sem = DispatchSemaphore(value: 0)
+            FileHandle.standardError.write(
+                Data("re-diarizing \(systemTrack.file) with \(speakers) speaker(s)…\n".utf8))
             let count = speakers
-            Task.detached {
-                do {
-                    let diarizer = SpeakerDiarizer(numSpeakers: count)
-                    box.outcome = .success(try await diarizer.diarize(audio))
-                } catch {
-                    box.outcome = .failure(error)
-                }
-                sem.signal()
+            let result = try runBlocking {
+                try await SpeakerDiarizer(numSpeakers: count).diarize(audio)
             }
-            sem.wait()
-            let result = try box.outcome!.get()
 
             let labeler = SpeakerLabeler(result: result, registry: SpeakerRegistry())
             var transcript = try Transcript.read(from: dir)
@@ -162,11 +144,14 @@ struct Speakers: ParsableCommand {
                 throw ExitCode(1)
             }
 
-            var registry = SpeakerRegistry()
-            try registry.learn(name: name, embedding: speakers.speakers[index].embedding)
-
+            // Read the transcript before touching the registry: learning a
+            // voice for a rename that then fails leaves a profile behind that
+            // no transcript backs up.
             let old = speakers.speakers[index].label
             var transcript = try Transcript.read(from: dir)
+
+            var registry = SpeakerRegistry()
+            try registry.learn(name: name, embedding: speakers.speakers[index].embedding)
             for i in transcript.segments.indices where transcript.segments[i].speaker == old {
                 transcript.segments[i].speaker = name
             }

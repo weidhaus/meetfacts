@@ -1,0 +1,279 @@
+import AVFoundation
+import ArgumentParser
+import Foundation
+
+/// Tiny assertion accumulator: prints one line per check and remembers how
+/// many failed, so `run()` can set the exit code.
+private final class Checks {
+    private(set) var failures = 0
+
+    func expect<T: Equatable>(_ actual: T, _ expected: T, _ label: String) {
+        let ok = actual == expected
+        if !ok { failures += 1 }
+        print("\(ok ? "✓" : "✗") \(label)")
+        if !ok { print("    expected: \(expected)\n    actual:   \(actual)") }
+    }
+}
+
+/// Hidden self-check for the pure post-recording logic: voice matching,
+/// diarized-speaker labelling, and transcript rendering. No audio devices, no
+/// models, no network — these are the parts that silently mislabel or mis-time
+/// a finished transcript.
+///
+/// A SwiftPM test target would be the usual home for this, but XCTest and
+/// swift-testing ship with Xcode, not the Command Line Tools, so a subcommand
+/// is what actually runs everywhere the binary does.
+struct SelfTest: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "selftest",
+        abstract: "Check labelling and transcript rendering against known cases (debug).",
+        shouldDisplay: false
+    )
+
+    func run() throws {
+        let c = Checks()
+        cosine(c)
+        labelling(c)
+        try transcode(c)
+        try crashRecovery(c)
+        try sessionMeta(c)
+        try transcriptRendering(c)
+
+        print()
+        if c.failures > 0 {
+            print("✗ \(c.failures) check(s) failed")
+            throw ExitCode(1)
+        }
+        print("✓ all checks passed")
+    }
+
+    // MARK: -
+
+    private func near(_ a: Float, _ b: Float) -> Bool { abs(a - b) < 1e-6 }
+
+    private func cosine(_ c: Checks) {
+        print("SpeakerRegistry.cosine")
+        c.expect(near(SpeakerRegistry.cosine([1, 2, 3], [1, 2, 3]), 1), true, "identical vectors match")
+        c.expect(
+            near(SpeakerRegistry.cosine([1, 2, 3], [10, 20, 30]), 1), true,
+            "similarity is scale-invariant")
+        c.expect(
+            near(SpeakerRegistry.cosine([1, 0], [0, 1]), 0), true, "orthogonal vectors score zero")
+        // Degenerate inputs must land on -1, never NaN — NaN loses every
+        // comparison in bestMatch and would silently drop a known speaker.
+        c.expect(SpeakerRegistry.cosine([1, 2], [1, 2, 3]), Float(-1), "length mismatch scores -1")
+        c.expect(SpeakerRegistry.cosine([], []), Float(-1), "empty vectors score -1")
+        c.expect(SpeakerRegistry.cosine([0, 0], [1, 1]), Float(-1), "a zero vector scores -1")
+    }
+
+    private func labeler(
+        _ turns: [(String, TimeInterval, TimeInterval)],
+        embeddings: [String: [Float]] = [:],
+        profiles: [SpeakerRegistry.Profile] = []
+    ) -> SpeakerLabeler {
+        SpeakerLabeler(
+            result: SpeakerDiarizer.Result(
+                turns: turns.map {
+                    SpeakerDiarizer.SpeakerTurn(speakerId: $0.0, start: $0.1, end: $0.2)
+                },
+                embeddings: embeddings
+            ),
+            registry: SpeakerRegistry(profiles: profiles)
+        )
+    }
+
+    private func labelling(_ c: Checks) {
+        print("\nSpeakerLabeler")
+        c.expect(
+            labeler([("s1", 0, 10)]).label(start: 1, end: 2), "them",
+            "a single remote voice stays plain \"them\"")
+
+        let two = labeler([("s1", 0, 5), ("s2", 5, 10)])
+        c.expect(two.label(start: 1, end: 2), "them 1", "voices are numbered by first appearance")
+        c.expect(two.label(start: 6, end: 7), "them 2", "the second voice gets the second number")
+        // 4.5–9.5 overlaps s1 by 0.5s and s2 by 4.5s.
+        c.expect(
+            two.label(start: 4.5, end: 9.5), "them 2",
+            "a straddling segment goes to the most-overlapping voice")
+
+        c.expect(
+            labeler([("s1", 0, 5), ("s2", 20, 25)]).label(start: 6, end: 6.5), "them 1",
+            "a segment in a coverage gap snaps to a turn within 2s")
+        c.expect(
+            labeler([("s1", 0, 5)]).label(start: 60, end: 61), String?.none,
+            "a segment far from every turn is left unlabelled")
+
+        let known = [SpeakerRegistry.Profile(name: "Andres", embedding: [1, 0, 0])]
+        c.expect(
+            labeler([("s1", 0, 5)], embeddings: ["s1": [1, 0, 0]], profiles: known)
+                .label(start: 1, end: 2), "Andres",
+            "a registered voice is named, not numbered")
+        c.expect(
+            labeler([("s1", 0, 5)], embeddings: ["s1": [0, 1, 0]], profiles: known)
+                .label(start: 1, end: 2), "them",
+            "an unfamiliar voice is not matched to a registered one")
+
+        // Numbering counts unnamed voices only — with Andres identified there
+        // is just one anonymous speaker left, so it is "them", not "them 1".
+        let mixed = labeler(
+            [("s1", 0, 5), ("s2", 5, 10)],
+            embeddings: ["s1": [1, 0, 0], "s2": [0, 1, 0]], profiles: known)
+        c.expect(mixed.label(start: 1, end: 2), "Andres", "the known voice keeps its name")
+        c.expect(
+            mixed.label(start: 6, end: 7), "them",
+            "the lone remaining stranger is not numbered")
+    }
+
+    private func transcode(_ c: Checks) throws {
+        print("\nTranscode")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-transcode-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("track.caf")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 24000.0,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+
+        // Scoped so the writer closes before anything reads the file back.
+        do {
+            let file = try AVAudioFile(
+                forWriting: url, settings: settings,
+                commonFormat: .pcmFormatFloat32, interleaved: false)
+            for block in 0..<100 {
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+                buffer.frameLength = 1024
+                let channel = buffer.floatChannelData![0]
+                for n in 0..<1024 {
+                    let t = Double(block * 1024 + n) / 24000.0
+                    channel[n] = Float(0.25 * sin(2.0 * Double.pi * 440.0 * t))
+                }
+                try file.write(from: buffer)
+            }
+        }
+
+        let lpcmSize = try FileManager.default
+            .attributesOfItem(atPath: url.path)[.size] as! Int
+        let lpcmFrames = try AVAudioFile(forReading: url).length
+        c.expect(lpcmFrames, 102_400, "the LPCM track holds every frame written")
+
+        c.expect(Transcode.toAAC(url), true, "compression succeeds")
+
+        let compressed = try AVAudioFile(forReading: url)
+        let formatID = compressed.fileFormat.streamDescription.pointee.mFormatID
+        c.expect(formatID, kAudioFormatMPEG4AAC, "the track is AAC afterwards")
+
+        // The encoder pads, so exact frame equality is the wrong assertion —
+        // what matters is that no audio was dropped.
+        let drift = abs(Double(compressed.length - lpcmFrames)) / 24000.0
+        c.expect(drift < 0.15, true, "duration survives the round trip (drift \(drift)s)")
+
+        let aacSize = try FileManager.default
+            .attributesOfItem(atPath: url.path)[.size] as! Int
+        c.expect(aacSize < lpcmSize / 4, true, "compression actually shrinks it")
+
+        // A failed compression must leave the original usable, never a stub.
+        let bogus = dir.appendingPathComponent("empty.caf")
+        try Data().write(to: bogus)
+        c.expect(Transcode.toAAC(bogus), false, "an unreadable track fails cleanly")
+        c.expect(
+            FileManager.default.fileExists(atPath: bogus.path), true,
+            "and leaves the original in place")
+    }
+
+    private func crashRecovery(_ c: Checks) throws {
+        print("\nCrash recovery")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-recover-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let metaPath = dir.appendingPathComponent("meta.json")
+
+        // Nothing recorded: there is no session to rebuild.
+        TranscriptionCoordinator.recoverMeta(in: dir)
+        c.expect(
+            FileManager.default.fileExists(atPath: metaPath.path), false,
+            "an empty folder is left alone")
+
+        // A zero-byte track means capture never started — also not a session.
+        try Data().write(to: dir.appendingPathComponent("mic.caf"))
+        TranscriptionCoordinator.recoverMeta(in: dir)
+        c.expect(
+            FileManager.default.fileExists(atPath: metaPath.path), false,
+            "a zero-byte track is not treated as a recording")
+
+        // Real audio with no meta.json is exactly the interrupted-meeting case.
+        try Data(repeating: 7, count: 4096).write(to: dir.appendingPathComponent("mic.caf"))
+        TranscriptionCoordinator.recoverMeta(in: dir)
+        let meta = try SessionMeta.read(from: dir)
+        c.expect(meta.tracks.count, 1, "the surviving track is recovered")
+        c.expect(meta.tracks.first?.speaker, "me", "and keeps its speaker role")
+
+        let raw =
+            try JSONSerialization.jsonObject(with: Data(contentsOf: metaPath)) as? [String: Any]
+        c.expect(raw?["recovered"] as? Bool, true, "the session is marked as recovered")
+    }
+
+    private func sessionMeta(_ c: Checks) throws {
+        print("\nSessionMeta")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-selftest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func writeMeta(_ files: [String: String]) throws {
+            let data = try JSONSerialization.data(withJSONObject: ["files": files])
+            try data.write(to: dir.appendingPathComponent("meta.json"))
+        }
+
+        try writeMeta(["mic": "mic.caf", "system": "system.caf"])
+        let ok = try SessionMeta.read(from: dir)
+        c.expect(ok.tracks.count, 2, "a well-formed meta.json yields both tracks")
+        c.expect(ok.tracks.first?.speaker, "me", "the mic track is \"me\"")
+
+        // resumePending adopts any folder holding a meta.json, so a track name
+        // that escapes the session directory has to be refused, not joined.
+        for bad in ["../../../etc/passwd", "sub/dir.caf", "..", ""] {
+            try writeMeta(["mic": bad])
+            var refused = false
+            do { _ = try SessionMeta.read(from: dir) } catch { refused = true }
+            c.expect(refused, true, "refuses a track named \"\(bad)\"")
+        }
+    }
+
+    private func transcriptRendering(_ c: Checks) throws {
+        print("\nTranscript")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-selftest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try Transcript(
+            engine: "parakeet",
+            model: "parakeet-tdt-0.6b-v3-coreml",
+            created_at: "2026-01-01T00:00:00Z",
+            segments: [
+                .init(speaker: "me", start_ms: 1_000, end_ms: 2_000, text: "hello"),
+                .init(speaker: "Andres", start_ms: 3_725_000, end_ms: 3_726_000, text: "still here"),
+            ]
+        ).write(to: dir)
+
+        let reread = try Transcript.read(from: dir)
+        c.expect(reread.segments.count, 2, "transcript.json round-trips")
+        c.expect(reread.segments[0].speaker, "me", "speaker labels survive the round-trip")
+
+        let md = try String(contentsOf: dir.appendingPathComponent("transcript.md"), encoding: .utf8)
+        c.expect(md.contains("**[0:01] me:** hello"), true, "markdown renders a sub-minute timestamp")
+        // Past an hour the clock has to grow a third field, or 1:02:05 reads as 1:02.
+        c.expect(
+            md.contains("**[1:02:05] Andres:** still here"), true,
+            "markdown renders an hour-plus timestamp")
+    }
+}

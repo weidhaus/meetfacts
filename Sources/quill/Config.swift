@@ -57,6 +57,17 @@ enum Config {
         transcription()?["diarization_threshold"] as? Double
     }
 
+    /// Write a single top-level key, preserving everything else in the file.
+    static func set(_ key: String, to value: Any) throws {
+        var object = load() ?? [:]
+        object[key] = value
+        try FileManager.default.createDirectory(
+            at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(
+            withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: path, options: .atomic)
+    }
+
     private static func transcription() -> [String: Any]? {
         load()?["transcription"] as? [String: Any]
     }
@@ -73,7 +84,7 @@ enum Config {
     /// Parse the config file. A malformed config is reported on stderr rather
     /// than silently ignored — recordings landing in an unexpected place is
     /// worse than a warning.
-    private static func load() -> [String: Any]? {
+    static func load() -> [String: Any]? {
         guard FileManager.default.fileExists(atPath: path.path) else { return nil }
         guard
             let data = try? Data(contentsOf: path),

@@ -74,5 +74,29 @@ final class RecordingSession {
         ) {
             try? data.write(to: dir.appendingPathComponent("meta.json"))
         }
+
+        // Compress only after meta.json is on disk. That ordering matters: if
+        // this step dies halfway, the session is already complete and
+        // resumable, and the worst case is tracks that are larger than they
+        // needed to be — never a session that cannot be transcribed.
+        compressTracks()
+    }
+
+    /// Shrink the finished LPCM tracks to AAC. Best-effort: a track that fails
+    /// to compress stays as LPCM, which is bigger but perfectly readable.
+    private func compressTracks() {
+        for name in ["mic.caf", "system.caf"] {
+            let url = dir.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            let before = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard Transcode.toAAC(url) else { continue }
+            let after = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if before > 0, after > 0 {
+                FileHandle.standardError.write(Data(
+                    String(
+                        format: "  compressed %@ %.1f MB → %.1f MB\n", name,
+                        Double(before) / 1_000_000, Double(after) / 1_000_000).utf8))
+            }
+        }
     }
 }
