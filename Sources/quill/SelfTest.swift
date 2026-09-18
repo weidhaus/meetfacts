@@ -43,6 +43,7 @@ struct SelfTest: ParsableCommand {
         try sessionMeta(c)
         try transcriptRendering(c)
         speakerNaming(c)
+        sessionPresentation(c)
 
         print()
         if c.failures > 0 {
@@ -72,6 +73,40 @@ struct SelfTest: ParsableCommand {
         c.expect(
             SessionStore.isNamed("Themba"), true,
             "a name that merely starts with \"them\" is still a name")
+    }
+
+    /// The two bits of pure logic behind how the sessions list and transcript
+    /// read. Both decide something visible and neither needs a window.
+    private func sessionPresentation(_ c: Checks) {
+        print("\nSessionStore.blocks")
+        let segments = [
+            Transcript.Segment(speaker: "them 1", start_ms: 0, end_ms: 1000, text: "Hallo."),
+            Transcript.Segment(speaker: "them 1", start_ms: 1000, end_ms: 2000, text: "Wie geht es?"),
+            Transcript.Segment(speaker: "me", start_ms: 2000, end_ms: 3000, text: "Gut."),
+            Transcript.Segment(speaker: "them 1", start_ms: 3000, end_ms: 4000, text: "Schön."),
+        ]
+        let blocks = SessionStore.blocks(from: segments)
+        c.expect(blocks.count, 3, "consecutive turns by one speaker merge into a block")
+        c.expect(blocks.first?.text, "Hallo. Wie geht es?", "merged lines are joined")
+        c.expect(blocks.first?.startMs, 0, "a block keeps the start of its first line")
+        c.expect(
+            blocks.last?.speaker, "them 1",
+            "the same speaker returning later starts a new block, not a merge")
+        c.expect(
+            SessionStore.blocks(from: [
+                Transcript.Segment(speaker: "me", start_ms: 0, end_ms: 1, text: "   ")
+            ]).isEmpty, true, "a blank segment contributes nothing")
+
+        print("\nSessionStore.date(fromFolderName:)")
+        c.expect(
+            SessionStore.date(fromFolderName: "2026.09.15-1432") != nil, true,
+            "a session folder name is a timestamp")
+        c.expect(
+            SessionStore.date(fromFolderName: "2026.09.15-1432-2") != nil, true,
+            "a same-minute collision suffix still parses")
+        c.expect(
+            SessionStore.date(fromFolderName: "not-a-session"), nil,
+            "anything else is undated rather than wrong")
     }
 
     private func near(_ a: Float, _ b: Float) -> Bool { abs(a - b) < 1e-6 }
