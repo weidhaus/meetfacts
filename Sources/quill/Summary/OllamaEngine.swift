@@ -7,30 +7,81 @@ import Foundation
 /// trade against Apple's on-device model is a multi-gigabyte download, which is
 /// why quill never starts one without being asked.
 struct OllamaEngine: SummaryEngine {
-    /// Models quill knows how to offer. Both Apache-2.0, so neither drags a
-    /// bespoke licence into a product that is being sold.
+    /// Models quill knows how to offer. Every one is Apache-2.0, so none drags
+    /// a bespoke licence into a product that is being sold.
     struct Model: Equatable, Sendable {
         let id: String
         let label: String
         let approximateGB: Double
+        /// Transcript characters to hand the model in one request. Roughly
+        /// 3.5 characters per token, held well under the native window so the
+        /// prompt and the reply both fit. This is the number that decides
+        /// whether an hour-long meeting is summarized whole or in pieces.
+        let contextChars: Int
+        /// Installed memory below which this is a bad idea. The weights plus
+        /// the KV cache plus everything else already running: about the file
+        /// size again, doubled, and rounded to something honest.
+        let minimumRAMGB: Double
 
-        static let qwen = Model(id: "qwen2.5:7b", label: "Qwen2.5 7B", approximateGB: 4.7)
-        static let mistral = Model(id: "mistral:7b", label: "Mistral 7B", approximateGB: 4.1)
-        static let all = [qwen, mistral]
+        static let qwen25 = Model(
+            id: "qwen2.5:7b", label: "Qwen2.5 7B", approximateGB: 4.7,
+            contextChars: 18_000, minimumRAMGB: 8)
+        static let mistral = Model(
+            id: "mistral:7b", label: "Mistral 7B", approximateGB: 4.1,
+            contextChars: 18_000, minimumRAMGB: 8)
+        static let qwen3 = Model(
+            id: "qwen3:8b", label: "Qwen3 8B", approximateGB: 5.2,
+            contextChars: 60_000, minimumRAMGB: 16)
+        static let qwen3_14b = Model(
+            id: "qwen3:14b", label: "Qwen3 14B", approximateGB: 9.3,
+            contextChars: 60_000, minimumRAMGB: 24)
+        static let mistralSmall = Model(
+            id: "mistral-small:24b", label: "Mistral Small 24B", approximateGB: 14,
+            contextChars: 48_000, minimumRAMGB: 32)
+        static let qwen38 = Model(
+            id: "qwen3.8:27b", label: "Qwen3.8 27B", approximateGB: 18,
+            // 262K native. Capped well short of it: the whole point is that an
+            // hour of transcript arrives in one request, and the longest one
+            // here is 58,000 characters.
+            contextChars: 200_000, minimumRAMGB: 32)
+        /// Same weights, built for this machine.
+        ///
+        /// Ollama's Apple Silicon backend runs on MLX since 0.19, and on M5
+        /// chips it uses the GPU Neural Accelerators — so an MLX-built tag is
+        /// not a different engine, it is the one already in use. `mtp` adds
+        /// multi-token prediction: the model drafts several tokens and verifies
+        /// them in one pass, which is most of the speed difference on a Mac.
+        static let qwen38mtp = Model(
+            id: "qwen3.8:27b-mtp-q4_K_M", label: "Qwen3.8 27B (MTP)", approximateGB: 18,
+            contextChars: 200_000, minimumRAMGB: 32)
+
+        /// Smallest first, so the menu reads as a ladder.
+        static let all = [qwen25, mistral, qwen3, qwen3_14b, mistralSmall, qwen38, qwen38mtp]
 
         static func named(_ id: String) -> Model? {
             all.first { $0.id == id || $0.id.hasPrefix(id + ":") }
         }
+
+        /// The best model this machine should be asked to run.
+        ///
+        /// Largest that clears its memory bar — summarization happens after a
+        /// recording rather than during one, so it is not competing with the
+        /// transcriber for memory, but it still has to share the machine with
+        /// everything else open.
+        static func recommended(forRAMGB ram: Double) -> Model {
+            all.last { ram >= $0.minimumRAMGB } ?? qwen25
+        }
     }
 
     var host: URL = URL(string: "http://127.0.0.1:11434")!
-    var model: Model = .qwen
+    var model: Model = .qwen25
 
     var name: String { "Ollama (\(model.label))" }
 
-    /// 7B models here run an 8k window; ~3.5 chars per token, held well under
-    /// so the prompt and reply both fit.
-    var contextBudget: Int { 18_000 }
+    /// The model's own budget, unless the config file overrides it. A bigger
+    /// window is the difference between summarizing a meeting and summarizing
+    /// four quarters of one and stitching them together.
+    var contextBudget: Int { Config.summaryContext() ?? model.contextChars }
 
     func availability() async -> SummaryAvailability {
         guard let tags = try? await get("/api/tags") else {
@@ -119,6 +170,10 @@ struct OllamaEngine: SummaryEngine {
             "options": ["temperature": 0.2],
         ]
         if json { body["format"] = "json" }
+        // Qwen3 reasons out loud unless told not to. format:json constrains
+        // the output anyway, but spending a minute of thinking tokens before
+        // the object is a minute of nothing useful.
+        body["think"] = false
 
         var request = URLRequest(url: host.appending(path: "/api/generate"))
         request.httpMethod = "POST"
