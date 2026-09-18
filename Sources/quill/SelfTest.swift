@@ -145,6 +145,17 @@ struct SelfTest: ParsableCommand {
             "matches do not overlap, so counting cannot run away")
         c.expect(SessionStore.occurrences(of: "nope", in: "hello"), 0, "no match counts zero")
         c.expect(SessionStore.occurrences(of: "", in: "hello"), 0, "an empty term matches nothing")
+
+        print("\nSessionStore.ranges")
+        let text = "Deal, deal and DEAL."
+        let found = SessionStore.ranges(of: "deal", in: text)
+        c.expect(found.count, 3, "every match is returned, not just counted")
+        c.expect(
+            found.map { text.distance(from: text.startIndex, to: $0.lowerBound) }, [0, 6, 15],
+            "matches come back in reading order, at the right offsets")
+        c.expect(
+            SessionStore.ranges(of: "x", in: "hello").isEmpty, true,
+            "no match yields no ranges rather than an empty range")
     }
 
     /// Whose permissions a message is about. Getting this wrong is not
