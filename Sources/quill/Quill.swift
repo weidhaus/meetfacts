@@ -187,9 +187,14 @@ final class AppController {
         menuBar.onQuit = { [weak self] in self?.shutdown() }
         menuBar.update(recording: false, elapsed: nil)
 
-        Task { [transcription, root] in
+        // `weak self` belongs on the outer Task. Without it the Task captures
+        // self strongly, the status handler stored on the coordinator captures
+        // it too, and the inner `weak` protects nothing — leaving a
+        // coordinator -> handler -> self -> coordinator cycle that only looks
+        // like it was guarded against.
+        Task { [weak self, transcription, root] in
             await transcription.setStatusHandler { status in
-                Task { @MainActor [weak self] in
+                Task { @MainActor in
                     self?.showTranscription(status)
                 }
             }
