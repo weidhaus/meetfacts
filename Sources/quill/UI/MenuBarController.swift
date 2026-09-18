@@ -18,6 +18,12 @@ final class MenuBarController: NSObject {
     /// of something that is not quill. The daemon runs as quill.app, so a
     /// request from this menu is unambiguously quill asking.
     private let calendarItem: NSMenuItem
+    /// Shown only while notifications are switched off for quill. macOS does
+    /// not prompt twice: once the answer is no, the request returns "not
+    /// allowed" forever and nothing appears. Without a line here, the only
+    /// symptom is silence — which is indistinguishable from quill not having
+    /// anything to say.
+    private let notificationsItem: NSMenuItem
 
     var onToggle: (() -> Void)?
     var onOpenFolder: (() -> Void)?
@@ -52,6 +58,12 @@ final class MenuBarController: NSObject {
             keyEquivalent: ""
         )
 
+        notificationsItem = NSMenuItem(
+            title: "⚠ Notifications are off — Open Settings…",
+            action: #selector(openNotificationSettings),
+            keyEquivalent: ""
+        )
+
         // Every stored property is set; the items below take `self` as their
         // target and delegate, which is only legal after super.init.
         super.init()
@@ -67,6 +79,7 @@ final class MenuBarController: NSObject {
         menu.addItem(systemItem)
 
         menu.addItem(calendarItem)
+        menu.addItem(notificationsItem)
 
         menu.addItem(.separator())
 
@@ -93,7 +106,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, calendarItem, sessions, openFolder, quit] {
+        for item in [toggleItem, calendarItem, notificationsItem, sessions, openFolder, quit] {
             item.target = self
         }
 
@@ -150,6 +163,16 @@ final class MenuBarController: NSObject {
     }
 
     /// Ask for calendar access as quill itself, then remember it.
+    /// macOS will not re-prompt once notifications are denied, so this opens
+    /// the pane rather than asking again and appearing to do nothing.
+    @objc private func openNotificationSettings() {
+        if let url = URL(
+            string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     @objc private func enableCalendarClicked() {
         Task { @MainActor in
             if await CalendarLookup.requestAccess() {
@@ -189,6 +212,12 @@ extension MenuBarController: NSMenuDelegate {
         // Access can be granted or revoked in System Settings while quill is
         // running, so this is only true at the moment the menu opens.
         calendarItem.isHidden = CalendarLookup.authorization == .fullAccess
+        // Asked again on every open, since this is switched in System Settings
+        // rather than here. The answer arrives asynchronously, so this menu
+        // shows the previous one and the next open is current — which beats
+        // blocking the menu on a round trip.
+        notificationsItem.isHidden = !Notifications.isBundled || Notifications.isAuthorized
+        Notifications.refresh()
     }
 
     func rebuildAudioMenus() {
