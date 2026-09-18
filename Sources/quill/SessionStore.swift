@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// A recorded session on disk, as the sessions window needs it.
 ///
@@ -246,18 +247,39 @@ enum SessionStore {
         }
     }
 
-    /// Case-insensitive occurrence count, for search results.
-    static func occurrences(of needle: String, in haystack: String) -> Int {
-        guard !needle.isEmpty else { return 0 }
-        var count = 0
+    /// Every case-insensitive match, in order. Non-overlapping: the search
+    /// after a hit resumes past it, so "aa" in "aaaa" is two matches rather
+    /// than three, which is what a reader counting them would say.
+    static func ranges(of needle: String, in haystack: String) -> [Range<String.Index>] {
+        guard !needle.isEmpty else { return [] }
+        var found: [Range<String.Index>] = []
         var index = haystack.startIndex
-        while let found = haystack.range(
+        while let match = haystack.range(
             of: needle, options: .caseInsensitive, range: index..<haystack.endIndex)
         {
-            count += 1
-            index = found.upperBound
+            found.append(match)
+            index = match.upperBound
         }
-        return count
+        return found
+    }
+
+    /// Case-insensitive occurrence count, for search results.
+    static func occurrences(of needle: String, in haystack: String) -> Int {
+        ranges(of: needle, in: haystack).count
+    }
+
+    /// The same text with every match marked, for display.
+    static func highlighted(
+        _ text: String, matching needle: String, tint: Color
+    ) -> AttributedString {
+        var attributed = AttributedString(text)
+        for range in ranges(of: needle, in: text) {
+            guard let lower = AttributedString.Index(range.lowerBound, within: attributed),
+                let upper = AttributedString.Index(range.upperBound, within: attributed)
+            else { continue }
+            attributed[lower..<upper].backgroundColor = tint
+        }
+        return attributed
     }
 
     /// True once a label has been replaced by a real name. Diarization only
