@@ -75,6 +75,11 @@ struct Install: ParsableCommand {
 
     private func writeAgent() throws {
         let binary = try resolveBinaryPath()
+        // The agent runs out of the .app wrapper, not the bare binary: Launch
+        // Services will not give a loose executable a bundle identifier, and
+        // without one UserNotifications refuses to post — which is why quill's
+        // notifications carried the blank osascript badge.
+        let bundled = try installAppBundle(binary: binary)
         if retireFormerAgents() {
             print("✓ retired the previous com.digimata.quill agent")
         }
@@ -96,7 +101,7 @@ struct Install: ParsableCommand {
 
         let plist: [String: Any] = [
             "Label": Self.label,
-            "ProgramArguments": [binary, "run"],
+            "ProgramArguments": [bundled, "run"],
             "RunAtLoad": true,
             "KeepAlive": ["SuccessfulExit": false] as [String: Any],
             "ProcessType": "Interactive",
@@ -127,7 +132,7 @@ struct Install: ParsableCommand {
 
         print("✓ launch-at-login installed")
         print("  plist:  \(url.path)")
-        print("  binary: \(binary)")
+        print("  binary: \(bundled)")
         print("  logs:   \(outLog), \(errLog)")
         print("  config: \(Config.path.path)")
         print("  saves:  \(Config.recordingsDir()?.path ?? Config.defaultRoot.path)")
@@ -168,8 +173,13 @@ struct Install: ParsableCommand {
     private func uid() -> uid_t { getuid() }
 
     private func runLaunchctl(_ args: [String]) -> (status: Int32, stderr: String) {
+        run("/bin/launchctl", args)
+    }
+
+    /// Run a tool and collect its exit status and stderr.
+    func run(_ path: String, _ args: [String]) -> (status: Int32, stderr: String) {
         let task = Process()
-        task.launchPath = "/bin/launchctl"
+        task.launchPath = path
         task.arguments = args
         let errPipe = Pipe()
         task.standardError = errPipe
@@ -185,5 +195,98 @@ struct Install: ParsableCommand {
             encoding: .utf8
         ) ?? ""
         return (task.terminationStatus, err)
+    }
+}
+
+// MARK: - App bundle
+
+extension Install {
+    /// Where the LSUIElement wrapper lives.
+    var appBundleURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications", isDirectory: true)
+            .appendingPathComponent("quill.app", isDirectory: true)
+    }
+
+    /// Wrap the binary in a minimal .app and return the path to run.
+    ///
+    /// Two reasons, both about identity. Launch Services ignores the embedded
+    /// __TEXT,__info_plist and reports CFBundleIdentifier=NULL for a bare
+    /// executable, so UserNotifications refuses to post and quill's alerts come
+    /// out wearing the blank osascript badge. And an identifier-pinned
+    /// signature gives the running process a code identity that survives
+    /// reinstalls, rather than one keyed to the code itself.
+    func installAppBundle(binary: String) throws -> String {
+        let exe = appBundleURL.appendingPathComponent("Contents/MacOS/quill")
+        guard URL(fileURLWithPath: binary).standardizedFileURL != exe.standardizedFileURL else {
+            return exe.path
+        }
+
+        let fm = FileManager.default
+        let staging = appBundleURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(".quill.app.staging", isDirectory: true)
+        if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
+        try fm.createDirectory(
+            at: staging.appendingPathComponent("Contents/MacOS", isDirectory: true),
+            withIntermediateDirectories: true)
+        let resources = staging.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        try fm.copyItem(
+            at: URL(fileURLWithPath: binary),
+            to: staging.appendingPathComponent("Contents/MacOS/quill"))
+
+        var info = Bundle.main.infoDictionary ?? [:]
+        info["CFBundleIdentifier"] = Self.label
+        info["CFBundleExecutable"] = "quill"
+        info["CFBundlePackageType"] = "APPL"
+        info["LSUIElement"] = true
+        // Generated from the same feather as the menu bar, so there is still no
+        // resource to ship alongside the binary.
+        if let icon = AppIcon.write(into: resources) {
+            info["CFBundleIconFile"] = icon
+        }
+
+        let plist = try PropertyListSerialization.data(
+            fromPropertyList: info, format: .xml, options: 0)
+        try plist.write(to: staging.appendingPathComponent("Contents/Info.plist"), options: .atomic)
+
+        // Prefer the same certificate the installer signs with; fall back to
+        // ad-hoc. Either way the designated requirement is pinned to the
+        // identifier, so a reinstall is not "new code" to TCC.
+        let identity = signingIdentity()
+        let signed = run("/usr/bin/codesign", [
+            "--force",
+            "--sign", identity,
+            "--identifier", Self.label,
+            "--requirements", "=designated => identifier \"\(Self.label)\"",
+            staging.path,
+        ])
+        guard signed.status == 0 else {
+            FileHandle.standardError.write(Data(
+                "codesign exited \(signed.status):\n\(signed.stderr)\n".utf8))
+            throw ExitCode(1)
+        }
+        guard run("/usr/bin/codesign", ["--verify", "--strict", staging.path]).status == 0,
+            Bundle(url: staging)?.bundleIdentifier == Self.label
+        else {
+            FileHandle.standardError.write(Data("staged bundle failed verification\n".utf8))
+            throw ExitCode(1)
+        }
+
+        if fm.fileExists(atPath: appBundleURL.path) {
+            _ = try fm.replaceItemAt(appBundleURL, withItemAt: staging)
+        } else {
+            try fm.moveItem(at: staging, to: appBundleURL)
+        }
+        return exe.path
+    }
+
+    /// The self-signed identity if present, else ad-hoc.
+    private func signingIdentity() -> String {
+        let found = run("/usr/bin/security", ["find-certificate", "-c", "quill-dev"])
+        return found.status == 0 ? "quill-dev" : "-"
     }
 }

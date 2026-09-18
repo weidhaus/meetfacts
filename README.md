@@ -160,6 +160,23 @@ were converted to Core ML by [FluidInference](https://github.com/FluidInference/
 Third-party code licences are in [NOTICE](NOTICE); model weight terms are in
 [MODELS.md](MODELS.md).
 
+## Notifications and the app wrapper
+
+`quill install` places a minimal `LSUIElement` wrapper at
+`~/Applications/quill.app` and points the LaunchAgent at it. Two reasons, both
+about identity:
+
+- Launch Services ignores the embedded `__TEXT,__info_plist` and reports no
+  bundle identifier for a bare executable. Without one, `UserNotifications`
+  refuses to post, and notifications fall back to AppleScript — which shows the
+  blank osascript badge instead of quill's icon.
+- The bundle is signed with its designated requirement pinned to the
+  identifier, so a reinstall is not "new code" to macOS and your Privacy grants
+  survive it.
+
+The icon is generated at install time from the same feather that sits in the
+menu bar, so there is still no resource bundle to ship next to the binary.
+
 ## Summaries
 
 ```sh

@@ -70,7 +70,12 @@ fi
 
 bold "→ installing to $DEST"
 dim "  (sudo: /usr/local/bin is root-owned)"
-sudo cp "$BIN" "$DEST"
+# Replace atomically rather than overwriting in place. `cp` writes into the
+# existing inode, which a running copy of the daemon still has mapped — the
+# kernel then invalidates that mapping and SIGKILLs anything exec'ing the
+# half-rewritten file. `mv` swaps the directory entry instead, so the old
+# process keeps its inode and new launches get the new binary cleanly.
+sudo cp "$BIN" "$DEST.new" && sudo mv -f "$DEST.new" "$DEST"
 
 # Verify before restarting. A stale binary looks exactly like a broken feature.
 built=$(shasum -a 256 "$BIN" | cut -d' ' -f1)
