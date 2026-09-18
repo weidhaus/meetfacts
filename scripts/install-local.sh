@@ -91,6 +91,11 @@ echo "✓ installed ${built:0:12}"
 if launchctl print "gui/$UID/$FORMER_LABEL" >/dev/null 2>&1; then
     dim "  retiring $FORMER_LABEL"
     launchctl bootout "gui/$UID/$FORMER_LABEL" 2>/dev/null || true
+fi
+# Remove the plist whether or not the job was loaded: an unloaded orphan is
+# still picked up at the next login, quietly resurrecting the old label.
+if [ -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist" ]; then
+    dim "  removing stale $FORMER_LABEL.plist"
     rm -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist"
 fi
 
