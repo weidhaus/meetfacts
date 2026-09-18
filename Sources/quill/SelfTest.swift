@@ -44,6 +44,7 @@ struct SelfTest: ParsableCommand {
         try transcriptRendering(c)
         speakerNaming(c)
         sessionPresentation(c)
+        sessionTools(c)
 
         print()
         if c.failures > 0 {
@@ -107,6 +108,42 @@ struct SelfTest: ParsableCommand {
         c.expect(
             SessionStore.date(fromFolderName: "not-a-session"), nil,
             "anything else is undated rather than wrong")
+    }
+
+    /// Sorting and search counting. Both are pure, and both are wrong in ways
+    /// that look plausible on screen — a miscount reads as a working search.
+    private func sessionTools(_ c: Checks) {
+        print("\nSessionStore.sorted")
+        func session(_ name: String, _ duration: TimeInterval?) -> Session {
+            Session(
+                dir: URL(fileURLWithPath: "/tmp/\(name)"), started: nil, duration: duration,
+                meeting: nil, hasTranscript: true, hasSummary: false, hasSpeakers: false)
+        }
+        let items = [
+            session("2026.09.11-1403", 2640),
+            session("2026.09.15-1432", 3660),
+            session("2026.09.07-1002", nil),
+        ]
+        c.expect(
+            SessionStore.sorted(items, by: .newest).first?.id, "2026.09.15-1432",
+            "newest first is the most recent folder")
+        c.expect(
+            SessionStore.sorted(items, by: .oldest).first?.id, "2026.09.07-1002",
+            "oldest first is the other end")
+        c.expect(
+            SessionStore.sorted(items, by: .longest).first?.id, "2026.09.15-1432",
+            "longest first is the longest recording")
+        c.expect(
+            SessionStore.sorted(items, by: .longest).last?.id, "2026.09.07-1002",
+            "a session with no duration sorts last, not as zero length")
+
+        print("\nSessionStore.occurrences")
+        c.expect(SessionStore.occurrences(of: "deal", in: "deal Deal DEAL"), 3, "matching ignores case")
+        c.expect(
+            SessionStore.occurrences(of: "aa", in: "aaaa"), 2,
+            "matches do not overlap, so counting cannot run away")
+        c.expect(SessionStore.occurrences(of: "nope", in: "hello"), 0, "no match counts zero")
+        c.expect(SessionStore.occurrences(of: "", in: "hello"), 0, "an empty term matches nothing")
     }
 
     private func near(_ a: Float, _ b: Float) -> Bool { abs(a - b) < 1e-6 }

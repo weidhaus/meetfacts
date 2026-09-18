@@ -88,6 +88,24 @@ private struct SessionsView: View {
     @State private var selectedID: Session.ID?
     @State private var pane: Pane = .transcript
 
+    @State private var sort: SessionSort = .init(rawValue: Config.sessionSort() ?? "") ?? .newest
+    @State private var accent: Accent = Accent.named(Config.accent())
+
+    @State private var query = ""
+    @State private var hits: [Session.ID: Int] = [:]
+    @State private var searching = false
+    private let search = TranscriptSearch()
+
+    private var ordered: [Session] { SessionStore.sorted(sessions, by: sort) }
+
+    /// While searching, the list is the result set. Sessions whose transcript
+    /// does not contain the term are gone rather than greyed: a sidebar that
+    /// still shows everything has not answered the question.
+    private var visible: [Session] {
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return ordered }
+        return ordered.filter { hits[$0.id] != nil }
+    }
+
     private var selected: Session? { sessions.first { $0.id == selectedID } }
 
     var body: some View {
@@ -97,30 +115,80 @@ private struct SessionsView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
+        .tint(accent.color)
+        .searchable(text: $query, placement: .sidebar, prompt: "Search all transcripts")
+        .task(id: query) { await runSearch() }
         .onAppear {
-            if selectedID == nil { selectedID = sessions.first?.id }
+            if selectedID == nil { selectedID = ordered.first?.id }
         }
     }
 
     private var sidebar: some View {
         List(selection: $selectedID) {
-            ForEach(SessionStore.groupedByMonth(sessions)) { group in
+            if !query.isEmpty && visible.isEmpty && !searching {
+                // A ContentUnavailableView inside a List sits oddly; a plain
+                // row reads as part of the list, which is what it is.
+                Text(query.count < 2 ? "Keep typing…" : "No matches")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(SessionStore.groupedByMonth(visible)) { group in
                 Section(group.title) {
                     ForEach(group.sessions) { session in
-                        SessionRow(session: session).tag(session.id)
+                        SessionRow(session: session, matches: hits[session.id]).tag(session.id)
                     }
                 }
             }
         }
         .listStyle(.sidebar)
         .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+        .overlay(alignment: .bottom) {
+            if searching {
+                ProgressView().controlSize(.small).padding(8)
+            }
+        }
+    }
+
+    private func runSearch() async {
+        let term = query.trimmingCharacters(in: .whitespaces)
+        guard term.count >= 2 else {
+            hits = [:]
+            return
+        }
+        searching = true
+        // .task(id:) cancels the previous run when the text changes, so this
+        // debounce costs nothing on the keystrokes it never reaches.
+        try? await Task.sleep(for: .milliseconds(200))
+        guard !Task.isCancelled else { return }
+        let found = await search.hits(for: term, in: sessions)
+        guard !Task.isCancelled else { return }
+        hits = found
+        searching = false
+        // Keep a selection that is still in the results; otherwise take the
+        // first match rather than showing a session the search excluded.
+        if let selectedID, hits[selectedID] == nil {
+            self.selectedID = visible.first?.id
+        }
+    }
+
+    private func persist(sort newSort: SessionSort) {
+        sort = newSort
+        try? Config.set("session_sort", to: newSort.rawValue)
+    }
+
+    private func persist(accent newAccent: Accent) {
+        accent = newAccent
+        try? Config.set("accent", to: newAccent.rawValue)
     }
 
     @ViewBuilder
     private var detail: some View {
         if let session = selected {
-            SessionDetail(session: session, pane: $pane, onChanged: reload)
-                .id(session.id)
+            SessionDetail(
+                session: session, pane: $pane, onChanged: reload,
+                sort: sort, onSort: persist(sort:),
+                accent: accent, onAccent: persist(accent:)
+            )
+            .id(session.id)
         } else if sessions.isEmpty {
             ContentUnavailableView(
                 "No Recordings",
@@ -143,15 +211,27 @@ private struct SessionsView: View {
 
 private struct SessionRow: View {
     let session: Session
+    var matches: Int?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(session.listTitle)
-                .lineLimit(1)
-            Text(subtitle)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.listTitle)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if let matches {
+                Text("\(matches)")
+                    .font(.caption.monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+                    .help("\(matches) matches in this transcript")
+            }
         }
         .padding(.vertical, 3)
     }
@@ -173,6 +253,10 @@ private struct SessionDetail: View {
     let session: Session
     @Binding var pane: Pane
     let onChanged: () -> Void
+    let sort: SessionSort
+    let onSort: @MainActor (SessionSort) -> Void
+    let accent: Accent
+    let onAccent: @MainActor (Accent) -> Void
 
     var body: some View {
         Group {
@@ -200,6 +284,33 @@ private struct SessionDetail: View {
                 .fixedSize()
             }
             ToolbarItem {
+                Menu {
+                    Picker("Sort", selection: sortBinding) {
+                        ForEach(SessionSort.allCases) { order in
+                            Label(order.label, systemImage: order.symbol).tag(order)
+                        }
+                    }
+                    .pickerStyle(.inline)
+
+                    Divider()
+
+                    Picker("Highlight", selection: accentBinding) {
+                        ForEach(Accent.allCases) { option in
+                            Label {
+                                Text(option.label)
+                            } icon: {
+                                Image(systemName: "circle.fill").foregroundStyle(option.swatch)
+                            }
+                            .tag(option)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("View Options", systemImage: "slider.horizontal.3")
+                }
+                .help("Sort order and highlight colour")
+            }
+            ToolbarItem {
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([session.dir])
                 } label: {
@@ -208,6 +319,16 @@ private struct SessionDetail: View {
                 .help("Show this recording in Finder")
             }
         }
+    }
+
+    /// Menu pickers need a Binding; the state lives a level up so the choice
+    /// can be written to the config file in one place.
+    private var sortBinding: Binding<SessionSort> {
+        Binding(get: { sort }, set: onSort)
+    }
+
+    private var accentBinding: Binding<Accent> {
+        Binding(get: { accent }, set: onAccent)
     }
 
     private var subtitle: String {
@@ -295,6 +416,8 @@ private struct SummaryPane: View {
 
     @State private var summary: MeetingSummary?
     @State private var loaded = false
+    @State private var generating = false
+    @State private var failure: String?
 
     var body: some View {
         Group {
@@ -337,17 +460,66 @@ private struct SummaryPane: View {
                     .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
+            } else if generating {
+                Empty(
+                    title: "Summarizing…",
+                    symbol: "sparkles",
+                    message: "Reading the transcript on this machine. This can take a minute.",
+                    progress: true)
             } else {
                 Empty(
                     title: loaded ? "No Summary" : "Loading…",
                     symbol: "doc.text",
-                    message: loaded ? "Run `quill summarize` for this recording." : nil)
+                    message: loaded ? summaryMessage : nil
+                ) {
+                    if loaded && session.hasTranscript {
+                        Button {
+                            generate()
+                        } label: {
+                            Label("Generate Summary", systemImage: "sparkles")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        if let failure {
+                            Text(failure)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 420)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
             }
         }
         .onAppear {
             guard !loaded else { return }
             summary = SessionStore.summary(in: session.dir)
             loaded = true
+        }
+    }
+
+    private var summaryMessage: String {
+        session.hasTranscript
+            ? "Summarized on this machine — nothing is sent anywhere."
+            : "There is no transcript to summarize yet."
+    }
+
+    /// Runs the same path `quill summarize` runs, which also writes summary.md
+    /// and summary.json — so a summary made here is the same artefact on disk,
+    /// not a UI-only copy.
+    private func generate() {
+        generating = true
+        failure = nil
+        Task {
+            do {
+                summary = try await Summarizer.summarize(session: session.dir)
+            } catch {
+                // Engine unavailability is the common case (no Ollama model
+                // pulled, no Apple Intelligence) and its message already says
+                // what to do, so it is shown verbatim rather than flattened.
+                failure = "\(error)"
+            }
+            generating = false
         }
     }
 
@@ -459,13 +631,25 @@ private struct SpeakerCard: View {
                     Image(systemName: named ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
                         .font(.title2)
                         .foregroundStyle(named ? Color.accentColor : .secondary)
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(label).font(.headline)
                         if !sample.isEmpty {
-                            Text("“\(sample)”")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
+                            // Body size, not caption: this line is the only
+                            // way to tell "them 2" from "them 3", so it is the
+                            // content of the card rather than a footnote. It
+                            // scrolls instead of truncating — an ellipsis in
+                            // the middle of the sentence you are trying to
+                            // recognise is the one place it cannot go.
+                            ScrollView(.vertical) {
+                                Text("“\(sample)”")
+                                    .font(.body)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .scrollIndicators(.never)
+                            .frame(maxHeight: 76)
                         }
                     }
                     Spacer(minLength: 0)
@@ -522,17 +706,30 @@ private struct SpeakerCard: View {
 
 // MARK: -
 
-private struct Empty: View {
+private struct Empty<Actions: View>: View {
     let title: String
     let symbol: String
     var message: String?
+    var progress: Bool = false
+    @ViewBuilder var actions: Actions
 
     var body: some View {
         ContentUnavailableView {
             Label(title, systemImage: symbol)
         } description: {
             if let message { Text(message) }
+        } actions: {
+            if progress { ProgressView().controlSize(.small) }
+            actions
         }
+    }
+}
+
+extension Empty where Actions == EmptyView {
+    init(title: String, symbol: String, message: String? = nil, progress: Bool = false) {
+        self.init(
+            title: title, symbol: symbol, message: message, progress: progress,
+            actions: { EmptyView() })
     }
 }
 
