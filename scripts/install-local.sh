@@ -40,13 +40,22 @@ bold "→ building $NAME"
 IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
     | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/')"
 if [ -z "$IDENTITY" ]; then
-    IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
-        | grep -i "quill-dev" | head -1 | sed 's/.*"\(.*\)"/\1/')"
+    # Deliberately not `find-identity -v`: a self-signed certificate reports
+    # CSSMERR_TP_NOT_TRUSTED and is filtered out by -v, yet codesign signs with
+    # it perfectly well. Trust matters for Gatekeeper verification, not for
+    # signing — and stable identity is all we need to keep TCC grants.
+    if security find-certificate -c "quill-dev" >/dev/null 2>&1; then
+        IDENTITY="quill-dev"
+    fi
 fi
 
 if [ -n "$IDENTITY" ]; then
     bold "→ signing as $IDENTITY"
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BIN" 2>&1 \
+    # --timestamp needs Apple's timestamp authority, which a self-signed
+    # identity has no business contacting; it matters only for notarization.
+    TS="--timestamp"
+    case "$IDENTITY" in *-dev) TS="--timestamp=none" ;; esac
+    codesign --force --options runtime $TS --sign "$IDENTITY" "$BIN" 2>&1 \
         | sed 's/^/  /' || true
     codesign --verify --verbose=1 "$BIN" 2>&1 | sed 's/^/  /' || true
 else
