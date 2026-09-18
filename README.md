@@ -224,11 +224,19 @@ quill meeting                     # what quill can tell right now
 quill meeting --enable-calendar   # grant calendar access and turn it on
 ```
 
-Two signals, neither requiring Accessibility:
+Three signals, none requiring Accessibility:
+
+- **An app capturing your microphone.** The strongest one, and the only thing
+  that catches Google Meet in a browser without a calendar — no amount of
+  app-versus-browser reasoning separates a call from a video, but a call holds
+  your microphone and a video does not. It asks *which* app is capturing rather
+  than whether the device is busy, because parrot holds the microphone open for
+  its whole idle window and would otherwise look like a permanent meeting.
+
 
 - **Apps playing audio** — Zoom, Teams, Webex, FaceTime, Slack, Discord. A
-  browser is deliberately *not* enough on its own, since Chrome plays audio for
-  a video just as readily as for a call.
+  browser is deliberately *not* enough on its own here, since Chrome plays
+  audio for a video just as readily as for a call.
 - **The calendar**, when enabled — title, organiser, and **attendee names**,
   which exist nowhere else. Not in the audio, not in a window title, only in
   the invite.
@@ -242,6 +250,10 @@ Slack and Discord play audio for notification dings, not just calls — the
 difference between a ding and a meeting is that a meeting keeps making noise.
 quill nudges once per meeting, never while already recording, and
 `"meeting_reminders": false` turns it off.
+
+```sh
+quill notify --test    # check notifications appear and carry quill's icon
+```
 
 When anything is known, it lands beside the transcript as `meeting.json`, with
 a `sources` field recording whether it came from the calendar, the audio, or

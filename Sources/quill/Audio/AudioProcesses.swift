@@ -88,6 +88,56 @@ enum AudioProcesses {
         }
     }
 
+    /// quill and parrot capture the microphone themselves — parrot holds it
+    /// open for its whole idle window — so their own capture must never be
+    /// mistaken for a meeting.
+    static let ownBundleIDs: Set<String> = ["com.patronum.quill", "com.patronum.parrot"]
+
+    /// Bundle ids of processes currently capturing microphone input, excluding
+    /// our own.
+    ///
+    /// Far sharper than asking whether the input device is busy: that says only
+    /// that *something* is recording, which parrot satisfies most of the time.
+    /// This says which app, so a call can be told apart from our own recording.
+    static func capturingBundleIDs() -> Set<String> {
+        var result = Set<String>()
+        for id in processObjectIDs() {
+            guard isRunningInput(id), let pid = pid(of: id) else { continue }
+            guard let bundle = bundleID(forPID: pid) else { continue }
+            let root = rootBundleID(bundle)
+            if !ownBundleIDs.contains(root) { result.insert(root) }
+        }
+        return result
+    }
+
+    /// A helper process has no NSRunningApplication of its own — Chrome's audio
+    /// helper reports no bundle id at all — so fall back to its parent, which
+    /// is the app people would name.
+    private static func bundleID(forPID pid: pid_t) -> String? {
+        if let direct = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier {
+            return direct
+        }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return nil }
+        let parent = info.kp_eproc.e_ppid
+        guard parent > 1 else { return nil }
+        return NSRunningApplication(processIdentifier: parent)?.bundleIdentifier
+    }
+
+    private static func isRunningInput(_ objectID: AudioObjectID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunningInput,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &value) == noErr
+        else { return false }
+        return value != 0
+    }
+
     // MARK: - CoreAudio plumbing
 
     private static func processObjectIDs() -> [AudioObjectID] {
