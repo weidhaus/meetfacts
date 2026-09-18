@@ -7,7 +7,7 @@ struct Quill: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, Devices.self, MeetingCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
+        subcommands: [Run.self, Doctor.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
         defaultSubcommand: Run.self
     )
 }
@@ -58,6 +58,36 @@ struct Run: ParsableCommand {
             "quill up · recordings → \(root.path) · ^C to quit\n".utf8
         ))
         app.run()
+    }
+}
+
+struct NotifyCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "notify",
+        abstract: "Post a test notification, to check it appears and carries quill's icon."
+    )
+
+    @Flag(name: .long, help: "Send a test notification.")
+    var test: Bool = false
+
+    func run() throws {
+        guard test else {
+            print("nothing to do — pass --test to send one")
+            return
+        }
+        let bundled = Bundle.main.bundleIdentifier != nil
+        print("posting via \(bundled ? "UserNotifications — expect quill's feather" : "AppleScript — expect the generic script icon")")
+        if !bundled {
+            print()
+            print("Run the copy inside the app wrapper to see the real icon:")
+            print("  ~/Applications/quill.app/Contents/MacOS/quill notify --test")
+        }
+        notifyUser(
+            title: "quill — test notification",
+            body: "If this shows a feather, notifications are set up correctly.")
+        // The notification is delivered asynchronously; exiting immediately
+        // would kill the process before it is posted.
+        Thread.sleep(forTimeInterval: 2)
     }
 }
 
@@ -188,6 +218,8 @@ struct MeetingCommand: ParsableCommand {
         print()
 
         switch MeetingDetector.currentSignal() {
+        case .callInProgress(let app):
+            print("signal: \(app) is capturing your microphone — a call is in progress")
         case .meetingApp(let app): print("signal: \(app) is playing audio")
         case .browserDuringEvent(let browser): print("signal: \(browser) audible during a calendar meeting")
         case .calendarOnly: print("signal: a calendar meeting is happening, nothing audible yet")

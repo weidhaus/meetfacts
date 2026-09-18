@@ -267,6 +267,29 @@ struct SelfTest: ParsableCommand {
             .meetingApp("us.zoom.xos"),
             "a dedicated meeting app is enough on its own")
 
+        // The signal that catches Meet in a browser with no calendar at all.
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: ["com.google.Chrome"], calendarMeeting: nil,
+                capturingBundleIDs: ["com.google.Chrome"]),
+            .callInProgress("com.google.Chrome"),
+            "a browser capturing the microphone is a call, calendar or not")
+
+        // parrot holds the microphone open for its whole idle window, so its
+        // capture must never read as a meeting — this is why the check asks
+        // which app is capturing rather than whether the device is busy.
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: [], calendarMeeting: nil,
+                capturingBundleIDs: ["com.patronum.parrot"]) == nil,
+            true, "parrot capturing the microphone is not a meeting")
+        c.expect(
+            AudioProcesses.ownBundleIDs.contains("com.patronum.parrot"), true,
+            "parrot is excluded at the source too")
+        c.expect(
+            AudioProcesses.ownBundleIDs.contains("com.patronum.quill"), true,
+            "and so is quill itself")
+
         // The whole reason browsers are treated separately: Chrome playing
         // audio is far more often a video than a call.
         c.expect(

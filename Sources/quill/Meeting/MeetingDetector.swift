@@ -32,6 +32,9 @@ enum MeetingDetector {
     ]
 
     enum Signal: Equatable {
+        /// A meeting-capable app is playing audio while the microphone is in
+        /// use — the strongest signal, and the one that needs no calendar.
+        case callInProgress(String)
         /// A dedicated meeting app is playing audio.
         case meetingApp(String)
         /// A browser is playing audio during a calendar event with a call link.
@@ -43,8 +46,22 @@ enum MeetingDetector {
     /// Decide from already-gathered facts, so this is testable without a Mac
     /// in a meeting.
     static func signal(
-        audibleBundleIDs: Set<String>, calendarMeeting: MeetingContext?
+        audibleBundleIDs: Set<String>, calendarMeeting: MeetingContext?,
+        capturingBundleIDs: Set<String> = []
     ) -> Signal? {
+        // An app capturing your microphone is in a conversation. This is the
+        // signal that catches Google Meet in a browser with no calendar — the
+        // case no amount of app-versus-browser reasoning can separate from a
+        // video — and it rejects a Slack chime, which never touches the mic.
+        //
+        // Asking *which* app captures, rather than whether the device is busy,
+        // is what keeps parrot out of it: parrot holds the microphone open for
+        // its whole idle window, so a device-level check would report a meeting
+        // most of the day.
+        let meetingCapable = dedicatedMeetingApps.union(browsers)
+        if let app = meetingCapable.first(where: { capturingBundleIDs.contains($0) }) {
+            return .callInProgress(app)
+        }
         if let app = dedicatedMeetingApps.first(where: { audibleBundleIDs.contains($0) }) {
             return .meetingApp(app)
         }
@@ -62,7 +79,9 @@ enum MeetingDetector {
     static func currentSignal() -> Signal? {
         let audible = Set(AudioProcesses.all().compactMap(\.bundleID))
         let meeting = Config.calendarEnabled() ? CalendarLookup.meeting() : nil
-        return signal(audibleBundleIDs: audible, calendarMeeting: meeting)
+        return signal(
+            audibleBundleIDs: audible, calendarMeeting: meeting,
+            capturingBundleIDs: AudioProcesses.capturingBundleIDs())
     }
 
     /// Everything quill can say about the meeting happening now.
@@ -72,7 +91,11 @@ enum MeetingDetector {
 
         // Name the app even when the calendar knows nothing, so a transcript
         // from an ad-hoc call still records what it was.
-        if let app = dedicatedMeetingApps.first(where: { audible.contains($0) }) {
+        let capturing = AudioProcesses.capturingBundleIDs()
+        let candidates = dedicatedMeetingApps.union(browsers)
+        if let app = candidates.first(where: { capturing.contains($0) })
+            ?? dedicatedMeetingApps.first(where: { audible.contains($0) })
+        {
             var resolved = context ?? MeetingContext()
             if resolved.platform == nil {
                 resolved.platform = AudioProcesses.all().first { $0.bundleID == app }?.name ?? app
