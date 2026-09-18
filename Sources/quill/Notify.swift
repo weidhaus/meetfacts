@@ -36,6 +36,23 @@ enum Notifications {
 
     private static let presenter = Presenter()
 
+    /// Whether the system actually let us in. Read on every post, written from
+    /// the authorization callback, so it lives behind a lock.
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var granted = false
+
+    static var isAuthorized: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return granted
+    }
+
+    private static func setAuthorized(_ value: Bool) {
+        lock.lock()
+        granted = value
+        lock.unlock()
+    }
+
     /// Ask once, at startup, and say what happened.
     ///
     /// The old code requested authorization inside every post, on a background
@@ -50,17 +67,72 @@ enum Notifications {
                     .utf8))
             return
         }
-        let center = UNUserNotificationCenter.current()
-        center.delegate = presenter
-        center.requestAuthorization(options: [.alert, .sound]) { granted, error in
-            if let error {
-                FileHandle.standardError.write(Data(
-                    "notifications: authorization failed — \(error.localizedDescription)\n".utf8))
-            } else if !granted {
-                FileHandle.standardError.write(Data(
-                    "notifications: not allowed — System Settings → Notifications → quill\n".utf8))
+        // After the run loop is going, not before. UNUserNotificationCenter
+        // answers "Notifications are not allowed for this application" when it
+        // is asked by an app that has not finished launching — which is what
+        // it did here, because this used to be called on the line above
+        // NSApplication.run().
+        DispatchQueue.main.async {
+            let center = UNUserNotificationCenter.current()
+            center.delegate = presenter
+            center.requestAuthorization(options: [.alert, .sound]) { ok, error in
+                setAuthorized(ok)
+                if let error {
+                    FileHandle.standardError.write(Data(
+                        "notifications: authorization failed — \(error.localizedDescription) — falling back to the generic script icon\n"
+                            .utf8))
+                } else if !ok {
+                    FileHandle.standardError.write(Data(
+                        "notifications: not allowed — System Settings → Notifications → quill\n".utf8
+                    ))
+                }
             }
         }
+    }
+
+    /// The same request, synchronously, for the CLI — which has no run loop
+    /// for `prepare()` to defer onto and exits before any callback could fire.
+    /// Semaphores here for the same reason they are elsewhere in this
+    /// codebase: see RunBlocking.swift.
+    @discardableResult
+    static func prepareBlocking() -> Bool {
+        guard isBundled else { return false }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = presenter
+        let done = DispatchSemaphore(value: 0)
+        let box = Box<Bool>(false)
+        center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            box.value = ok
+            done.signal()
+        }
+        done.wait()
+        setAuthorized(box.value)
+        return box.value
+    }
+
+    /// Post and wait for the system to take it. Without the wait the CLI is
+    /// gone before the request is delivered and nothing ever appears.
+    static func postBlocking(title: String, body: String) -> Error? {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        let done = DispatchSemaphore(value: 0)
+        let box = Box<Error?>(nil)
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        ) { error in
+            box.value = error
+            done.signal()
+        }
+        done.wait()
+        return box.value
+    }
+
+    /// Somewhere for a callback to put its answer that Swift 6 will allow a
+    /// @Sendable closure to write to.
+    private final class Box<T>: @unchecked Sendable {
+        var value: T
+        init(_ value: T) { self.value = value }
     }
 
     /// Current authorization, for diagnostics.
@@ -84,7 +156,11 @@ enum Notifications {
 }
 
 func notifyUser(title: String, body: String) {
-    guard Notifications.isBundled else {
+    // Both conditions, not just the bundle. Posting through
+    // UserNotifications without authorization does not fail — the request is
+    // accepted and silently never shown, so the previous version traded a
+    // notification with the wrong icon for no notification at all.
+    guard Notifications.isBundled, Notifications.isAuthorized else {
         notifyViaAppleScript(title: title, body: body)
         return
     }

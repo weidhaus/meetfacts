@@ -92,20 +92,20 @@ struct NotifyCommand: ParsableCommand {
             throw ExitCode(1)
         }
 
-        let status = try runBlocking {
-            await withCheckedContinuation { continuation in
-                Notifications.status { continuation.resume(returning: $0) }
-            }
-        }
-        print("authorization: \(Notifications.name(of: status))")
-        if status == .denied {
-            print("✗ notifications are turned off for quill")
+        guard Notifications.prepareBlocking() else {
+            print("✗ the system did not allow notifications for quill")
             print("  → System Settings → Notifications → quill")
+            print()
+            print("Posting via AppleScript instead, so you still get one — with its icon.")
+            notifyUser(title: "quill — test", body: "Fallback notification.")
             throw ExitCode(1)
         }
-
-        Notifications.prepare()
-        notifyUser(title: "quill — test", body: "If this shows a feather, the icon is right.")
+        if let error = Notifications.postBlocking(
+            title: "quill — test", body: "If this shows a feather, the icon is right.")
+        {
+            print("✗ posting failed: \(error.localizedDescription)")
+            throw ExitCode(1)
+        }
         print("✓ posted — expect quill's feather")
     }
 }
