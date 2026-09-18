@@ -21,16 +21,30 @@ enum Responsible {
         // Bounded: a corrupt or cyclic parent chain must not spin here.
         for _ in 0..<12 {
             guard pid > 1 else { return nil }
-            if let path = path(of: pid),
-                let range = path.range(of: ".app/Contents/MacOS/")
-            {
-                let bundle = String(path[..<range.lowerBound]) + ".app"
-                return (bundle as NSString).lastPathComponent
+            if let path = path(of: pid), let app = appName(fromExecutablePath: path) {
+                return app
             }
             guard let parent = parentPID(of: pid) else { return nil }
             pid = parent
         }
         return nil
+    }
+
+    /// The app a bundle executable belongs to, or nil for a loose binary.
+    ///
+    /// The *outermost* .app in the path, not the innermost. Apps nest helper
+    /// bundles inside themselves — "Claude.app/Contents/Frameworks/Claude
+    /// Helper.app" — and macOS holds the containing app responsible, not the
+    /// helper. Naming the helper is no better than naming `zsh`: it is not
+    /// what the grant attaches to and not what the Privacy pane lists.
+    ///
+    /// Same collapse AudioProcesses.rootBundleID does for Chrome and Slack
+    /// helpers, one directory level up.
+    static func appName(fromExecutablePath path: String) -> String? {
+        // Require a bundle executable, so a stray ".app" in some unrelated
+        // directory name cannot masquerade as one.
+        guard path.contains(".app/Contents/MacOS/") else { return nil }
+        return (path as NSString).pathComponents.first { $0.hasSuffix(".app") }
     }
 
     /// Name for the identity a request made now would be recorded against.
