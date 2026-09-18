@@ -8,7 +8,7 @@ import Foundation
 struct Speakers: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "List, name, or re-detect the speakers of a session.",
-        subcommands: [List.self, Name.self, Redo.self]
+        subcommands: [List.self, Name.self, Merge.self, Redo.self]
     )
 
     static func resolveSession(_ explicit: String?) throws -> URL {
@@ -58,6 +58,31 @@ struct Speakers: ParsableCommand {
                 }
             }
             print("\nname one with: quill speakers name \"<label>\" \"<Real Name>\"")
+        }
+    }
+
+    struct Merge: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Fold one speaker into another, when diarization split one person.")
+
+        @Argument(help: "The label to fold away (\"them 3\" — or just 3).")
+        var from: String
+
+        @Argument(help: "The speaker it is really.")
+        var into: String
+
+        @Option(name: .long, help: "Session directory (default: most recent).")
+        var session: String?
+
+        func run() throws {
+            let dir = try Speakers.resolveSession(session)
+            do {
+                try SpeakerNaming.merge(from, into: into, in: dir)
+            } catch let error as SpeakerNaming.NamingError {
+                FileHandle.standardError.write(Data("\(error)\n".utf8))
+                throw ExitCode(1)
+            }
+            print("✓ \(SpeakerNaming.canonical(from)) → \(into) in \(dir.lastPathComponent)")
         }
     }
 
@@ -125,15 +150,16 @@ struct Speakers: ParsableCommand {
 
         func run() throws {
             let dir = try Speakers.resolveSession(session)
-            let old: String
+            let result: SpeakerNaming.Renamed
             do {
-                old = try SpeakerNaming.rename(label, to: name, in: dir)
+                result = try SpeakerNaming.rename(label, to: name, in: dir)
             } catch let error as SpeakerNaming.NamingError {
                 FileHandle.standardError.write(Data("\(error)\n".utf8))
                 throw ExitCode(1)
             }
 
-            print("✓ \(old) → \(name) in \(dir.lastPathComponent)")
+            print("✓ \(result.previous) → \(name) in \(dir.lastPathComponent)")
+            guard result.voiceLearned else { return }
             print("✓ voice saved — future meetings will label \(name) automatically")
         }
     }
