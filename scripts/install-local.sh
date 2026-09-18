@@ -58,8 +58,15 @@ if [ -n "$IDENTITY" ]; then
     # identity has no business contacting; it matters only for notarization.
     TS="--timestamp"
     case "$IDENTITY" in *-dev) TS="--timestamp=none" ;; esac
-    codesign --force --options runtime $TS --sign "$IDENTITY" "$BIN" 2>&1 \
-        | sed 's/^/  /' || true
+    # Pin the identifier and the designated requirement to match the .app
+    # wrapper exactly. TCC matches on the whole requirement, so a wrapper
+    # pinned to the identifier and a bare binary pinned to identifier + cert
+    # are two different apps as far as Privacy is concerned — you grant one and
+    # the other, the one that actually runs, stays blocked.
+    codesign --force --options runtime $TS \
+        --identifier "$LABEL" \
+        --requirements "=designated => identifier \"$LABEL\"" \
+        --sign "$IDENTITY" "$BIN" 2>&1 | sed 's/^/  /' || true
     codesign --verify --verbose=1 "$BIN" 2>&1 | sed 's/^/  /' || true
 else
     dim "  not signed — Privacy grants will reset on every rebuild."
