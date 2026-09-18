@@ -47,6 +47,7 @@ struct SelfTest: ParsableCommand {
         sessionPresentation(c)
         sessionTools(c)
         responsibleProcess(c)
+        installerOutput(c)
 
         print()
         if c.failures > 0 {
@@ -54,6 +55,34 @@ struct SelfTest: ParsableCommand {
             throw ExitCode(1)
         }
         print("✓ all checks passed")
+    }
+
+    private func installerOutput(_ c: Checks) {
+        print("\nInstall.run")
+        let installer = Install()
+        for stream in ["stdout", "stderr"] {
+            let redirect = stream == "stderr" ? " >&2" : ""
+            // The watchdog makes a full-pipe deadlock fail instead of hanging CI.
+            let script = """
+                (sleep 3; kill -TERM $$ 2>/dev/null) &
+                watchdog=$!
+                i=0
+                while [ "$i" -lt 8192 ]; do
+                    printf 'installer-output-buffer-test\\n'\(redirect)
+                    i=$((i + 1))
+                done
+                exec 2>/dev/null
+                kill "$watchdog" 2>/dev/null
+                wait "$watchdog" 2>/dev/null
+                exit 7
+                """
+            let result = installer.run("/bin/sh", ["-c", script])
+            c.expect(result.status, 7, "drains \(stream) before waiting for exit")
+            c.expect(result.stderr.count, stream == "stderr" ? 237_568 : 0,
+                     "captures stderr and discards stdout")
+        }
+        c.expect(installer.run("/nonexistent-quill-test", []).status, -1,
+                 "reports failure to launch a tool")
     }
 
     // MARK: -

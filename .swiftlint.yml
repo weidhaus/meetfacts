@@ -1,0 +1,8 @@
+only_rules:
+  - cyclomatic_complexity
+included:
+  - Sources
+cyclomatic_complexity:
+  warning: 20
+  error: 20
+  ignores_case_statements: false
