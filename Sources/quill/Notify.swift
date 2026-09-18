@@ -135,6 +135,15 @@ enum Notifications {
         init(_ value: T) { self.value = value }
     }
 
+    /// Re-read the system's answer. Authorization can be switched on or off
+    /// in System Settings at any time, so the startup result goes stale.
+    static func refresh() {
+        guard isBundled else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            setAuthorized(settings.authorizationStatus == .authorized)
+        }
+    }
+
     /// Current authorization, for diagnostics.
     static func status(_ completion: @escaping @Sendable (UNAuthorizationStatus) -> Void) {
         guard isBundled else { return completion(.notDetermined) }
