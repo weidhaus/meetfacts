@@ -4,17 +4,19 @@ import AppKit
 /// a glance and provides the only persistent control surface for the daemon
 /// (since we run as `.accessory` — no dock icon, no main window).
 @MainActor
-final class MenuBarController {
+final class MenuBarController: NSObject {
     private let statusItem: NSStatusItem
     private let stateLabel: NSMenuItem
     private let transcriptionLabel: NSMenuItem
     private let toggleItem: NSMenuItem
+    private let micMenu = NSMenu()
+    private let systemAudioMenu = NSMenu()
 
     var onToggle: (() -> Void)?
     var onOpenFolder: (() -> Void)?
     var onQuit: (() -> Void)?
 
-    init() {
+    override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
         let menu = NSMenu()
@@ -36,7 +38,22 @@ final class MenuBarController {
             action: #selector(toggleClicked),
             keyEquivalent: "r"
         )
+
+        // Every stored property is set; the items below take `self` as their
+        // target and delegate, which is only legal after super.init.
+        super.init()
+
         menu.addItem(toggleItem)
+
+        let micItem = NSMenuItem(title: "Microphone", action: nil, keyEquivalent: "")
+        micItem.submenu = micMenu
+        menu.addItem(micItem)
+
+        let systemItem = NSMenuItem(title: "Record system audio from", action: nil, keyEquivalent: "")
+        systemItem.submenu = systemAudioMenu
+        menu.addItem(systemItem)
+
+        menu.addItem(.separator())
 
         let openFolder = NSMenuItem(
             title: "Open recordings folder",
@@ -59,6 +76,8 @@ final class MenuBarController {
         }
 
         statusItem.menu = menu
+        menu.delegate = self
+        rebuildAudioMenus()
 
         if let button = statusItem.button {
             let image = Self.featherImage()
@@ -111,4 +130,160 @@ final class MenuBarController {
     @objc private func toggleClicked() { onToggle?() }
     @objc private func openFolderClicked() { onOpenFolder?() }
     @objc private func quitClicked() { onQuit?() }
+}
+
+// MARK: - Audio selection
+
+extension MenuBarController: NSMenuDelegate {
+    /// Rebuilt every time the menu opens: microphones are plugged and unplugged,
+    /// and the list of apps playing audio changes second to second.
+    func menuWillOpen(_ menu: NSMenu) {
+        rebuildAudioMenus()
+    }
+
+    func rebuildAudioMenus() {
+        let configuredMic = Config.inputDeviceUID()
+        micMenu.removeAllItems()
+        let systemDefault = NSMenuItem(
+            title: "System default", action: #selector(micPicked(_:)), keyEquivalent: "")
+        systemDefault.target = self
+        systemDefault.representedObject = ""
+        systemDefault.state = configuredMic == nil ? .on : .off
+        micMenu.addItem(systemDefault)
+        micMenu.addItem(.separator())
+        let mics = AudioDevices.inputs()
+        for device in mics {
+            let item = NSMenuItem(
+                title: device.name, action: #selector(micPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = device.uid
+            item.state = device.uid == configuredMic ? .on : .off
+            micMenu.addItem(item)
+        }
+        if let uid = configuredMic, !mics.contains(where: { $0.uid == uid }) {
+            micMenu.addItem(.separator())
+            let missing = NSMenuItem(
+                title: "⚠ chosen microphone not connected", action: nil, keyEquivalent: "")
+            missing.isEnabled = false
+            micMenu.addItem(missing)
+        }
+
+        systemAudioMenu.removeAllItems()
+        let scope = Config.systemAudioScope()
+        let everything = NSMenuItem(
+            title: "Everything", action: #selector(systemAudioPicked(_:)), keyEquivalent: "")
+        everything.target = self
+        everything.representedObject = ""
+        everything.state = scope == .everything ? .on : .off
+        systemAudioMenu.addItem(everything)
+
+        let apps = AudioProcesses.all()
+        if apps.isEmpty {
+            systemAudioMenu.addItem(.separator())
+            let none = NSMenuItem(
+                title: "no apps are playing audio right now", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            systemAudioMenu.addItem(none)
+            return
+        }
+
+        systemAudioMenu.addItem(.separator())
+
+        // Both modes are reachable here. Excluding is the better default for
+        // "keep Spotify out", because a scoped tap only captures apps that
+        // were already playing when recording started.
+        let excluding: Bool
+        let selected: Set<String>
+        switch scope {
+        case .only(let ids): excluding = false; selected = Set(ids)
+        case .excluding(let ids): excluding = true; selected = Set(ids)
+        case .everything: excluding = false; selected = []
+        }
+
+        let heading = NSMenuItem(
+            title: excluding ? "Everything except:" : "Only these:", action: nil, keyEquivalent: "")
+        heading.isEnabled = false
+        systemAudioMenu.addItem(heading)
+
+        for app in apps {
+            guard let bundleID = app.bundleID else { continue }
+            let item = NSMenuItem(
+                title: app.name, action: #selector(systemAudioPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = bundleID
+            item.state = selected.contains(bundleID) ? .on : .off
+            systemAudioMenu.addItem(item)
+        }
+
+        systemAudioMenu.addItem(.separator())
+        let flip = NSMenuItem(
+            title: excluding ? "Switch to: only these" : "Switch to: everything except these",
+            action: #selector(systemAudioModeFlipped), keyEquivalent: "")
+        flip.target = self
+        // Nothing chosen means nothing to invert.
+        flip.isEnabled = !selected.isEmpty
+        systemAudioMenu.addItem(flip)
+    }
+
+    /// Keep the chosen apps, invert what they mean.
+    @objc private func systemAudioModeFlipped() {
+        let apps: [String]
+        let mode: String
+        switch Config.systemAudioScope() {
+        case .only(let ids): apps = ids; mode = "exclude"
+        case .excluding(let ids): apps = ids; mode = "only"
+        case .everything: return
+        }
+        do {
+            try Config.set("system_audio", to: ["mode": mode, "apps": apps.sorted()])
+        } catch {
+            FileHandle.standardError.write(Data("could not save system audio: \(error)\n".utf8))
+        }
+        rebuildAudioMenus()
+    }
+
+    @objc private func micPicked(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String else { return }
+        do {
+            if uid.isEmpty {
+                try Config.remove("input_device")
+            } else {
+                // Store the uid: names are not unique and change with the port.
+                try Config.set("input_device", to: uid)
+            }
+        } catch {
+            FileHandle.standardError.write(Data("could not save microphone: \(error)\n".utf8))
+        }
+        rebuildAudioMenus()
+    }
+
+    @objc private func systemAudioPicked(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String else { return }
+        var selected: Set<String>
+        var mode = "only"
+        switch Config.systemAudioScope() {
+        case .only(let ids): selected = Set(ids)
+        case .excluding(let ids): selected = Set(ids); mode = "exclude"
+        case .everything: selected = []
+        }
+
+        if bundleID.isEmpty {
+            selected.removeAll()
+        } else if selected.contains(bundleID) {
+            selected.remove(bundleID)
+        } else {
+            selected.insert(bundleID)
+        }
+
+        do {
+            if selected.isEmpty {
+                try Config.remove("system_audio")
+            } else {
+                try Config.set("system_audio", to: ["mode": mode, "apps": Array(selected).sorted()])
+            }
+        } catch {
+            FileHandle.standardError.write(Data("could not save system audio: \(error)\n".utf8))
+        }
+        rebuildAudioMenus()
+    }
 }

@@ -32,7 +32,7 @@ final class SystemAudioRecorder {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
-    private let queue = DispatchQueue(label: "com.digimata.quill.system-tap")
+    private let queue = DispatchQueue(label: "com.patronum.quill.system-tap")
     private(set) var isRecording = false
 
     /// `file` and `firstBufferAt` cross between the main thread (start/stop/
@@ -63,10 +63,29 @@ final class SystemAudioRecorder {
     /// Start capturing system audio, encoding AAC into `url` (use a .caf
     /// extension — CAF needs no finalization pass, so a crash mid-meeting
     /// loses nothing already written).
+    /// Which of the Mac's audio to capture.
+    ///
+    /// A global tap records notification chimes, music, and whatever is playing
+    /// in another tab, all of which lands in the transcript. Scoping the tap is
+    /// the fix.
+    enum Scope: Equatable {
+        /// Everything the Mac plays.
+        case everything
+        /// Only these apps, by bundle id.
+        case only([String])
+        /// Everything except these apps.
+        case excluding([String])
+    }
+
+    /// Set before `start()`. Bundle ids are resolved to live audio processes at
+    /// record start, never earlier — Electron apps retire and respawn helper
+    /// processes constantly, so ids captured sooner would be stale.
+    var scope: Scope = .everything
+
     func start(writingTo url: URL) throws {
         guard !isRecording else { return }
 
-        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        let description = try tapDescription()
         description.name = "quill system tap"
         description.isPrivate = true
         description.muteBehavior = .unmuted
@@ -87,6 +106,37 @@ final class SystemAudioRecorder {
         }
 
         isRecording = true
+    }
+
+    /// Build the tap for the configured scope, resolving bundle ids now.
+    private func tapDescription() throws -> CATapDescription {
+        switch scope {
+        case .everything:
+            return CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+
+        case .excluding(let bundleIDs):
+            let ids = AudioProcesses.objectIDs(forBundleIDs: bundleIDs)
+            if ids.isEmpty, !bundleIDs.isEmpty {
+                // Nothing to exclude is a normal state — the app simply is not
+                // playing anything — so this records everything, as asked.
+                FileHandle.standardError.write(Data(
+                    "  none of the excluded apps are playing audio; recording everything\n"
+                        .utf8))
+            }
+            return CATapDescription(stereoGlobalTapButExcludeProcesses: ids)
+
+        case .only(let bundleIDs):
+            let ids = AudioProcesses.objectIDs(forBundleIDs: bundleIDs)
+            guard !ids.isEmpty else {
+                // A tap scoped to nothing records silence for the whole
+                // meeting. Recording too much beats recording nothing.
+                FileHandle.standardError.write(Data(
+                    "  none of \(bundleIDs.joined(separator: ", ")) are playing audio yet — recording everything instead. Start playback first to scope the tap.\n"
+                        .utf8))
+                return CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+            }
+            return CATapDescription(stereoMixdownOfProcesses: ids)
+        }
     }
 
     /// Stop capturing and finalize the file. Idempotent.
