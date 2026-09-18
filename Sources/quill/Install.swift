@@ -179,21 +179,22 @@ struct Install: ParsableCommand {
     /// Run a tool and collect its exit status and stderr.
     func run(_ path: String, _ args: [String]) -> (status: Int32, stderr: String) {
         let task = Process()
-        task.launchPath = path
+        task.executableURL = URL(fileURLWithPath: path)
         task.arguments = args
         let errPipe = Pipe()
         task.standardError = errPipe
-        task.standardOutput = Pipe()
+        task.standardOutput = FileHandle.nullDevice
         do {
             try task.run()
         } catch {
             return (-1, "\(error)")
         }
-        task.waitUntilExit()
+        // Drain while the child runs so a full pipe cannot block its exit.
         let err = String(
             data: errPipe.fileHandleForReading.readDataToEndOfFile(),
             encoding: .utf8
         ) ?? ""
+        task.waitUntilExit()
         return (task.terminationStatus, err)
     }
 }
