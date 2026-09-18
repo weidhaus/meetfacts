@@ -99,9 +99,35 @@ if [ -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist" ]; then
     rm -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist"
 fi
 
-if launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; then
-    bold "→ restarting $LABEL"
-    launchctl kickstart -k "gui/$UID/$LABEL"
+# The agent runs out of ~/Applications/$NAME.app, not $DEST. Refreshing the
+# binary in /usr/local/bin therefore does NOT change what the daemon executes:
+# without rebuilding the wrapper, a restart just relaunches the old code and
+# the install silently has no effect on the running app. `install
+# --launch-at-login` rebuilds the wrapper from the new binary and reloads.
+if [ -d "$HOME/Applications/$NAME.app" ] || launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; then
+    bold "→ refreshing $NAME.app and reloading $LABEL"
+    "$DEST" install --launch-at-login >/dev/null || {
+        red "could not reinstall the agent"
+        exit 1
+    }
+    # Not a hash comparison: creating the bundle re-signs its copy of the
+    # binary with an identifier-pinned requirement, so the bundled file never
+    # matches $DEST byte for byte. What matters is that it was rebuilt from the
+    # binary we just installed, so compare modification times instead.
+    BUNDLED="$HOME/Applications/$NAME.app/Contents/MacOS/$NAME"
+    if [ ! -f "$BUNDLED" ]; then
+        red "✗ $NAME.app has no executable — the agent has nothing to run"
+        exit 1
+    fi
+    if [ "$BUNDLED" -ot "$DEST" ]; then
+        red "✗ $NAME.app is older than $DEST — the daemon would run old code"
+        exit 1
+    fi
+    codesign --verify "$BUNDLED" 2>/dev/null || {
+        red "✗ $NAME.app failed signature verification"
+        exit 1
+    }
+    echo "✓ $NAME.app rebuilt from the new binary"
 else
     dim "  $LABEL is not loaded — \`$NAME install --launch-at-login\` starts it"
 fi
