@@ -125,39 +125,13 @@ struct Speakers: ParsableCommand {
 
         func run() throws {
             let dir = try Speakers.resolveSession(session)
-            guard var speakers = SessionSpeakers.read(from: dir) else {
-                FileHandle.standardError.write(
-                    Data("no speaker data for \(dir.lastPathComponent)\n".utf8))
+            let old: String
+            do {
+                old = try SpeakerNaming.rename(label, to: name, in: dir)
+            } catch let error as SpeakerNaming.NamingError {
+                FileHandle.standardError.write(Data("\(error)\n".utf8))
                 throw ExitCode(1)
             }
-
-            let trimmed = label.trimmingCharacters(in: .whitespaces)
-            let wanted = Int(trimmed).map { "them \($0)" } ?? trimmed
-            guard
-                let index = speakers.speakers.firstIndex(where: {
-                    $0.label.lowercased() == wanted.lowercased()
-                })
-            else {
-                let known = speakers.speakers.map(\.label).joined(separator: ", ")
-                FileHandle.standardError.write(
-                    Data("no speaker \"\(wanted)\" — session has: \(known)\n".utf8))
-                throw ExitCode(1)
-            }
-
-            // Read the transcript before touching the registry: learning a
-            // voice for a rename that then fails leaves a profile behind that
-            // no transcript backs up.
-            let old = speakers.speakers[index].label
-            var transcript = try Transcript.read(from: dir)
-
-            var registry = SpeakerRegistry()
-            try registry.learn(name: name, embedding: speakers.speakers[index].embedding)
-            for i in transcript.segments.indices where transcript.segments[i].speaker == old {
-                transcript.segments[i].speaker = name
-            }
-            try transcript.write(to: dir)
-            speakers.speakers[index].label = name
-            try speakers.write(to: dir)
 
             print("✓ \(old) → \(name) in \(dir.lastPathComponent)")
             print("✓ voice saved — future meetings will label \(name) automatically")
