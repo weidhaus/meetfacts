@@ -188,12 +188,23 @@ extension MenuBarController: NSMenuDelegate {
         }
 
         systemAudioMenu.addItem(.separator())
-        let heading = NSMenuItem(title: "Only these:", action: nil, keyEquivalent: "")
+
+        // Both modes are reachable here. Excluding is the better default for
+        // "keep Spotify out", because a scoped tap only captures apps that
+        // were already playing when recording started.
+        let excluding: Bool
+        let selected: Set<String>
+        switch scope {
+        case .only(let ids): excluding = false; selected = Set(ids)
+        case .excluding(let ids): excluding = true; selected = Set(ids)
+        case .everything: excluding = false; selected = []
+        }
+
+        let heading = NSMenuItem(
+            title: excluding ? "Everything except:" : "Only these:", action: nil, keyEquivalent: "")
         heading.isEnabled = false
         systemAudioMenu.addItem(heading)
 
-        let selected: Set<String>
-        if case .only(let ids) = scope { selected = Set(ids) } else { selected = [] }
         for app in apps {
             guard let bundleID = app.bundleID else { continue }
             let item = NSMenuItem(
@@ -203,6 +214,32 @@ extension MenuBarController: NSMenuDelegate {
             item.state = selected.contains(bundleID) ? .on : .off
             systemAudioMenu.addItem(item)
         }
+
+        systemAudioMenu.addItem(.separator())
+        let flip = NSMenuItem(
+            title: excluding ? "Switch to: only these" : "Switch to: everything except these",
+            action: #selector(systemAudioModeFlipped), keyEquivalent: "")
+        flip.target = self
+        // Nothing chosen means nothing to invert.
+        flip.isEnabled = !selected.isEmpty
+        systemAudioMenu.addItem(flip)
+    }
+
+    /// Keep the chosen apps, invert what they mean.
+    @objc private func systemAudioModeFlipped() {
+        let apps: [String]
+        let mode: String
+        switch Config.systemAudioScope() {
+        case .only(let ids): apps = ids; mode = "exclude"
+        case .excluding(let ids): apps = ids; mode = "only"
+        case .everything: return
+        }
+        do {
+            try Config.set("system_audio", to: ["mode": mode, "apps": apps.sorted()])
+        } catch {
+            FileHandle.standardError.write(Data("could not save system audio: \(error)\n".utf8))
+        }
+        rebuildAudioMenus()
     }
 
     @objc private func micPicked(_ sender: NSMenuItem) {
@@ -223,7 +260,12 @@ extension MenuBarController: NSMenuDelegate {
     @objc private func systemAudioPicked(_ sender: NSMenuItem) {
         guard let bundleID = sender.representedObject as? String else { return }
         var selected: Set<String>
-        if case .only(let ids) = Config.systemAudioScope() { selected = Set(ids) } else { selected = [] }
+        var mode = "only"
+        switch Config.systemAudioScope() {
+        case .only(let ids): selected = Set(ids)
+        case .excluding(let ids): selected = Set(ids); mode = "exclude"
+        case .everything: selected = []
+        }
 
         if bundleID.isEmpty {
             selected.removeAll()
@@ -237,7 +279,7 @@ extension MenuBarController: NSMenuDelegate {
             if selected.isEmpty {
                 try Config.remove("system_audio")
             } else {
-                try Config.set("system_audio", to: ["mode": "only", "apps": Array(selected).sorted()])
+                try Config.set("system_audio", to: ["mode": mode, "apps": Array(selected).sorted()])
             }
         } catch {
             FileHandle.standardError.write(Data("could not save system audio: \(error)\n".utf8))
