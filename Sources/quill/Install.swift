@@ -203,6 +203,14 @@ struct Install: ParsableCommand {
 extension Install {
     /// Where the LSUIElement wrapper lives.
     var appBundleURL: URL {
+        URL(fileURLWithPath: "/Applications/quill.app", isDirectory: true)
+    }
+
+    /// Where the bundle used to live. /Applications is group-writable by admin
+    /// users, so putting it there costs no privilege the installer did not
+    /// already need for /usr/local/bin — and it is where an install dragged
+    /// from a disk image would land, which is where this is headed.
+    private var legacyAppBundleURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Applications", isDirectory: true)
             .appendingPathComponent("quill.app", isDirectory: true)
@@ -280,6 +288,17 @@ extension Install {
             _ = try fm.replaceItemAt(appBundleURL, withItemAt: staging)
         } else {
             try fm.moveItem(at: staging, to: appBundleURL)
+        }
+        // Two bundles sharing one identifier is worse than the wrong one:
+        // Launch Services resolves to whichever it indexed last, so the
+        // LaunchAgent and the notification badge could disagree about which
+        // copy is running.
+        // Only ever remove a bundle this installer owns: `quill.app` under
+        // ~/Applications is a plausible thing to have put there by hand.
+        if fm.fileExists(atPath: legacyAppBundleURL.path),
+            Bundle(url: legacyAppBundleURL)?.bundleIdentifier == Self.label
+        {
+            try? fm.removeItem(at: legacyAppBundleURL)
         }
         return exe.path
     }

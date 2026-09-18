@@ -16,6 +16,11 @@ NAME="$(basename "$REPO")"
 BIN="$REPO/.build/release/$NAME"
 DEST="/usr/local/bin/$NAME"
 LABEL="com.patronum.$NAME"
+APP="/Applications/$NAME.app"
+# Installs before the move put the wrapper here. `install` relocates it
+# and deletes this one; the check below has to look in both places so a
+# machine mid-move still gets its wrapper refreshed.
+LEGACY_APP="$HOME/Applications/$NAME.app"
 FORMER_LABEL="com.digimata.$NAME"
 
 bold() { printf '\033[1m%s\033[0m\n' "$1"; }
@@ -106,12 +111,12 @@ if [ -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist" ]; then
     rm -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist"
 fi
 
-# The agent runs out of ~/Applications/$NAME.app, not $DEST. Refreshing the
+# The agent runs out of /Applications/$NAME.app, not $DEST. Refreshing the
 # binary in /usr/local/bin therefore does NOT change what the daemon executes:
 # without rebuilding the wrapper, a restart just relaunches the old code and
 # the install silently has no effect on the running app. `install
 # --launch-at-login` rebuilds the wrapper from the new binary and reloads.
-if [ -d "$HOME/Applications/$NAME.app" ] || launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; then
+if [ -d "$APP" ] || [ -d "$LEGACY_APP" ] || launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; then
     bold "→ refreshing $NAME.app and reloading $LABEL"
     "$DEST" install --launch-at-login >/dev/null || {
         red "could not reinstall the agent"
@@ -121,7 +126,7 @@ if [ -d "$HOME/Applications/$NAME.app" ] || launchctl print "gui/$UID/$LABEL" >/
     # binary with an identifier-pinned requirement, so the bundled file never
     # matches $DEST byte for byte. What matters is that it was rebuilt from the
     # binary we just installed, so compare modification times instead.
-    BUNDLED="$HOME/Applications/$NAME.app/Contents/MacOS/$NAME"
+    BUNDLED="$APP/Contents/MacOS/$NAME"
     if [ ! -f "$BUNDLED" ]; then
         red "✗ $NAME.app has no executable — the agent has nothing to run"
         exit 1
