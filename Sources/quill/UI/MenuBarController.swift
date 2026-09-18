@@ -13,6 +13,7 @@ final class MenuBarController: NSObject {
     private let micMenu = NSMenu()
     private let systemAudioMenu = NSMenu()
     private let summaryMenu = NSMenu()
+    private let contextMenu = NSMenu()
     /// Only shown while access is missing. Asking from here matters: a request
     /// made by a binary run from a terminal is attributed to the terminal, not
     /// to quill, so `quill meeting --enable-calendar` can be refused on behalf
@@ -206,6 +207,18 @@ final class MenuBarController: NSObject {
         rebuildSummaryMenu()
     }
 
+    @objc private func contextPicked(_ sender: NSMenuItem) {
+        guard let size = sender.representedObject as? Int else { return }
+        // Zero means "follow the model", which is a removal rather than a
+        // value — otherwise switching models would keep an old model's number.
+        if size == 0 {
+            try? Config.remove("summary_context")
+        } else {
+            try? Config.set("summary_context", to: size)
+        }
+        rebuildSummaryMenu()
+    }
+
     @objc private func toggleClicked() { onToggle?() }
     /// Opened here rather than behind a callback: the window reads the
     /// recordings directory itself and needs nothing from the daemon, so
@@ -261,24 +274,81 @@ extension MenuBarController: NSMenuDelegate {
         summaryMenu.addItem(heading)
 
         let current = Config.summaryModel()
+        let suggested = OllamaEngine.Model.recommended(forRAMGB: Hardware.ramGB)
         for model in OllamaEngine.Model.all {
+            // Size always, because every one of these is a download decision.
+            var title = "\(model.label)  ·  \(String(format: "%.1f", model.approximateGB)) GB"
+            if model == suggested { title += "  ·  recommended" }
             let item = NSMenuItem(
-                title: "\(model.label)  ·  \(String(format: "%.1f", model.approximateGB)) GB",
-                action: #selector(summaryModelPicked(_:)),
-                keyEquivalent: "")
+                title: title, action: #selector(summaryModelPicked(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = model.id
             item.state = model.id == current.id ? .on : .off
+            // Not disabled, just marked: someone with 16 GB may still want to
+            // try the big one, and refusing to let them is not our call.
+            if Hardware.ramGB < model.minimumRAMGB {
+                item.toolTip = "Wants \(Int(model.minimumRAMGB)) GB; this Mac has \(Hardware.ramLabel)"
+            }
             summaryMenu.addItem(item)
         }
+
+        let note = NSMenuItem(
+            title: "Recommended for this Mac (\(Hardware.ramLabel)): \(suggested.label)",
+            action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        summaryMenu.addItem(note)
+
+        summaryMenu.addItem(.separator())
+
+        let contextItem = NSMenuItem(title: "Context size", action: nil, keyEquivalent: "")
+        contextItem.submenu = contextMenu
+        summaryMenu.addItem(contextItem)
+        rebuildContextMenu(model: current)
 
         summaryMenu.addItem(.separator())
         // Downloading several gigabytes stays an explicit decision, so this
         // says where to do it rather than offering to start.
-        let note = NSMenuItem(
+        let download = NSMenuItem(
             title: "Download with `quill summarize --download`", action: nil, keyEquivalent: "")
-        note.isEnabled = false
-        summaryMenu.addItem(note)
+        download.isEnabled = false
+        summaryMenu.addItem(download)
+    }
+
+    /// How much transcript goes into one request. Above the model's own figure
+    /// it will be truncated by Ollama; below it, a long meeting is summarized
+    /// in pieces and stitched. Adjustable because the right answer depends on
+    /// how long you are willing to wait.
+    private func rebuildContextMenu(model: OllamaEngine.Model) {
+        contextMenu.removeAllItems()
+
+        let override = Config.summaryContext()
+        let auto = NSMenuItem(
+            title: "Model default (\(Self.thousands(model.contextChars)) characters)",
+            action: #selector(contextPicked(_:)), keyEquivalent: "")
+        auto.target = self
+        auto.representedObject = 0
+        auto.state = override == nil ? .on : .off
+        contextMenu.addItem(auto)
+        contextMenu.addItem(.separator())
+
+        for size in [18_000, 40_000, 80_000, 200_000] {
+            let item = NSMenuItem(
+                title: "\(Self.thousands(size)) characters",
+                action: #selector(contextPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = size
+            item.state = override == size ? .on : .off
+            if size > model.contextChars {
+                item.toolTip = "Larger than \(model.label) is configured for"
+            }
+            contextMenu.addItem(item)
+        }
+    }
+
+    private static func thousands(_ value: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     func rebuildAudioMenus() {

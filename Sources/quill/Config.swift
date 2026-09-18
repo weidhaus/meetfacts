@@ -97,8 +97,16 @@ enum Config {
     static func summaryModel() -> OllamaEngine.Model {
         guard let id = load()?["summary_model"] as? String,
             let model = OllamaEngine.Model.named(id)
-        else { return .qwen }
+        else { return .qwen25 }
         return model
+    }
+
+    /// Transcript characters per summary request, overriding the model's own
+    /// figure. Set when someone wants a bigger window than the default, or a
+    /// smaller one because a long request is taking too long on their machine.
+    static func summaryContext() -> Int? {
+        guard let value = load()?["summary_context"] as? Int, value > 0 else { return nil }
+        return value
     }
 
     /// Remove a key entirely, so it falls back to the built-in default.
