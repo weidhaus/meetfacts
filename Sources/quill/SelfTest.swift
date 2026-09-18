@@ -35,6 +35,7 @@ struct SelfTest: ParsableCommand {
         cosine(c)
         labelling(c)
         try transcode(c)
+        meetingDetection(c)
         audioProcesses(c)
         try systemAudioScope(c)
         try crashRecovery(c)
@@ -188,6 +189,56 @@ struct SelfTest: ParsableCommand {
         c.expect(
             FileManager.default.fileExists(atPath: bogus.path), true,
             "and leaves the original in place")
+    }
+
+    private func meetingDetection(_ c: Checks) {
+        print("\nMeetingDetector.signal")
+        var meeting = MeetingContext()
+        meeting.title = "Weekly sync"
+        meeting.platform = "Google Meet"
+
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: [], calendarMeeting: nil) == nil, true,
+            "silence and no calendar is not a meeting")
+
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: ["us.zoom.xos"], calendarMeeting: nil),
+            .meetingApp("us.zoom.xos"),
+            "a dedicated meeting app is enough on its own")
+
+        // The whole reason browsers are treated separately: Chrome playing
+        // audio is far more often a video than a call.
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: ["com.google.Chrome"], calendarMeeting: nil) == nil, true,
+            "a browser alone is not a meeting")
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: ["com.google.Chrome"], calendarMeeting: meeting),
+            .browserDuringEvent("com.google.Chrome"),
+            "a browser during a call-shaped calendar event is")
+
+        var noLink = MeetingContext()
+        noLink.title = "Focus time"
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: ["com.google.Chrome"], calendarMeeting: noLink) == nil, true,
+            "a calendar event with no call link does not promote a browser")
+
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: [], calendarMeeting: meeting),
+            .calendarOnly, "a call-shaped event alone is a weak signal, not nothing")
+
+        print("\nCalendarLookup.platform")
+        c.expect(
+            CalendarLookup.platform(inText: "join at https://meet.google.com/abc-defg-hij"),
+            "Google Meet", "a Meet link is recognised")
+        c.expect(
+            CalendarLookup.platform(inText: "https://acme.zoom.us/j/123"), "Zoom",
+            "a Zoom link on a vanity domain is recognised")
+        c.expect(
+            CalendarLookup.platform(inText: "Room 3, second floor") == nil, true,
+            "a physical location is not a platform")
     }
 
     private func audioProcesses(_ c: Checks) {

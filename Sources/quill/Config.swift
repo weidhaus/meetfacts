@@ -79,6 +79,16 @@ enum Config {
         }
     }
 
+    /// Whether quill may read the calendar for meeting titles and attendees.
+    /// Off by default — a calendar is a lot to ask for, and quill records
+    /// perfectly well without one.
+    static func calendarEnabled() -> Bool { load()?["calendar_enabled"] as? Bool ?? false }
+
+    /// Whether to notice a meeting has started and offer to record it.
+    static func meetingRemindersEnabled() -> Bool {
+        load()?["meeting_reminders"] as? Bool ?? true
+    }
+
     /// Remove a key entirely, so it falls back to the built-in default.
     static func remove(_ key: String) throws {
         guard var object = load() else { return }

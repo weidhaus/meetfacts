@@ -41,6 +41,7 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 | `meta.json` | start/end timestamps, duration, per-track start offsets |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
+| `meeting.json` | title, platform, organiser and attendees, when known |
 | `transcribe.log` | transcription progress/errors for this session |
 
 Two tracks on purpose: speech models do better on clean single-source audio,
@@ -157,6 +158,39 @@ were converted to Core ML by [FluidInference](https://github.com/FluidInference/
 
 Third-party code licences are in [NOTICE](NOTICE); model weight terms are in
 [MODELS.md](MODELS.md).
+
+## Meeting context
+
+quill can work out what meeting a recording belongs to, and nudge you when one
+starts without a recording running — the failure that costs you a transcript.
+
+```sh
+quill meeting                     # what quill can tell right now
+quill meeting --enable-calendar   # grant calendar access and turn it on
+```
+
+Two signals, neither requiring Accessibility:
+
+- **Apps playing audio** — Zoom, Teams, Webex, FaceTime, Slack, Discord. A
+  browser is deliberately *not* enough on its own, since Chrome plays audio for
+  a video just as readily as for a call.
+- **The calendar**, when enabled — title, organiser, and **attendee names**,
+  which exist nowhere else. Not in the audio, not in a window title, only in
+  the invite.
+
+Calendar access is **off by default** and never requested until you run
+`--enable-calendar`. Without it you still get recording, transcription,
+diarization and the nudge; what you lose is attendee names.
+
+A reminder needs the signal to hold across several checks before firing.
+Slack and Discord play audio for notification dings, not just calls — the
+difference between a ding and a meeting is that a meeting keeps making noise.
+quill nudges once per meeting, never while already recording, and
+`"meeting_reminders": false` turns it off.
+
+When anything is known, it lands beside the transcript as `meeting.json`, with
+a `sources` field recording whether it came from the calendar, the audio, or
+both — so a transcript never implies more certainty than it has.
 
 ## Choosing what to record
 

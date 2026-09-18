@@ -7,7 +7,7 @@ struct Quill: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, Devices.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
+        subcommands: [Run.self, Doctor.self, Devices.self, MeetingCommand.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
         defaultSubcommand: Run.self
     )
 }
@@ -58,6 +58,68 @@ struct Run: ParsableCommand {
             "quill up · recordings → \(root.path) · ^C to quit\n".utf8
         ))
         app.run()
+    }
+}
+
+struct MeetingCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "meeting",
+        abstract: "Show what quill can tell about the meeting happening now."
+    )
+
+    @Flag(name: .long, help: "Grant calendar access and turn on calendar lookup.")
+    var enableCalendar: Bool = false
+
+    // Synchronous, like every other subcommand: the root is a ParsableCommand,
+    // so an async run() here is never awaited and the command silently prints
+    // help instead of doing anything. See RunBlocking.swift.
+    func run() throws {
+        if enableCalendar {
+            guard try runBlocking({ await CalendarLookup.requestAccess() }) else {
+                print("✗ calendar access denied")
+                print("  → System Settings → Privacy & Security → Calendars")
+                throw ExitCode(1)
+            }
+            try Config.set("calendar_enabled", to: true)
+            print("✓ calendar access granted and enabled")
+            print()
+        }
+
+        print("calendar: \(Config.calendarEnabled() ? "enabled" : "off — `quill meeting --enable-calendar` to turn on")")
+        if Config.calendarEnabled(), CalendarLookup.authorization != .fullAccess {
+            print("  ⚠ enabled in config but access is not granted")
+        }
+        print("reminders: \(Config.meetingRemindersEnabled() ? "on" : "off")")
+        print()
+
+        let audible = AudioProcesses.all().compactMap(\.bundleID)
+        print("apps playing audio: \(audible.isEmpty ? "none" : audible.joined(separator: ", "))")
+        print()
+
+        switch MeetingDetector.currentSignal() {
+        case .meetingApp(let app): print("signal: \(app) is playing audio")
+        case .browserDuringEvent(let browser): print("signal: \(browser) audible during a calendar meeting")
+        case .calendarOnly: print("signal: a calendar meeting is happening, nothing audible yet")
+        case nil: print("signal: no meeting detected")
+        }
+        print()
+
+        guard let context = MeetingDetector.currentContext() else {
+            print("no meeting context available")
+            return
+        }
+        print("title:     \(context.title ?? "—")")
+        print("platform:  \(context.platform ?? "—")")
+        print("organizer: \(context.organizer ?? "—")")
+        print("sources:   \(context.sources.joined(separator: "+"))")
+        if context.attendees.isEmpty {
+            print("attendees: — (calendar off, or the event lists none)")
+        } else {
+            print("attendees:")
+            for a in context.attendees {
+                print("  \(a.name)\(a.isOrganizer ? " (organizer)" : "")\(a.email.map { " <\($0)>" } ?? "")")
+            }
+        }
     }
 }
 
@@ -178,6 +240,9 @@ final class AppController {
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
     private var session: RecordingSession?
+    /// Notices a meeting starting and nudges once, so a call is never
+    /// discovered to have gone unrecorded only after it ends.
+    private let meetingWatcher = MeetingWatcher()
     private var ticker: Timer?
 
     init(root: URL) {
@@ -186,6 +251,15 @@ final class AppController {
         menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
         menuBar.onQuit = { [weak self] in self?.shutdown() }
         menuBar.update(recording: false, elapsed: nil)
+
+        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
+        meetingWatcher.onMeetingDetected = { context in
+            let what = context?.title ?? context?.platform ?? "A meeting"
+            notifyUser(
+                title: "quill — \(what) looks live",
+                body: "Not recording. Click the feather in the menu bar to start.")
+        }
+        meetingWatcher.start()
 
         // `weak self` belongs on the outer Task. Without it the Task captures
         // self strongly, the status handler stored on the coordinator captures
@@ -245,6 +319,15 @@ final class AppController {
         ticker?.invalidate()
         ticker = nil
         menuBar.update(recording: false, elapsed: nil)
+
+        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
+        meetingWatcher.onMeetingDetected = { context in
+            let what = context?.title ?? context?.platform ?? "A meeting"
+            notifyUser(
+                title: "quill — \(what) looks live",
+                body: "Not recording. Click the feather in the menu bar to start.")
+        }
+        meetingWatcher.start()
 
         let dir = session.dir
         Task { [transcription] in await transcription.enqueue(dir) }
