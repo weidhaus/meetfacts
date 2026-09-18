@@ -43,6 +43,10 @@ struct Run: ParsableCommand {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        // Before anything can post: the delegate has to be in place for a
+        // banner to be shown at all, and asking once here is what puts quill
+        // in System Settings → Notifications.
+        Notifications.prepare()
 
         let controller = AppController(root: root)
 
@@ -75,19 +79,34 @@ struct NotifyCommand: ParsableCommand {
             print("nothing to do — pass --test to send one")
             return
         }
-        let bundled = Bundle.main.bundleIdentifier != nil
-        print("posting via \(bundled ? "UserNotifications — expect quill's feather" : "AppleScript — expect the generic script icon")")
-        if !bundled {
+
+        // Report what is actually true rather than inferring it. The old
+        // version decided from Bundle.main.bundleIdentifier, which is set even
+        // for the bare binary because the plist is linked into it — so it
+        // promised quill's feather and then delivered Script Editor's.
+        guard Notifications.isBundled else {
+            print("✗ this is the bare binary — a notification from here wears the generic script icon")
             print()
             print("Run the copy inside the app wrapper to see the real icon:")
-            print("  ~/Applications/quill.app/Contents/MacOS/quill notify --test")
+            print("  /Applications/quill.app/Contents/MacOS/quill notify --test")
+            throw ExitCode(1)
         }
-        notifyUser(
-            title: "quill — test notification",
-            body: "If this shows a feather, notifications are set up correctly.")
-        // The notification is delivered asynchronously; exiting immediately
-        // would kill the process before it is posted.
-        Thread.sleep(forTimeInterval: 2)
+
+        let status = try runBlocking {
+            await withCheckedContinuation { continuation in
+                Notifications.status { continuation.resume(returning: $0) }
+            }
+        }
+        print("authorization: \(Notifications.name(of: status))")
+        if status == .denied {
+            print("✗ notifications are turned off for quill")
+            print("  → System Settings → Notifications → quill")
+            throw ExitCode(1)
+        }
+
+        Notifications.prepare()
+        notifyUser(title: "quill — test", body: "If this shows a feather, the icon is right.")
+        print("✓ posted — expect quill's feather")
     }
 }
 
