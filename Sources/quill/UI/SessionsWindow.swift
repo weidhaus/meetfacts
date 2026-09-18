@@ -23,6 +23,11 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     var onClose: (() -> Void)?
 
     func windowWillClose(_ notification: Notification) {
+        // Back to a menu-bar agent: a Dock tile for a recorder that has no
+        // window open is clutter, and it is not what quill is.
+        if onClose == nil {
+            NSApp.setActivationPolicy(.accessory)
+        }
         onClose?()
     }
 
@@ -57,11 +62,52 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         if window.frameAutosaveName.isEmpty || !window.setFrameUsingName("quill.sessions") {
             window.center()
         }
-        // quill runs as .accessory, so it has no menu bar of its own and does
-        // not come forward on its own. Without this the window opens behind
-        // whatever you were using and looks like nothing happened.
+        // .accessory means no Dock tile, no ⌘-Tab entry and no menu bar — and
+        // no menu bar means no Edit menu, which is where ⌘C lives. A window
+        // you cannot switch to and cannot copy out of is not much of a window,
+        // so quill becomes a regular app for as long as one is open, and goes
+        // back to being a menu-bar agent when it closes.
+        NSApp.setActivationPolicy(.regular)
+        installMainMenu()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The standard Edit menu, and nothing else.
+    ///
+    /// Deliberately no Quit: ⌘Q here would take the recorder down with the
+    /// window, and quitting quill is what the menu bar item is for.
+    private func installMainMenu() {
+        guard NSApp.mainMenu == nil else { return }
+        let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(
+            withTitle: "Hide quill", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(
+            withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)),
+            keyEquivalent: "w")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        // Selector(("undo:")) rather than a typed selector: the responders are
+        // AppKit's, and the text views SwiftUI builds answer these by name.
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(
+            withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+
+        NSApp.mainMenu = main
     }
 }
 
@@ -70,7 +116,6 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
 private enum Pane: String, CaseIterable, Identifiable {
     case transcript = "Transcript"
     case summary = "Summary"
-    case speakers = "Speakers"
 
     var id: String { rawValue }
 
@@ -78,7 +123,6 @@ private enum Pane: String, CaseIterable, Identifiable {
         switch self {
         case .transcript: return "text.alignleft"
         case .summary: return "doc.text"
-        case .speakers: return "person.2"
         }
     }
 }
@@ -262,9 +306,9 @@ private struct SessionDetail: View {
     var body: some View {
         Group {
             switch pane {
-            case .transcript: TranscriptPane(session: session, query: query)
+            case .transcript:
+                TranscriptPane(session: session, query: query, onChanged: onChanged)
             case .summary: SummaryPane(session: session)
-            case .speakers: SpeakersPane(session: session, onChanged: onChanged)
             }
         }
         // Title and subtitle belong in the title bar, not stacked on top of
@@ -350,6 +394,7 @@ private struct SessionDetail: View {
 private struct TranscriptPane: View {
     let session: Session
     var query: String = ""
+    var onChanged: () -> Void = {}
 
     /// Read once into state, never from `body`. A transcript is hundreds of
     /// kilobytes of JSON and SwiftUI re-evaluates `body` freely — reading the
@@ -371,24 +416,8 @@ private struct TranscriptPane: View {
         Group {
             if !blocks.isEmpty {
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 20) {
-                            ForEach(blocks) { block in
-                                BlockView(
-                                    block: block, query: query,
-                                    isCurrentMatch: matches.indices.contains(current)
-                                        && matches[current].id == block.id)
-                                .id(block.id)
-                            }
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 20)
-                        .frame(maxWidth: 760, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    .safeAreaInset(edge: .top) {
-                        if !matches.isEmpty { matchBar(proxy) }
-                    }
+                    ScrollView { column }
+                    .safeAreaInset(edge: .top, spacing: 0) { header(proxy) }
                     .onChange(of: query) {
                         current = 0
                         jump(proxy)
@@ -407,6 +436,57 @@ private struct TranscriptPane: View {
             blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
             loaded = true
         }
+    }
+
+    /// Also split out of `body`. BlockView gained an editing branch and a
+    /// correction callback, and inlined here the whole expression went past
+    /// the type-checker's budget.
+    private var column: some View {
+        LazyVStack(alignment: .leading, spacing: 20) {
+            ForEach(blocks) { block in
+                BlockView(
+                    block: block,
+                    query: query,
+                    isCurrentMatch: isCurrentMatch(block),
+                    onCorrect: { correct(block, to: $0) }
+                )
+                .id(block.id)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
+        .frame(maxWidth: 760, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private func isCurrentMatch(_ block: TranscriptBlock) -> Bool {
+        matches.indices.contains(current) && matches[current].id == block.id
+    }
+
+    /// Split out of `body`: inlined, the nested conditionals inside
+    /// safeAreaInset pushed the type-checker past its budget.
+    @ViewBuilder
+    private func header(_ proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 0) {
+            // Above the transcript rather than behind a tab: naming a voice is
+            // something you do while reading what they said.
+            SpeakerBar(session: session, speakers: speakerOrder, onRenamed: reload)
+            if !matches.isEmpty {
+                matchBar(proxy)
+            }
+        }
+    }
+
+    private var speakerOrder: [String] { SessionStore.speakerOrder(in: blocks) }
+
+    private func reload() {
+        blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
+        onChanged()
+    }
+
+    private func correct(_ block: TranscriptBlock, to text: String) {
+        try? SessionStore.correct(block, to: text, in: session.dir)
+        reload()
     }
 
     /// Finding the session is only half of finding the text, so this is the
@@ -446,25 +526,150 @@ private struct TranscriptPane: View {
     }
 }
 
+/// The people in this recording, above what they said.
+///
+/// Naming a voice belongs next to the voice. As its own tab it was a place you
+/// had to remember to visit, and the sample line there was a poor substitute
+/// for the conversation itself.
+private struct SpeakerBar: View {
+    let session: Session
+    let speakers: [String]
+    let onRenamed: () -> Void
+
+    var body: some View {
+        if !speakers.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(speakers, id: \.self) { speaker in
+                        SpeakerChip(session: session, speaker: speaker, onRenamed: onRenamed)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+            }
+            .scrollIndicators(.never)
+            .background(.bar)
+        }
+    }
+}
+
+private struct SpeakerChip: View {
+    let session: Session
+    let speaker: String
+    let onRenamed: () -> Void
+
+    @State private var editing = false
+    @State private var typed = ""
+    @State private var failure: String?
+
+    private var named: Bool { SessionStore.isNamed(speaker) }
+    private var color: Color {
+        SpeakerPalette.color(for: SessionStore.colorIndex(for: speaker))
+    }
+
+    var body: some View {
+        Button {
+            typed = named ? speaker : ""
+            editing = true
+        } label: {
+            HStack(spacing: 5) {
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(speaker).font(.subheadline)
+                if !named {
+                    Image(systemName: "pencil")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(.quaternary, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(named ? "Rename \(speaker)" : "Name this speaker")
+        .popover(isPresented: $editing, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(named ? "Rename \(speaker)" : "Who is \(speaker)?")
+                    .font(.headline)
+                Text("Also remembers the voice, so later meetings label them automatically.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 260, alignment: .leading)
+
+                TextField("Name", text: $typed)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 240)
+                    .onSubmit { rename(typed) }
+
+                if !session.speakerCandidates.isEmpty {
+                    Divider()
+                    Text("From the invite").font(.caption).foregroundStyle(.secondary)
+                    ForEach(session.speakerCandidates, id: \.self) { candidate in
+                        Button(candidate) { rename(candidate) }
+                            .buttonStyle(.link)
+                    }
+                }
+
+                if let failure {
+                    Text(failure).font(.caption).foregroundStyle(.red)
+                        .frame(maxWidth: 260, alignment: .leading)
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Save") { rename(typed) }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private func rename(_ name: String) {
+        let wanted = name.trimmingCharacters(in: .whitespaces)
+        guard !wanted.isEmpty else { return }
+        do {
+            try SpeakerNaming.rename(speaker, to: wanted, in: session.dir)
+            editing = false
+            failure = nil
+            onRenamed()
+        } catch {
+            failure = "\(error)"
+        }
+    }
+}
+
 private struct BlockView: View {
     let block: TranscriptBlock
     var query: String = ""
     var isCurrentMatch = false
+    var onCorrect: (String) -> Void = { _ in }
+
+    @State private var editing = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(block.speaker)
-                    .font(.headline)
-                    .foregroundStyle(speakerColor)
-                Text(Format.clock(block.startMs))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+            header
+            if editing {
+                editor
+            } else {
+                Text(highlightedText)
+                    .font(.body)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    // Double-click, because the obvious gesture for "that word
+                    // is wrong" is to click on it. A visible Edit control on
+                    // every paragraph would be hundreds of controls.
+                    .onTapGesture(count: 2) {
+                        draft = block.text
+                        editing = true
+                    }
+                    .help("Double-click to correct this")
             }
-            Text(highlightedText)
-                .font(.body)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8)
@@ -484,8 +689,47 @@ private struct BlockView: View {
             block.text, matching: query, tint: .yellow.opacity(0.45))
     }
 
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(block.speaker)
+                .font(.headline)
+                .foregroundStyle(speakerColor)
+            Text(Format.clock(block.startMs))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 0)
+            if editing {
+                Button("Cancel") { editing = false }
+                    .buttonStyle(.accessoryBar)
+                Button("Save") { save() }
+                    .buttonStyle(.accessoryBar)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
+    private var editor: some View {
+        TextEditor(text: $draft)
+            .font(.body)
+            .focused($focused)
+            .frame(minHeight: 72)
+            .scrollContentBackground(.hidden)
+            .padding(6)
+            .background(.quinary, in: RoundedRectangle(cornerRadius: 6))
+            .onAppear { focused = true }
+    }
+
     private var speakerColor: Color {
         SpeakerPalette.color(for: SessionStore.colorIndex(for: block.speaker))
+    }
+
+    private func save() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        editing = false
+        // An empty correction would silently delete the paragraph, which is
+        // not what an accidental select-all-then-delete meant.
+        guard !text.isEmpty, text != block.text else { return }
+        onCorrect(text)
     }
 }
 
