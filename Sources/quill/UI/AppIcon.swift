@@ -12,10 +12,12 @@ import Foundation
 enum AppIcon {
     /// The menu-bar feather is a stroked outline sized for 16pt. An app icon
     /// needs to read at 16px and 512px, on light and dark, so it gets a filled
-    /// rounded square behind it rather than a bare glyph.
+    /// rounded square behind it rather than a bare glyph — and a heavier stroke
+    /// than the menu bar uses, because the 1.6 hairline all but vanished once
+    /// the glyph was scaled down into a notification badge.
     private static let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" \
-        stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">\
+        stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">\
         <path d="M12.67 19a2 2 0 0 0 1.416-.588l6.154-6.172a6 6 0 0 0-8.49-8.49L5.586 9.914A2 2 0 0 0 5 11.328V18a1 1 0 0 0 1 1z"/>\
         <path d="M16 8 2 22"/>\
         <path d="M17.5 15H9"/>\
