@@ -65,6 +65,10 @@ struct TranscriptBlock: Identifiable {
     let speaker: String
     let startMs: Int
     let lines: [String]
+    /// Which transcript segments this block was built from. Kept so a
+    /// correction typed against the merged paragraph can be written back to
+    /// the segments it actually came from.
+    let segments: Range<Int>
 
     var text: String { lines.joined(separator: " ") }
 }
@@ -187,21 +191,54 @@ enum SessionStore {
     /// Merge each speaker's consecutive segments into one block.
     static func blocks(from segments: [Transcript.Segment]) -> [TranscriptBlock] {
         var out: [TranscriptBlock] = []
-        for segment in segments {
+        for (index, segment) in segments.enumerated() {
             let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { continue }
             if let last = out.last, last.speaker == segment.speaker {
                 out[out.count - 1] = TranscriptBlock(
                     id: last.id, speaker: last.speaker, startMs: last.startMs,
-                    lines: last.lines + [text])
+                    lines: last.lines + [text],
+                    segments: last.segments.lowerBound..<(index + 1))
             } else {
                 out.append(
                     TranscriptBlock(
                         id: out.count, speaker: segment.speaker, startMs: segment.start_ms,
-                        lines: [text]))
+                        lines: [text], segments: index..<(index + 1)))
             }
         }
         return out
+    }
+
+    /// Replace a block's text with a correction.
+    ///
+    /// Transcription gets names, jargon and numbers wrong, and a transcript
+    /// nobody can fix is one nobody fully trusts. The segments the block was
+    /// built from collapse into one covering the same span: their individual
+    /// boundaries were a property of how the model chunked the audio, not
+    /// anything a reader chose, and preserving them would mean guessing which
+    /// edited words belong to which fragment.
+    static func correct(_ block: TranscriptBlock, to text: String, in dir: URL) throws {
+        var transcript = try Transcript.read(from: dir)
+        let range = block.segments
+        guard range.lowerBound >= 0, range.upperBound <= transcript.segments.count,
+            !range.isEmpty
+        else { return }
+
+        let first = transcript.segments[range.lowerBound]
+        let last = transcript.segments[range.upperBound - 1]
+        let replacement = Transcript.Segment(
+            speaker: first.speaker,
+            start_ms: first.start_ms,
+            end_ms: last.end_ms,
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines))
+        transcript.segments.replaceSubrange(range, with: [replacement])
+        try transcript.write(to: dir)
+    }
+
+    /// Distinct speakers in reading order, for the bar above the transcript.
+    static func speakerOrder(in blocks: [TranscriptBlock]) -> [String] {
+        var seen: Set<String> = []
+        return blocks.compactMap { seen.insert($0.speaker).inserted ? $0.speaker : nil }
     }
 
     /// Group sessions under month headings, preserving the order given.
