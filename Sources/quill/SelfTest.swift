@@ -61,6 +61,26 @@ struct SelfTest: ParsableCommand {
     /// small and both decide something a user sees: which label gets renamed,
     /// and whether a speaker still needs naming at all.
     private func speakerNaming(_ c: Checks) {
+        print("\nOllamaEngine.Model.recommended")
+        c.expect(
+            OllamaEngine.Model.recommended(forRAMGB: 8).id, "mistral:7b",
+            "8 GB gets a 7B model")
+        c.expect(
+            OllamaEngine.Model.recommended(forRAMGB: 16).id, "qwen3:8b",
+            "16 GB steps up one")
+        c.expect(
+            OllamaEngine.Model.recommended(forRAMGB: 24).id, "qwen3:14b",
+            "24 GB reaches 14B")
+        c.expect(
+            OllamaEngine.Model.recommended(forRAMGB: 36).id, "qwen3.8:27b-mtp-q4_K_M",
+            "36 GB takes the fastest build of the largest model")
+        c.expect(
+            OllamaEngine.Model.recommended(forRAMGB: 4).id, "qwen2.5:7b",
+            "below every bar it still recommends something rather than nothing")
+        c.expect(
+            OllamaEngine.Model.all.allSatisfy { $0.contextChars > 0 && $0.approximateGB > 0 }, true,
+            "every model carries a size and a context budget")
+
         print("\nSpeakerNaming.canonical")
         c.expect(SpeakerNaming.canonical("2"), "them 2", "a bare number means a remote speaker")
         c.expect(SpeakerNaming.canonical(" 3 "), "them 3", "surrounding space is not part of it")
