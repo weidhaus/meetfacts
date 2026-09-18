@@ -121,6 +121,19 @@ actor TranscriptionCoordinator {
                 .utf8))
     }
 
+    /// Generate a summary when one is wanted. Best-effort by design — a
+    /// missing model or a model that answers badly is logged and moved past,
+    /// because the transcript is the thing that matters.
+    private func summarizeIfEnabled(_ dir: URL) async {
+        guard Config.summaryEnabled() else { return }
+        do {
+            let summary = try await Summarizer.summarize(session: dir)
+            log(dir, "summarized with \(summary.engine)")
+        } catch {
+            log(dir, "summary skipped: \(error)")
+        }
+    }
+
     // MARK: -
 
     private func drainIfIdle() {
@@ -136,6 +149,9 @@ actor TranscriptionCoordinator {
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 try await transcribe(dir)
+                // After the transcript, never instead of it: a summary that
+                // fails must not cost you the record it was made from.
+                await summarizeIfEnabled(dir)
                 notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
                 runHook(for: dir)
             } catch {

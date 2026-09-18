@@ -34,7 +34,10 @@ struct Transcript: Codable {
         try json.write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
     }
 
-    private func rendered(title: String) -> String {
+    /// Readable rendering. Internal rather than private: the summarizer feeds
+    /// exactly this text to the model, so a summary describes the same
+    /// speaker-labelled transcript a person would read.
+    func rendered(title: String) -> String {
         var lines = ["# \(title)", "", "engine: \(engine) (\(model))", ""]
         for seg in segments {
             lines.append("**[\(Self.clock(seg.start_ms))] \(seg.speaker):** \(seg.text)")

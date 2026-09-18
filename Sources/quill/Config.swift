@@ -89,6 +89,18 @@ enum Config {
         load()?["meeting_reminders"] as? Bool ?? true
     }
 
+    /// Whether a summary is generated after each transcript. Off by default:
+    /// it needs a model, and nothing should quietly start using one.
+    static func summaryEnabled() -> Bool { load()?["summary_enabled"] as? Bool ?? false }
+
+    /// Which Ollama model to use. Both defaults are Apache-2.0.
+    static func summaryModel() -> OllamaEngine.Model {
+        guard let id = load()?["summary_model"] as? String,
+            let model = OllamaEngine.Model.named(id)
+        else { return .qwen }
+        return model
+    }
+
     /// Remove a key entirely, so it falls back to the built-in default.
     static func remove(_ key: String) throws {
         guard var object = load() else { return }

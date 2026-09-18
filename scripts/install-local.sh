@@ -37,8 +37,11 @@ bold "→ building $NAME"
 # A Developer ID is preferred (it also satisfies Gatekeeper for distribution).
 # Failing that, a self-signed code-signing certificate works just as well for
 # this purpose: see the hint below for creating one.
+# `|| true` is load bearing: with no Developer ID, grep matches nothing and
+# exits 1, and under `set -e` with pipefail a failing command substitution in
+# an assignment kills the script — silently, right after the build.
 IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
-    | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/')"
+    | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/' || true)"
 if [ -z "$IDENTITY" ]; then
     # Deliberately not `find-identity -v`: a self-signed certificate reports
     # CSSMERR_TP_NOT_TRUSTED and is filtered out by -v, yet codesign signs with
