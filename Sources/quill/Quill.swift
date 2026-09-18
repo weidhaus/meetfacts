@@ -196,9 +196,31 @@ struct MeetingCommand: ParsableCommand {
     // help instead of doing anything. See RunBlocking.swift.
     func run() throws {
         if enableCalendar {
+            // Captured before the request: once macOS has a denial on record it
+            // returns immediately without prompting, and "denied" then means
+            // something quite different from "you just said no".
+            let before = CalendarLookup.authorization
             guard try runBlocking({ await CalendarLookup.requestAccess() }) else {
-                print("✗ calendar access denied")
-                print("  → System Settings → Privacy & Security → Calendars")
+                switch before {
+                case .denied, .restricted:
+                    print("✗ calendar access is denied — macOS will not ask again")
+                    print("  → System Settings → Privacy & Security → Calendars")
+                default:
+                    // Undetermined going in, refused coming out: nothing was
+                    // recorded against quill, so the request was never really
+                    // quill's. A command-line binary asks on behalf of whatever
+                    // launched it, and that is the terminal.
+                    print("✗ calendar access was refused without recording quill at all")
+                    print()
+                    print("  A command-line binary asks on behalf of whatever launched it, so")
+                    print("  this was attributed to your terminal rather than to quill — which")
+                    print("  is why quill may not even appear under Calendars.")
+                    print()
+                    print("  Ask as quill instead:  menu bar ▸ Enable calendar access…")
+                    print("  The daemon runs as quill.app, so that request is unambiguous.")
+                }
+                print()
+                print("  (status before asking: \(CalendarLookup.name(of: before)))")
                 throw ExitCode(1)
             }
             try Config.set("calendar_enabled", to: true)

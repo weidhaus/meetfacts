@@ -63,6 +63,20 @@ enum CalendarLookup {
         EKEventStore.authorizationStatus(for: .event)
     }
 
+    /// Readable name for a status, for diagnostics. The distinction that
+    /// matters is notDetermined (never recorded) versus denied (recorded no):
+    /// they need opposite advice and both print as "denied" otherwise.
+    static func name(of status: EKAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: return "not determined"
+        case .restricted: return "restricted"
+        case .denied: return "denied"
+        case .fullAccess: return "full access"
+        case .writeOnly: return "write only"
+        @unknown default: return "unknown (\(status.rawValue))"
+        }
+    }
+
     /// Ask for calendar access. Returns false if denied or unavailable.
     static func requestAccess() async -> Bool {
         switch authorization {
