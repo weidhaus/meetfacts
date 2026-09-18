@@ -35,6 +35,7 @@ struct SelfTest: ParsableCommand {
         cosine(c)
         labelling(c)
         try transcode(c)
+        summaryParsing(c)
         meetingDetection(c)
         audioProcesses(c)
         try systemAudioScope(c)
@@ -189,6 +190,66 @@ struct SelfTest: ParsableCommand {
         c.expect(
             FileManager.default.fileExists(atPath: bogus.path), true,
             "and leaves the original in place")
+    }
+
+    private func summaryParsing(_ c: Checks) {
+        print("\nSummaryPrompt.parse")
+        let good = """
+            {"overview": "We agreed the pipeline changes.",
+             "keyPoints": ["lead routing", "automation"],
+             "decisions": ["switch to the new pipeline"],
+             "actionItems": [{"task": "wire up routing", "owner": "Andres"},
+                             {"task": "check the numbers", "owner": null}]}
+            """
+        let parsed = try? SummaryPrompt.parse(good)
+        c.expect(parsed?.decisions.count, 1, "decisions are read")
+        c.expect(parsed?.actionItems.count, 2, "action items are read")
+        c.expect(parsed?.actionItems.first?.owner, "Andres", "an owner is kept")
+        c.expect(
+            parsed?.actionItems.last?.owner == nil, true,
+            "a null owner stays nil rather than becoming \"null\"")
+
+        // Models wrap JSON in prose and code fences however firmly they are
+        // told not to, so the object has to be found rather than assumed.
+        let fenced = "Sure! Here is the summary:\n```json\n" + good + "\n```\nHope that helps."
+        c.expect(
+            (try? SummaryPrompt.parse(fenced))?.decisions.count, 1,
+            "JSON is extracted from a fenced, chatty reply")
+
+        // Braces inside strings must not end the object early.
+        let braces = #"{"overview": "he said {done} twice", "decisions": ["ship it"]}"#
+        c.expect(
+            (try? SummaryPrompt.parse(braces))?.overview, "he said {done} twice",
+            "braces inside a string do not truncate the object")
+
+        var threw = false
+        do { _ = try SummaryPrompt.parse("I could not find anything to summarize.") } catch {
+            threw = true
+        }
+        c.expect(threw, true, "a reply with no JSON is an error, not an empty summary")
+
+        threw = false
+        do { _ = try SummaryPrompt.parse(#"{"overview": "", "decisions": []}"#) } catch {
+            threw = true
+        }
+        c.expect(threw, true, "an entirely empty summary is an error too")
+
+        print("\nSummarizer.chunks")
+        let lines = (1...50).map { "them: line \($0) of the conversation" }.joined(separator: "\n")
+        let chunks = Summarizer.chunks(of: lines, size: 200)
+        c.expect(chunks.count > 1, true, "a long transcript is split")
+        c.expect(
+            chunks.allSatisfy { $0.count <= 260 }, true,
+            "no chunk runs far past the budget")
+        // Splitting mid-turn would attribute half a sentence to the wrong
+        // speaker in the condensed notes.
+        c.expect(
+            chunks.allSatisfy { !$0.hasPrefix("line") }, true,
+            "chunks start on a speaker line, never mid-turn")
+        c.expect(
+            chunks.joined().replacingOccurrences(of: "\n", with: "").count,
+            lines.replacingOccurrences(of: "\n", with: "").count,
+            "no content is lost in the split")
     }
 
     private func meetingDetection(_ c: Checks) {

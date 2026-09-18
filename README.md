@@ -42,6 +42,7 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
 | `meeting.json` | title, platform, organiser and attendees, when known |
+| `summary.md` / `summary.json` | decisions, action items and notes, when enabled |
 | `transcribe.log` | transcription progress/errors for this session |
 
 Two tracks on purpose: speech models do better on clean single-source audio,
@@ -158,6 +159,43 @@ were converted to Core ML by [FluidInference](https://github.com/FluidInference/
 
 Third-party code licences are in [NOTICE](NOTICE); model weight terms are in
 [MODELS.md](MODELS.md).
+
+## Summaries
+
+```sh
+quill summarize                      # summarize the most recent session
+quill summarize --enable             # and do it automatically from now on
+quill summarize --download           # fetch a local model (asks first)
+quill summarize --model mistral:7b   # Qwen2.5 by default
+```
+
+Produces `summary.md` and `summary.json` beside the transcript: an overview,
+decisions actually made, action items with owners where the transcript makes
+them clear, and notes.
+
+Two engines, in preference order, because no single one is available to
+everybody:
+
+| Engine | Cost |
+|---|---|
+| **Apple on-device model** | Nothing to install, no download, no network — but needs Apple Intelligence switched on |
+| **Ollama** (Qwen2.5 7B, or Mistral 7B) | Works anywhere, at the price of a ~4.5 GB model download |
+
+Both run entirely on this Mac. There is no cloud option and there will not be
+one: it would undo the only promise quill makes that matters.
+
+A model download is **several gigabytes and never starts on its own** — it
+happens when you run `--download` and confirm. Summaries are off by default for
+the same reason.
+
+Transcripts longer than a model's context are condensed section by section
+first, splitting on speaker boundaries so a turn is never cut in half, then
+summarized from those notes. Truncating would be simpler and would silently
+throw away the end of the meeting.
+
+A summary is a guess; `transcript.md` is the record. `summary.json` names the
+engine that produced it, and a summary that fails never costs you the
+transcript — it is generated after, never instead.
 
 ## Meeting context
 
