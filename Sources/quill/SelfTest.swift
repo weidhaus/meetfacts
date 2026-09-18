@@ -42,6 +42,7 @@ struct SelfTest: ParsableCommand {
         try crashRecovery(c)
         try sessionMeta(c)
         try transcriptRendering(c)
+        speakerNaming(c)
 
         print()
         if c.failures > 0 {
@@ -52,6 +53,26 @@ struct SelfTest: ParsableCommand {
     }
 
     // MARK: -
+
+    /// The two pieces of pure logic the sessions window leans on. Both are
+    /// small and both decide something a user sees: which label gets renamed,
+    /// and whether a speaker still needs naming at all.
+    private func speakerNaming(_ c: Checks) {
+        print("\nSpeakerNaming.canonical")
+        c.expect(SpeakerNaming.canonical("2"), "them 2", "a bare number means a remote speaker")
+        c.expect(SpeakerNaming.canonical(" 3 "), "them 3", "surrounding space is not part of it")
+        c.expect(SpeakerNaming.canonical("them 1"), "them 1", "a full label passes through")
+        c.expect(SpeakerNaming.canonical("Andre"), "Andre", "a name is already canonical")
+
+        print("\nSessionStore.isNamed")
+        c.expect(SessionStore.isNamed("them 2"), false, "a diarized label is not a name")
+        c.expect(SessionStore.isNamed("them"), false, "the bare prefix is not a name either")
+        c.expect(SessionStore.isNamed("me"), false, "\"me\" is the local speaker, not a name")
+        c.expect(SessionStore.isNamed("Andre"), true, "a real name is a name")
+        c.expect(
+            SessionStore.isNamed("Themba"), true,
+            "a name that merely starts with \"them\" is still a name")
+    }
 
     private func near(_ a: Float, _ b: Float) -> Bool { abs(a - b) < 1e-6 }
 
