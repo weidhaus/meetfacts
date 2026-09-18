@@ -45,6 +45,7 @@ struct SelfTest: ParsableCommand {
         speakerNaming(c)
         sessionPresentation(c)
         sessionTools(c)
+        responsibleProcess(c)
 
         print()
         if c.failures > 0 {
@@ -144,6 +145,30 @@ struct SelfTest: ParsableCommand {
             "matches do not overlap, so counting cannot run away")
         c.expect(SessionStore.occurrences(of: "nope", in: "hello"), 0, "no match counts zero")
         c.expect(SessionStore.occurrences(of: "", in: "hello"), 0, "an empty term matches nothing")
+    }
+
+    /// Whose permissions a message is about. Getting this wrong is not
+    /// cosmetic: it sends someone to toggle the wrong row in a Privacy pane.
+    private func responsibleProcess(_ c: Checks) {
+        print("\nResponsible.appName(fromExecutablePath:)")
+        c.expect(
+            Responsible.appName(fromExecutablePath: "/Applications/iTerm.app/Contents/MacOS/iTerm2"),
+            "iTerm.app", "a plain app is itself")
+        c.expect(
+            Responsible.appName(
+                fromExecutablePath:
+                    "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper"),
+            "Claude.app",
+            "a nested helper collapses to the app macOS actually holds responsible")
+        c.expect(
+            Responsible.appName(fromExecutablePath: "/bin/zsh"), nil,
+            "a shell is not an app, and naming it helps nobody")
+        c.expect(
+            Responsible.appName(fromExecutablePath: "/usr/local/bin/quill"), nil,
+            "neither is our own bare binary")
+        c.expect(
+            Responsible.appName(fromExecutablePath: "/Users/me/My.app.backup/bin/tool"), nil,
+            "a directory that merely ends in .app is not a bundle")
     }
 
     private func near(_ a: Float, _ b: Float) -> Bool { abs(a - b) < 1e-6 }
