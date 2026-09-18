@@ -102,6 +102,12 @@ enum Config {
     }
 
     /// Remove a key entirely, so it falls back to the built-in default.
+    /// Window preferences. Both are view state rather than behaviour, but a
+    /// preference that forgets itself between openings is not a preference.
+    static func accent() -> String? { load()?["accent"] as? String }
+
+    static func sessionSort() -> String? { load()?["session_sort"] as? String }
+
     static func remove(_ key: String) throws {
         guard var object = load() else { return }
         object.removeValue(forKey: key)

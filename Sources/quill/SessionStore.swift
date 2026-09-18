@@ -75,6 +75,29 @@ struct SessionGroup: Identifiable {
     let sessions: [Session]
 }
 
+/// How the sidebar is ordered.
+enum SessionSort: String, CaseIterable, Identifiable {
+    case newest, oldest, longest
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .newest: return "Newest First"
+        case .oldest: return "Oldest First"
+        case .longest: return "Longest First"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .newest: return "arrow.down"
+        case .oldest: return "arrow.up"
+        case .longest: return "clock"
+        }
+    }
+}
+
 /// Reads sessions out of the recordings directory.
 ///
 /// Listing reads only meta.json and meeting.json — both tiny. Transcripts run
@@ -205,6 +228,36 @@ enum SessionStore {
         // "2026.09.15-1432-2".
         let base = name.split(separator: "-").prefix(2).joined(separator: "-")
         return formatter.date(from: base)
+    }
+
+    /// Reorder an already-listed set. Sorting the list rather than re-reading
+    /// it keeps changing the order instant, and keeps this testable.
+    static func sorted(_ sessions: [Session], by order: SessionSort) -> [Session] {
+        switch order {
+        case .newest:
+            return sessions.sorted { $0.dir.lastPathComponent > $1.dir.lastPathComponent }
+        case .oldest:
+            return sessions.sorted { $0.dir.lastPathComponent < $1.dir.lastPathComponent }
+        case .longest:
+            // A session with no meta.json has no duration; it sorts last
+            // rather than counting as zero-length, which would bury it among
+            // the aborted two-second recordings.
+            return sessions.sorted { ($0.duration ?? -1) > ($1.duration ?? -1) }
+        }
+    }
+
+    /// Case-insensitive occurrence count, for search results.
+    static func occurrences(of needle: String, in haystack: String) -> Int {
+        guard !needle.isEmpty else { return 0 }
+        var count = 0
+        var index = haystack.startIndex
+        while let found = haystack.range(
+            of: needle, options: .caseInsensitive, range: index..<haystack.endIndex)
+        {
+            count += 1
+            index = found.upperBound
+        }
+        return count
     }
 
     /// True once a label has been replaced by a real name. Diarization only
