@@ -184,7 +184,7 @@ private struct SessionsView: View {
     private var detail: some View {
         if let session = selected {
             SessionDetail(
-                session: session, pane: $pane, onChanged: reload,
+                session: session, pane: $pane, onChanged: reload, query: query,
                 sort: sort, onSort: persist(sort:),
                 accent: accent, onAccent: persist(accent:)
             )
@@ -253,6 +253,7 @@ private struct SessionDetail: View {
     let session: Session
     @Binding var pane: Pane
     let onChanged: () -> Void
+    let query: String
     let sort: SessionSort
     let onSort: @MainActor (SessionSort) -> Void
     let accent: Accent
@@ -261,7 +262,7 @@ private struct SessionDetail: View {
     var body: some View {
         Group {
             switch pane {
-            case .transcript: TranscriptPane(session: session)
+            case .transcript: TranscriptPane(session: session, query: query)
             case .summary: SummaryPane(session: session)
             case .speakers: SpeakersPane(session: session, onChanged: onChanged)
             }
@@ -348,26 +349,50 @@ private struct SessionDetail: View {
 
 private struct TranscriptPane: View {
     let session: Session
+    var query: String = ""
 
     /// Read once into state, never from `body`. A transcript is hundreds of
     /// kilobytes of JSON and SwiftUI re-evaluates `body` freely — reading the
     /// file there parses it again on every scroll and resize.
     @State private var blocks: [TranscriptBlock] = []
     @State private var loaded = false
+    @State private var current = 0
+
+    /// Blocks containing the search term, in reading order. Jumping between
+    /// blocks rather than individual matches: a block is what is actually
+    /// scrolled to and read, and two hits in one paragraph are one place to
+    /// look, not two.
+    private var matches: [TranscriptBlock] {
+        guard query.trimmingCharacters(in: .whitespaces).count >= 2 else { return [] }
+        return blocks.filter { SessionStore.occurrences(of: query, in: $0.text) > 0 }
+    }
 
     var body: some View {
         Group {
             if !blocks.isEmpty {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(blocks) { block in
-                            BlockView(block: block)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 20) {
+                            ForEach(blocks) { block in
+                                BlockView(
+                                    block: block, query: query,
+                                    isCurrentMatch: matches.indices.contains(current)
+                                        && matches[current].id == block.id)
+                                .id(block.id)
+                            }
                         }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 20)
+                        .frame(maxWidth: 760, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .center)
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
-                    .frame(maxWidth: 760, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .safeAreaInset(edge: .top) {
+                        if !matches.isEmpty { matchBar(proxy) }
+                    }
+                    .onChange(of: query) {
+                        current = 0
+                        jump(proxy)
+                    }
                 }
             } else {
                 Empty(
@@ -383,10 +408,48 @@ private struct TranscriptPane: View {
             loaded = true
         }
     }
+
+    /// Finding the session is only half of finding the text, so this is the
+    /// other half: where you are, and how to get to the next one.
+    private func matchBar(_ proxy: ScrollViewProxy) -> some View {
+        HStack(spacing: 10) {
+            Text("\(current + 1) of \(matches.count)")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button { step(-1, proxy) } label: { Image(systemName: "chevron.up") }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .help("Previous match (⇧⌘G)")
+            Button { step(1, proxy) } label: { Image(systemName: "chevron.down") }
+                .keyboardShortcut("g", modifiers: .command)
+                .help("Next match (⌘G)")
+        }
+        .buttonStyle(.accessoryBar)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private func step(_ delta: Int, _ proxy: ScrollViewProxy) {
+        guard !matches.isEmpty else { return }
+        // Wraps, like every find bar: reaching the end and stopping dead is
+        // how you lose track of where you were.
+        current = (current + delta + matches.count) % matches.count
+        jump(proxy)
+    }
+
+    private func jump(_ proxy: ScrollViewProxy) {
+        guard matches.indices.contains(current) else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            proxy.scrollTo(matches[current].id, anchor: .center)
+        }
+    }
 }
 
 private struct BlockView: View {
     let block: TranscriptBlock
+    var query: String = ""
+    var isCurrentMatch = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -398,12 +461,27 @@ private struct BlockView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.tertiary)
             }
-            Text(block.text)
+            Text(highlightedText)
                 .font(.body)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            // The block you were sent to, marked so it is obvious which of the
+            // highlighted paragraphs is the one you just jumped to.
+            isCurrentMatch ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
+            in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private var highlightedText: AttributedString {
+        guard query.trimmingCharacters(in: .whitespaces).count >= 2 else {
+            return AttributedString(block.text)
+        }
+        return SessionStore.highlighted(
+            block.text, matching: query, tint: .yellow.opacity(0.45))
     }
 
     private var isMe: Bool { block.speaker.lowercased() == "me" }
