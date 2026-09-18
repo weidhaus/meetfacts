@@ -10,5 +10,13 @@
     <string>quill records your microphone during meetings so you can transcribe them later. Audio never leaves this Mac.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>quill records system audio (the other side of your meetings) so you can transcribe them later. Audio never leaves this Mac.</string>
+    <!-- Without a usage description macOS denies the request outright and
+         never prompts, so the app never even appears in the Calendars pane.
+         Both keys: the FullAccess one is macOS 14+, the older one is the
+         fallback. -->
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>quill reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar, and nothing leaves this Mac.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>quill reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar, and nothing leaves this Mac.</string>
 </dict>
 </plist>

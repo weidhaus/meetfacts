@@ -26,6 +26,36 @@ bold "→ building $NAME"
 (cd "$REPO" && swift build -c release)
 [ -x "$BIN" ] || { red "no binary at $BIN"; exit 1; }
 
+# Sign before installing, if an identity exists.
+#
+# This is the fix for grants resetting on every rebuild. macOS identifies an
+# UNsigned binary by its contents, so each build is a different app to TCC and
+# Microphone / Accessibility / Input Monitoring start over. A signed binary is
+# identified by its signing identity instead, which does not change when the
+# code does — so the grants stick.
+#
+# A Developer ID is preferred (it also satisfies Gatekeeper for distribution).
+# Failing that, a self-signed code-signing certificate works just as well for
+# this purpose: see the hint below for creating one.
+IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+    | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/')"
+if [ -z "$IDENTITY" ]; then
+    IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+        | grep -i "quill-dev" | head -1 | sed 's/.*"\(.*\)"/\1/')"
+fi
+
+if [ -n "$IDENTITY" ]; then
+    bold "→ signing as $IDENTITY"
+    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BIN" 2>&1 \
+        | sed 's/^/  /' || true
+    codesign --verify --verbose=1 "$BIN" 2>&1 | sed 's/^/  /' || true
+else
+    dim "  not signed — Privacy grants will reset on every rebuild."
+    dim "  Fix once with a self-signed certificate:"
+    dim "    Keychain Access → Certificate Assistant → Create a Certificate…"
+    dim "    name it \"quill-dev\", type \"Code Signing\", self-signed"
+fi
+
 bold "→ installing to $DEST"
 dim "  (sudo: /usr/local/bin is root-owned)"
 sudo cp "$BIN" "$DEST"
