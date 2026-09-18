@@ -7,7 +7,7 @@ struct Quill: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, Devices.self, MeetingCommand.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
+        subcommands: [Run.self, Doctor.self, Devices.self, MeetingCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
         defaultSubcommand: Run.self
     )
 }
@@ -58,6 +58,97 @@ struct Run: ParsableCommand {
             "quill up · recordings → \(root.path) · ^C to quit\n".utf8
         ))
         app.run()
+    }
+}
+
+struct SummarizeCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "summarize",
+        abstract: "Summarize a session's transcript on this machine."
+    )
+
+    @Argument(help: "Session folder. Defaults to the most recent.")
+    var session: String?
+
+    @Flag(name: .long, help: "Download the summary model (several GB — asks first).")
+    var download: Bool = false
+
+    @Option(name: .long, help: "Model to use: \(OllamaEngine.Model.all.map(\.id).joined(separator: ", ")).")
+    var model: String?
+
+    @Flag(name: .long, help: "Turn on automatic summaries after each transcript.")
+    var enable: Bool = false
+
+    func run() throws {
+        if let model {
+            guard let resolved = OllamaEngine.Model.named(model) else {
+                FileHandle.standardError.write(Data("unknown model: \(model)\n".utf8))
+                FileHandle.standardError.write(Data(
+                    "choose one of: \(OllamaEngine.Model.all.map(\.id).joined(separator: ", "))\n".utf8))
+                throw ExitCode(1)
+            }
+            try Config.set("summary_model", to: resolved.id)
+            print("✓ summary model set to \(resolved.label)")
+        }
+        if enable {
+            try Config.set("summary_enabled", to: true)
+            print("✓ summaries will be generated after each transcript")
+        }
+        if download {
+            try runBlocking { try await Self.downloadModel() }
+            return
+        }
+        if model != nil || enable { return }
+
+        let dir = try Speakers.resolveSession(session)
+        let summary = try runBlocking { try await Summarizer.summarize(session: dir) }
+        print()
+        print(summary.rendered(title: dir.lastPathComponent))
+    }
+
+    /// Several gigabytes never start downloading without being asked.
+    private static func downloadModel() async throws {
+        let engine = OllamaEngine(model: Config.summaryModel())
+        guard await engine.serverRunning() else {
+            FileHandle.standardError.write(Data(
+                "Ollama is not running. Start it first — `brew install ollama` if you need it.\n"
+                    .utf8))
+            throw ExitCode(1)
+        }
+        if case .available = await engine.availability() {
+            print("✓ \(engine.model.label) is already downloaded")
+            return
+        }
+
+        print("This downloads \(engine.model.label), about \(String(format: "%.1f", engine.model.approximateGB)) GB, from Ollama.")
+        print("It runs entirely on this Mac; nothing is sent anywhere.")
+        print()
+        print("Continue? [y/N] ", terminator: "")
+        guard let answer = readLine()?.lowercased(), answer == "y" || answer == "yes" else {
+            print("cancelled")
+            return
+        }
+
+        // The progress callback arrives off the calling task, so the
+        // de-duplication state needs a home that can cross that boundary.
+        final class Last: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = ""
+            func changed(to status: String) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                guard status != value else { return false }
+                value = status
+                return true
+            }
+        }
+        let last = Last()
+        try await engine.download { status in
+            guard last.changed(to: status) else { return }
+            FileHandle.standardError.write(Data("\r\u{001B}[K  \(status)".utf8))
+        }
+        FileHandle.standardError.write(Data("\n".utf8))
+        print("✓ \(engine.model.label) ready")
     }
 }
 
