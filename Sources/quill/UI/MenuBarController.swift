@@ -12,6 +12,7 @@ final class MenuBarController: NSObject {
     private let toggleItem: NSMenuItem
     private let micMenu = NSMenu()
     private let systemAudioMenu = NSMenu()
+    private let summaryMenu = NSMenu()
     /// Only shown while access is missing. Asking from here matters: a request
     /// made by a binary run from a terminal is attributed to the terminal, not
     /// to quill, so `quill meeting --enable-calendar` can be refused on behalf
@@ -65,6 +66,10 @@ final class MenuBarController: NSObject {
         let systemItem = NSMenuItem(title: "Record system audio from", action: nil, keyEquivalent: "")
         systemItem.submenu = systemAudioMenu
         menu.addItem(systemItem)
+
+        let summaryItem = NSMenuItem(title: "Summary", action: nil, keyEquivalent: "")
+        summaryItem.submenu = summaryMenu
+        menu.addItem(summaryItem)
 
         menu.addItem(calendarItem)
 
@@ -167,6 +172,17 @@ final class MenuBarController: NSObject {
         }
     }
 
+    @objc private func summaryAutoToggled() {
+        try? Config.set("summary_enabled", to: !Config.summaryEnabled())
+        rebuildSummaryMenu()
+    }
+
+    @objc private func summaryModelPicked(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        try? Config.set("summary_model", to: id)
+        rebuildSummaryMenu()
+    }
+
     @objc private func toggleClicked() { onToggle?() }
     /// Opened here rather than behind a callback: the window reads the
     /// recordings directory itself and needs nothing from the daemon, so
@@ -186,9 +202,54 @@ extension MenuBarController: NSMenuDelegate {
     /// and the list of apps playing audio changes second to second.
     func menuWillOpen(_ menu: NSMenu) {
         rebuildAudioMenus()
+        rebuildSummaryMenu()
         // Access can be granted or revoked in System Settings while quill is
         // running, so this is only true at the moment the menu opens.
         calendarItem.isHidden = CalendarLookup.authorization == .fullAccess
+    }
+
+    /// Which model writes the summaries, and whether they happen on their own.
+    ///
+    /// The choice existed in the config file and nowhere else, so the only way
+    /// to change models was to know the key name. Both models are Apache-2.0;
+    /// the size is shown because picking one is really a decision about a
+    /// multi-gigabyte download.
+    func rebuildSummaryMenu() {
+        summaryMenu.removeAllItems()
+
+        let auto = NSMenuItem(
+            title: "Summarize automatically",
+            action: #selector(summaryAutoToggled),
+            keyEquivalent: "")
+        auto.target = self
+        auto.state = Config.summaryEnabled() ? .on : .off
+        summaryMenu.addItem(auto)
+
+        summaryMenu.addItem(.separator())
+
+        let heading = NSMenuItem(title: "Model", action: nil, keyEquivalent: "")
+        heading.isEnabled = false
+        summaryMenu.addItem(heading)
+
+        let current = Config.summaryModel()
+        for model in OllamaEngine.Model.all {
+            let item = NSMenuItem(
+                title: "\(model.label)  ·  \(String(format: "%.1f", model.approximateGB)) GB",
+                action: #selector(summaryModelPicked(_:)),
+                keyEquivalent: "")
+            item.target = self
+            item.representedObject = model.id
+            item.state = model.id == current.id ? .on : .off
+            summaryMenu.addItem(item)
+        }
+
+        summaryMenu.addItem(.separator())
+        // Downloading several gigabytes stays an explicit decision, so this
+        // says where to do it rather than offering to start.
+        let note = NSMenuItem(
+            title: "Download with `quill summarize --download`", action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        summaryMenu.addItem(note)
     }
 
     func rebuildAudioMenus() {
