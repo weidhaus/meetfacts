@@ -456,7 +456,7 @@ private struct BlockView: View {
             HStack(spacing: 8) {
                 Text(block.speaker)
                     .font(.headline)
-                    .foregroundStyle(isMe ? Color.accentColor : .primary)
+                    .foregroundStyle(speakerColor)
                 Text(Format.clock(block.startMs))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.tertiary)
@@ -484,7 +484,9 @@ private struct BlockView: View {
             block.text, matching: query, tint: .yellow.opacity(0.45))
     }
 
-    private var isMe: Bool { block.speaker.lowercased() == "me" }
+    private var speakerColor: Color {
+        SpeakerPalette.color(for: SessionStore.colorIndex(for: block.speaker))
+    }
 }
 
 // MARK: - Summary
