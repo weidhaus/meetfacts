@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 
 /// Status bar item in the top-right of the menu bar. Shows recording state at
 /// a glance and provides the only persistent control surface for the daemon
@@ -11,6 +12,12 @@ final class MenuBarController: NSObject {
     private let toggleItem: NSMenuItem
     private let micMenu = NSMenu()
     private let systemAudioMenu = NSMenu()
+    /// Only shown while access is missing. Asking from here matters: a request
+    /// made by a binary run from a terminal is attributed to the terminal, not
+    /// to quill, so `quill meeting --enable-calendar` can be refused on behalf
+    /// of something that is not quill. The daemon runs as quill.app, so a
+    /// request from this menu is unambiguously quill asking.
+    private let calendarItem: NSMenuItem
 
     var onToggle: (() -> Void)?
     var onOpenFolder: (() -> Void)?
@@ -39,6 +46,12 @@ final class MenuBarController: NSObject {
             keyEquivalent: "r"
         )
 
+        calendarItem = NSMenuItem(
+            title: "Enable calendar access…",
+            action: #selector(enableCalendarClicked),
+            keyEquivalent: ""
+        )
+
         // Every stored property is set; the items below take `self` as their
         // target and delegate, which is only legal after super.init.
         super.init()
@@ -52,6 +65,8 @@ final class MenuBarController: NSObject {
         let systemItem = NSMenuItem(title: "Record system audio from", action: nil, keyEquivalent: "")
         systemItem.submenu = systemAudioMenu
         menu.addItem(systemItem)
+
+        menu.addItem(calendarItem)
 
         menu.addItem(.separator())
 
@@ -71,7 +86,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, openFolder, quit] {
+        for item in [toggleItem, calendarItem, openFolder, quit] {
             item.target = self
         }
 
@@ -127,6 +142,24 @@ final class MenuBarController: NSObject {
         return image
     }
 
+    /// Ask for calendar access as quill itself, then remember it.
+    @objc private func enableCalendarClicked() {
+        Task { @MainActor in
+            if await CalendarLookup.requestAccess() {
+                try? Config.set("calendar_enabled", to: true)
+                calendarItem.isHidden = true
+                return
+            }
+            // A recorded denial means macOS will never prompt again, so there
+            // is nothing to retry — Settings is the only way back.
+            if let url = URL(
+                string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
+            {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
     @objc private func toggleClicked() { onToggle?() }
     @objc private func openFolderClicked() { onOpenFolder?() }
     @objc private func quitClicked() { onQuit?() }
@@ -139,6 +172,9 @@ extension MenuBarController: NSMenuDelegate {
     /// and the list of apps playing audio changes second to second.
     func menuWillOpen(_ menu: NSMenu) {
         rebuildAudioMenus()
+        // Access can be granted or revoked in System Settings while quill is
+        // running, so this is only true at the moment the menu opens.
+        calendarItem.isHidden = CalendarLookup.authorization == .fullAccess
     }
 
     func rebuildAudioMenus() {
