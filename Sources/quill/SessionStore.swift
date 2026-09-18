@@ -18,16 +18,61 @@ struct Session: Identifiable, Equatable {
     let hasSummary: Bool
     let hasSpeakers: Bool
 
-    /// What to show in the list. The folder name is already a timestamp, so it
-    /// is a reasonable last resort rather than a placeholder.
+    /// When this was recorded. meta.json is authoritative; the folder name is
+    /// itself a timestamp, so a session whose meta is missing or unreadable
+    /// still sorts and groups correctly.
+    var date: Date? { started ?? SessionStore.date(fromFolderName: dir.lastPathComponent) }
+
+    /// The record's name, for the title bar.
+    ///
+    /// `2026.09.15-1432` is a directory name, not a title. Most sessions have
+    /// no calendar event, so the fallback is the name people actually read —
+    /// and a bare time of day does not name anything either.
     var title: String {
-        if let t = meeting?.title, !t.isEmpty { return t }
-        if let p = meeting?.platform, !p.isEmpty { return p }
+        if let named = meetingName { return named }
+        if let date { return date.formatted(date: .abbreviated, time: .shortened) }
         return dir.lastPathComponent
+    }
+
+    /// The same name in the sidebar, where the section heading already carries
+    /// the month and year and repeating them in every row is noise.
+    var listTitle: String {
+        if let named = meetingName { return named }
+        guard let date else { return dir.lastPathComponent }
+        return date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+            + ", " + date.formatted(date: .omitted, time: .shortened)
+    }
+
+    private var meetingName: String? {
+        if let t = meeting?.title, !t.isEmpty { return t }
+        if let p = meeting?.platform, !p.isEmpty { return "\(p) call" }
+        return nil
     }
 
     /// Names worth offering when labelling this session's speakers.
     var speakerCandidates: [String] { meeting?.speakerCandidates ?? [] }
+}
+
+/// A run of consecutive lines from one speaker.
+///
+/// Diarization emits a segment per utterance, so a conversation arrives as
+/// hundreds of two-second fragments each restating who is talking. Reading
+/// that is exhausting; merging a speaker's consecutive turns is how every
+/// transcript and chat interface presents the same data.
+struct TranscriptBlock: Identifiable {
+    let id: Int
+    let speaker: String
+    let startMs: Int
+    let lines: [String]
+
+    var text: String { lines.joined(separator: " ") }
+}
+
+/// Sessions under one heading in the sidebar.
+struct SessionGroup: Identifiable {
+    var id: String { title }
+    let title: String
+    let sessions: [Session]
 }
 
 /// Reads sessions out of the recordings directory.
@@ -113,6 +158,53 @@ enum SessionStore {
                 ?? ""
             return (entry.label, sample)
         }
+    }
+
+    /// Merge each speaker's consecutive segments into one block.
+    static func blocks(from segments: [Transcript.Segment]) -> [TranscriptBlock] {
+        var out: [TranscriptBlock] = []
+        for segment in segments {
+            let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            if let last = out.last, last.speaker == segment.speaker {
+                out[out.count - 1] = TranscriptBlock(
+                    id: last.id, speaker: last.speaker, startMs: last.startMs,
+                    lines: last.lines + [text])
+            } else {
+                out.append(
+                    TranscriptBlock(
+                        id: out.count, speaker: segment.speaker, startMs: segment.start_ms,
+                        lines: [text]))
+            }
+        }
+        return out
+    }
+
+    /// Group sessions under month headings, preserving the order given.
+    ///
+    /// Months rather than days: most days hold one recording, and a heading
+    /// per row is just noise with a line through it.
+    static func groupedByMonth(_ sessions: [Session]) -> [SessionGroup] {
+        var order: [String] = []
+        var buckets: [String: [Session]] = [:]
+        for session in sessions {
+            let title =
+                session.date?.formatted(.dateTime.month(.wide).year()) ?? "Undated"
+            if buckets[title] == nil { order.append(title) }
+            buckets[title, default: []].append(session)
+        }
+        return order.map { SessionGroup(title: $0, sessions: buckets[$0] ?? []) }
+    }
+
+    /// The timestamp encoded in a session folder name (`2026.09.15-1432`).
+    static func date(fromFolderName name: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy.MM.dd-HHmm"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        // Collision suffixes: a second recording in the same minute is
+        // "2026.09.15-1432-2".
+        let base = name.split(separator: "-").prefix(2).joined(separator: "-")
+        return formatter.date(from: base)
     }
 
     /// True once a label has been replaced by a real name. Diarization only
