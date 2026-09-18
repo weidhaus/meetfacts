@@ -541,7 +541,9 @@ private struct SpeakerBar: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(speakers, id: \.self) { speaker in
-                        SpeakerChip(session: session, speaker: speaker, onRenamed: onRenamed)
+                        SpeakerChip(
+                            session: session, speaker: speaker, others: speakers.filter { $0 != speaker },
+                            onRenamed: onRenamed)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -556,6 +558,8 @@ private struct SpeakerBar: View {
 private struct SpeakerChip: View {
     let session: Session
     let speaker: String
+    /// The other voices in this recording, so one can be folded into another.
+    let others: [String]
     let onRenamed: () -> Void
 
     @State private var editing = false
@@ -611,6 +615,19 @@ private struct SpeakerChip: View {
                     }
                 }
 
+                if !others.isEmpty {
+                    Divider()
+                    // Diarization splits one person into several voices on
+                    // compressed call audio more often than it merges two
+                    // people. Until now the only remedy was re-diarizing the
+                    // whole session with a speaker count you had to guess.
+                    Text("Same person as…").font(.caption).foregroundStyle(.secondary)
+                    ForEach(others, id: \.self) { other in
+                        Button("Merge into \(other)") { merge(into: other) }
+                            .buttonStyle(.link)
+                    }
+                }
+
                 if let failure {
                     Text(failure).font(.caption).foregroundStyle(.red)
                         .frame(maxWidth: 260, alignment: .leading)
@@ -624,6 +641,17 @@ private struct SpeakerChip: View {
                 }
             }
             .padding(14)
+        }
+    }
+
+    private func merge(into target: String) {
+        do {
+            try SpeakerNaming.merge(speaker, into: target, in: session.dir)
+            editing = false
+            failure = nil
+            onRenamed()
+        } catch {
+            failure = "\(error)"
         }
     }
 

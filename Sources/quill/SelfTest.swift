@@ -41,6 +41,7 @@ struct SelfTest: ParsableCommand {
         try systemAudioScope(c)
         try crashRecovery(c)
         try sessionMeta(c)
+        try speakerEditing(c)
         try transcriptRendering(c)
         speakerNaming(c)
         sessionPresentation(c)
@@ -610,6 +611,59 @@ struct SelfTest: ParsableCommand {
         let raw =
             try JSONSerialization.jsonObject(with: Data(contentsOf: metaPath)) as? [String: Any]
         c.expect(raw?["recovered"] as? Bool, true, "the session is marked as recovered")
+    }
+
+    /// Renaming and merging, against a session with no speakers.json.
+    ///
+    /// Deliberately without one: an entry there would send `learn` into
+    /// ~/.config/quill/speakers.json and a test would edit the user's real
+    /// voice profiles. It did exactly that to me once before this was written.
+    private func speakerEditing(_ c: Checks) throws {
+        print("\nSpeakerNaming")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-speakers-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transcript = Transcript(
+            engine: "test", model: "test", created_at: "now",
+            segments: [
+                .init(speaker: "me", start_ms: 0, end_ms: 1000, text: "Ja, bitte."),
+                .init(speaker: "them 1", start_ms: 1000, end_ms: 2000, text: "Hallo."),
+                .init(speaker: "them 2", start_ms: 2000, end_ms: 3000, text: "Auch hallo."),
+                .init(speaker: "them", start_ms: 3000, end_ms: 4000, text: "Unattributed."),
+            ])
+        try transcript.write(to: dir)
+
+        // The bug: "me" is not in speakers.json, because only the system track
+        // is diarized, so naming yourself failed outright.
+        let renamed = try SpeakerNaming.rename("me", to: "Constantin", in: dir)
+        c.expect(renamed.previous, "me", "\"me\" can be renamed even with no voice profile")
+        c.expect(
+            renamed.voiceLearned, false,
+            "and it does not claim to have learned a voice it never had")
+        c.expect(
+            try Transcript.read(from: dir).segments.first?.speaker, "Constantin",
+            "the transcript carries the new name")
+
+        // Over-splitting is the common diarization failure, and the bare
+        // "them" bucket is audio it could not attribute at all.
+        try SpeakerNaming.merge("them", into: "them 1", in: dir)
+        let after = try Transcript.read(from: dir).segments
+        c.expect(
+            after.filter { $0.speaker == "them 1" }.count, 2,
+            "a merged speaker absorbs the other's lines")
+        c.expect(
+            after.contains { $0.speaker == "them" }, false,
+            "and the folded label is gone")
+
+        var threw = false
+        do {
+            try SpeakerNaming.merge("them 9", into: "them 1", in: dir)
+        } catch {
+            threw = true
+        }
+        c.expect(threw, true, "merging a label that is not there is an error, not a no-op")
     }
 
     private func sessionMeta(_ c: Checks) throws {
