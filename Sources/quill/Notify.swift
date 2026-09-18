@@ -110,6 +110,19 @@ enum Notifications {
         return box.value
     }
 
+    /// Read the system's answer without asking for anything, synchronously.
+    static func statusBlocking() -> UNAuthorizationStatus {
+        guard isBundled else { return .notDetermined }
+        let done = DispatchSemaphore(value: 0)
+        let box = Box<UNAuthorizationStatus>(.notDetermined)
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            box.value = settings.authorizationStatus
+            done.signal()
+        }
+        done.wait()
+        return box.value
+    }
+
     /// Post and wait for the system to take it. Without the wait the CLI is
     /// gone before the request is delivered and nothing ever appears.
     static func postBlocking(title: String, body: String) -> Error? {
@@ -202,4 +215,10 @@ private func notifyViaAppleScript(title: String, body: String) {
     task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
     task.arguments = ["-e", script]
     try? task.run()
+}
+
+/// The fallback, reachable by name for `notify --test`, which needs to post one
+/// deliberately rather than as a consequence of failure.
+func notifyViaAppleScriptForTest() {
+    notifyViaAppleScript(title: "quill — test", body: "Fallback notification.")
 }

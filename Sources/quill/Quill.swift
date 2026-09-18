@@ -92,19 +92,38 @@ struct NotifyCommand: ParsableCommand {
             throw ExitCode(1)
         }
 
-        guard Notifications.prepareBlocking() else {
-            print("✗ the system did not allow notifications for quill")
+        // Read, never request. Asking from here is what made this command
+        // report failure while the daemon was posting perfectly well.
+        let status = Notifications.statusBlocking()
+        print("system setting: \(Notifications.name(of: status))")
+        print()
+
+        if status == .denied {
+            print("✗ notifications are switched off for quill — the daemon cannot post either")
             print("  → System Settings → Notifications → quill")
-            print()
-            print("Posting via AppleScript instead, so you still get one — with its icon.")
-            notifyUser(title: "quill — test", body: "Fallback notification.")
             throw ExitCode(1)
         }
+
         if let error = Notifications.postBlocking(
             title: "quill — test", body: "If this shows a feather, the icon is right.")
         {
-            print("✗ posting failed: \(error.localizedDescription)")
-            throw ExitCode(1)
+            // Expected, and not a fault in the setting. UserNotifications
+            // serves apps that Launch Services launched; a copy started from a
+            // terminal is not one, however correct its bundle path is. The
+            // daemon is launched properly and is unaffected.
+            print("! this copy cannot post through UserNotifications:")
+            print("  \(error.localizedDescription)")
+            print()
+            print("  That is expected when the binary is run from a terminal — it is not the")
+            print("  app Launch Services launched, so notifications are refused here whatever")
+            print("  the setting says. The daemon is launched properly and is unaffected.")
+            print()
+            print("  Check it there instead: the menu bar shows a warning when notifications")
+            print("  are off, and ~/Library/Logs/quill.err.log records the result at startup.")
+            print()
+            print("Posting via AppleScript instead, so you still get one — with its icon.")
+            notifyViaAppleScriptForTest()
+            return
         }
         print("✓ posted — expect quill's feather")
     }
