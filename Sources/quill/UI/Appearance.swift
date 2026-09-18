@@ -42,3 +42,21 @@ enum Accent: String, CaseIterable, Identifiable {
         return found
     }
 }
+
+/// Colours for the people in a transcript.
+///
+/// Chosen for separation at a glance and for surviving both themes — system
+/// colours rather than invented ones, so they shift with appearance the way
+/// everything else in the window does. Six, because a meeting with more than
+/// six distinct voices is not one anybody skims by colour anyway.
+enum SpeakerPalette {
+    private static let colors: [Color] = [
+        .orange, .purple, .teal, .pink, .indigo, .brown,
+    ]
+
+    /// `nil` index means "me", which takes the window's own accent.
+    static func color(for index: Int?) -> Color {
+        guard let index else { return .accentColor }
+        return colors[index % colors.count]
+    }
+}

@@ -282,6 +282,30 @@ enum SessionStore {
         return attributed
     }
 
+    /// A stable colour per speaker, so a transcript can be skimmed by who is
+    /// talking rather than read line by line.
+    ///
+    /// Keyed off the label, not its position, so naming "them 2" to "Andre"
+    /// does not repaint the conversation — the point of a colour is that it
+    /// stays put. "me" is always the accent colour: you are not one of the
+    /// others, and you are the one label guaranteed to be present.
+    static func colorIndex(for speaker: String) -> Int? {
+        let label = speaker.lowercased()
+        guard label != "me" else { return nil }
+        // Hash rather than order of appearance: a transcript that gains a
+        // speaker on re-diarization would otherwise recolour everyone after
+        // them. djb2, so the result does not move between runs the way
+        // Swift's seeded hashValue does.
+        var hash = 5381
+        for byte in label.utf8 {
+            hash = (hash &* 33) &+ Int(byte)
+        }
+        return abs(hash) % speakerPalette
+    }
+
+    /// How many distinct speaker colours exist.
+    static let speakerPalette = 6
+
     /// True once a label has been replaced by a real name. Diarization only
     /// ever produces "me" and "them N", so anything else was named by hand.
     static func isNamed(_ label: String) -> Bool {
