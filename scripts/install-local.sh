@@ -15,7 +15,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="$(basename "$REPO")"
 BIN="$REPO/.build/release/$NAME"
 DEST="/usr/local/bin/$NAME"
-LABEL="com.digimata.$NAME"
+LABEL="com.patronum.$NAME"
+FORMER_LABEL="com.digimata.$NAME"
 
 bold() { printf '\033[1m%s\033[0m\n' "$1"; }
 dim()  { printf '\033[2m%s\033[0m\n' "$1"; }
@@ -24,6 +25,45 @@ red()  { printf '\033[31m%s\033[0m\n' "$1" >&2; }
 bold "→ building $NAME"
 (cd "$REPO" && swift build -c release)
 [ -x "$BIN" ] || { red "no binary at $BIN"; exit 1; }
+
+# Sign before installing, if an identity exists.
+#
+# This is the fix for grants resetting on every rebuild. macOS identifies an
+# UNsigned binary by its contents, so each build is a different app to TCC and
+# Microphone / Accessibility / Input Monitoring start over. A signed binary is
+# identified by its signing identity instead, which does not change when the
+# code does — so the grants stick.
+#
+# A Developer ID is preferred (it also satisfies Gatekeeper for distribution).
+# Failing that, a self-signed code-signing certificate works just as well for
+# this purpose: see the hint below for creating one.
+IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+    | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/')"
+if [ -z "$IDENTITY" ]; then
+    # Deliberately not `find-identity -v`: a self-signed certificate reports
+    # CSSMERR_TP_NOT_TRUSTED and is filtered out by -v, yet codesign signs with
+    # it perfectly well. Trust matters for Gatekeeper verification, not for
+    # signing — and stable identity is all we need to keep TCC grants.
+    if security find-certificate -c "quill-dev" >/dev/null 2>&1; then
+        IDENTITY="quill-dev"
+    fi
+fi
+
+if [ -n "$IDENTITY" ]; then
+    bold "→ signing as $IDENTITY"
+    # --timestamp needs Apple's timestamp authority, which a self-signed
+    # identity has no business contacting; it matters only for notarization.
+    TS="--timestamp"
+    case "$IDENTITY" in *-dev) TS="--timestamp=none" ;; esac
+    codesign --force --options runtime $TS --sign "$IDENTITY" "$BIN" 2>&1 \
+        | sed 's/^/  /' || true
+    codesign --verify --verbose=1 "$BIN" 2>&1 | sed 's/^/  /' || true
+else
+    dim "  not signed — Privacy grants will reset on every rebuild."
+    dim "  Fix once with a self-signed certificate:"
+    dim "    Keychain Access → Certificate Assistant → Create a Certificate…"
+    dim "    name it \"quill-dev\", type \"Code Signing\", self-signed"
+fi
 
 bold "→ installing to $DEST"
 dim "  (sudo: /usr/local/bin is root-owned)"
@@ -39,6 +79,13 @@ fi
 echo "✓ installed ${built:0:12}"
 
 # A running agent keeps executing the old code from memory until restarted.
+# An agent under the old label would keep a stale binary running beside the new.
+if launchctl print "gui/$UID/$FORMER_LABEL" >/dev/null 2>&1; then
+    dim "  retiring $FORMER_LABEL"
+    launchctl bootout "gui/$UID/$FORMER_LABEL" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist"
+fi
+
 if launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; then
     bold "→ restarting $LABEL"
     launchctl kickstart -k "gui/$UID/$LABEL"

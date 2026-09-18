@@ -7,7 +7,7 @@ struct Quill: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
+        subcommands: [Run.self, Doctor.self, Devices.self, MeetingCommand.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
         defaultSubcommand: Run.self
     )
 }
@@ -61,6 +61,104 @@ struct Run: ParsableCommand {
     }
 }
 
+struct MeetingCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "meeting",
+        abstract: "Show what quill can tell about the meeting happening now."
+    )
+
+    @Flag(name: .long, help: "Grant calendar access and turn on calendar lookup.")
+    var enableCalendar: Bool = false
+
+    // Synchronous, like every other subcommand: the root is a ParsableCommand,
+    // so an async run() here is never awaited and the command silently prints
+    // help instead of doing anything. See RunBlocking.swift.
+    func run() throws {
+        if enableCalendar {
+            guard try runBlocking({ await CalendarLookup.requestAccess() }) else {
+                print("✗ calendar access denied")
+                print("  → System Settings → Privacy & Security → Calendars")
+                throw ExitCode(1)
+            }
+            try Config.set("calendar_enabled", to: true)
+            print("✓ calendar access granted and enabled")
+            print()
+        }
+
+        print("calendar: \(Config.calendarEnabled() ? "enabled" : "off — `quill meeting --enable-calendar` to turn on")")
+        if Config.calendarEnabled(), CalendarLookup.authorization != .fullAccess {
+            print("  ⚠ enabled in config but access is not granted")
+        }
+        print("reminders: \(Config.meetingRemindersEnabled() ? "on" : "off")")
+        print()
+
+        let audible = AudioProcesses.all().compactMap(\.bundleID)
+        print("apps playing audio: \(audible.isEmpty ? "none" : audible.joined(separator: ", "))")
+        print()
+
+        switch MeetingDetector.currentSignal() {
+        case .meetingApp(let app): print("signal: \(app) is playing audio")
+        case .browserDuringEvent(let browser): print("signal: \(browser) audible during a calendar meeting")
+        case .calendarOnly: print("signal: a calendar meeting is happening, nothing audible yet")
+        case nil: print("signal: no meeting detected")
+        }
+        print()
+
+        guard let context = MeetingDetector.currentContext() else {
+            print("no meeting context available")
+            return
+        }
+        print("title:     \(context.title ?? "—")")
+        print("platform:  \(context.platform ?? "—")")
+        print("organizer: \(context.organizer ?? "—")")
+        print("sources:   \(context.sources.joined(separator: "+"))")
+        if context.attendees.isEmpty {
+            print("attendees: — (calendar off, or the event lists none)")
+        } else {
+            print("attendees:")
+            for a in context.attendees {
+                print("  \(a.name)\(a.isOrganizer ? " (organizer)" : "")\(a.email.map { " <\($0)>" } ?? "")")
+            }
+        }
+    }
+}
+
+struct Devices: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "devices",
+        abstract: "List microphones, and the apps currently playing audio."
+    )
+
+    func run() throws {
+        print("Microphones")
+        let mics = AudioDevices.inputs()
+        if mics.isEmpty {
+            print("  none found")
+        } else {
+            let current = AudioDevices.defaultInput()
+            for d in mics {
+                print("  \(d == current ? "*" : " ") \(d.name)")
+                print("      uid: \(d.uid)")
+            }
+            print("  * = system default. Pass a name or uid to --input-device.")
+        }
+
+        print()
+        print("Apps currently playing audio")
+        let apps = AudioProcesses.all()
+        if apps.isEmpty {
+            print("  none — start playback first; this list only shows live audio processes")
+        } else {
+            for a in apps {
+                print("  \(a.name)")
+                print("      \(a.bundleID ?? "no bundle id — cannot be selected")")
+            }
+            print()
+            print("  Set system_audio in the config file to record only some of these.")
+        }
+    }
+}
+
 struct ConfigCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "config",
@@ -89,7 +187,7 @@ struct ConfigCommand: ParsableCommand {
             print("  resolves to: \(url.path)")
             print()
             print("Restart the daemon to pick it up:")
-            print("  launchctl kickstart -k gui/$UID/com.digimata.quill")
+            print("  launchctl kickstart -k gui/$UID/com.patronum.quill")
             return
         }
 
@@ -101,6 +199,19 @@ struct ConfigCommand: ParsableCommand {
         print("  transcription      \(Config.transcriptionEnabled() ? "on" : "off")")
         print("  engine             \(Config.transcriptionEngine())")
         print("  diarization        \(Config.diarizationEnabled() ? "on" : "off")")
+        let micUID = Config.inputDeviceUID()
+        let micName = micUID.flatMap { uid in
+            AudioDevices.find(uid)?.name ?? "\(uid) (not connected)"
+        }
+        print("  microphone         \(micName ?? "system default")")
+        switch Config.systemAudioScope() {
+        case .everything:
+            print("  system audio       everything")
+        case .only(let apps):
+            print("  system audio       only \(apps.joined(separator: ", "))")
+        case .excluding(let apps):
+            print("  system audio       everything except \(apps.joined(separator: ", "))")
+        }
         print("  on_stop            \(Config.onStop() ?? "—")")
         print()
         print("`--out` on `quill run` overrides recordings_dir for that run.")
@@ -129,6 +240,9 @@ final class AppController {
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
     private var session: RecordingSession?
+    /// Notices a meeting starting and nudges once, so a call is never
+    /// discovered to have gone unrecorded only after it ends.
+    private let meetingWatcher = MeetingWatcher()
     private var ticker: Timer?
 
     init(root: URL) {
@@ -138,9 +252,23 @@ final class AppController {
         menuBar.onQuit = { [weak self] in self?.shutdown() }
         menuBar.update(recording: false, elapsed: nil)
 
-        Task { [transcription, root] in
+        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
+        meetingWatcher.onMeetingDetected = { context in
+            let what = context?.title ?? context?.platform ?? "A meeting"
+            notifyUser(
+                title: "quill — \(what) looks live",
+                body: "Not recording. Click the feather in the menu bar to start.")
+        }
+        meetingWatcher.start()
+
+        // `weak self` belongs on the outer Task. Without it the Task captures
+        // self strongly, the status handler stored on the coordinator captures
+        // it too, and the inner `weak` protects nothing — leaving a
+        // coordinator -> handler -> self -> coordinator cycle that only looks
+        // like it was guarded against.
+        Task { [weak self, transcription, root] in
             await transcription.setStatusHandler { status in
-                Task { @MainActor [weak self] in
+                Task { @MainActor in
                     self?.showTranscription(status)
                 }
             }
@@ -191,6 +319,15 @@ final class AppController {
         ticker?.invalidate()
         ticker = nil
         menuBar.update(recording: false, elapsed: nil)
+
+        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
+        meetingWatcher.onMeetingDetected = { context in
+            let what = context?.title ?? context?.platform ?? "A meeting"
+            notifyUser(
+                title: "quill — \(what) looks live",
+                body: "Not recording. Click the feather in the menu bar to start.")
+        }
+        meetingWatcher.start()
 
         let dir = session.dir
         Task { [transcription] in await transcription.enqueue(dir) }

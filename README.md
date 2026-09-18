@@ -41,6 +41,7 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 | `meta.json` | start/end timestamps, duration, per-track start offsets |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
+| `meeting.json` | title, platform, organiser and attendees, when known |
 | `transcribe.log` | transcription progress/errors for this session |
 
 Two tracks on purpose: speech models do better on clean single-source audio,
@@ -158,6 +159,75 @@ were converted to Core ML by [FluidInference](https://github.com/FluidInference/
 Third-party code licences are in [NOTICE](NOTICE); model weight terms are in
 [MODELS.md](MODELS.md).
 
+## Meeting context
+
+quill can work out what meeting a recording belongs to, and nudge you when one
+starts without a recording running — the failure that costs you a transcript.
+
+```sh
+quill meeting                     # what quill can tell right now
+quill meeting --enable-calendar   # grant calendar access and turn it on
+```
+
+Two signals, neither requiring Accessibility:
+
+- **Apps playing audio** — Zoom, Teams, Webex, FaceTime, Slack, Discord. A
+  browser is deliberately *not* enough on its own, since Chrome plays audio for
+  a video just as readily as for a call.
+- **The calendar**, when enabled — title, organiser, and **attendee names**,
+  which exist nowhere else. Not in the audio, not in a window title, only in
+  the invite.
+
+Calendar access is **off by default** and never requested until you run
+`--enable-calendar`. Without it you still get recording, transcription,
+diarization and the nudge; what you lose is attendee names.
+
+A reminder needs the signal to hold across several checks before firing.
+Slack and Discord play audio for notification dings, not just calls — the
+difference between a ding and a meeting is that a meeting keeps making noise.
+quill nudges once per meeting, never while already recording, and
+`"meeting_reminders": false` turns it off.
+
+When anything is known, it lands beside the transcript as `meeting.json`, with
+a `sources` field recording whether it came from the calendar, the audio, or
+both — so a transcript never implies more certainty than it has.
+
+## Choosing what to record
+
+```sh
+quill devices        # microphones, and the apps currently playing audio
+```
+
+Both are also in the menu bar, rebuilt each time you open it, since devices and
+audio processes come and go.
+
+**Microphone.** Follows the system input by default; pick another with
+`"input_device": "<uid>"` in config or from the menu. The uid is resolved when
+recording starts, not when you choose it, so a Bluetooth headset that happens to
+be off falls back to the system default and a meeting still records.
+
+**System audio.** A global tap records notification chimes, music, and whatever
+is playing in another tab — all of it into the transcript. Scope it instead:
+
+```json
+{ "system_audio": { "mode": "only", "apps": ["com.google.Chrome", "com.discordapp.Discord"] } }
+```
+
+`mode` is `all` (default), `only`, or `exclude`; `apps` are bundle ids from
+`quill devices`.
+
+Electron apps play audio through a *helper* process — Chrome's audio comes from
+`com.google.Chrome.helper`, and `com.google.Chrome` never appears in the process
+list at all — so quill matches an app and every helper it owns. You choose
+"Google Chrome" and get Chrome.
+
+> **Scoped taps are bound at record start.** An app that begins playing *after*
+> you hit record is not captured in `only` mode, and quill falls back to
+> recording everything if none of the chosen apps are playing yet, rather than
+> silently recording an empty meeting. Start the call before you start
+> recording. `exclude` mode has no such caveat and is the better choice for
+> simply keeping Spotify out.
+
 ## Disk while recording
 
 Tracks are uncompressed until you stop, so a meeting needs roughly **15 MB per
@@ -167,9 +237,8 @@ the right trade for the one artifact you cannot re-create.
 
 ## Gotchas
 
-- A global tap records *everything* the Mac plays — notification dings,
-  music, all of it. Don't play Spotify during meetings (or ask for a
-  per-process picker if it bothers you).
+- A global tap records *everything* the Mac plays. Scope it per app — see
+  **Choosing what to record** above.
 - If recordings come out silent, check System Settings → Privacy & Security →
   Screen & System Audio Recording.
 - The default Parakeet v3 covers 25 European languages; `"engine":

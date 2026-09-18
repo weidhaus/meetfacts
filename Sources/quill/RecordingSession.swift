@@ -9,6 +9,8 @@ final class RecordingSession {
     let startedAt = Date()
 
     private let mic = MicRecorder()
+    /// What quill knows about the meeting, resolved when recording starts.
+    private(set) var meeting: MeetingContext?
     private let system = SystemAudioRecorder()
 
     private static let folderFormat: DateFormatter = {
@@ -35,6 +37,11 @@ final class RecordingSession {
     /// Start both tracks. If the mic fails after the system tap started, the
     /// tap is torn down so we never run half a session silently.
     func start() throws {
+        // Captured at start: a calendar event can end mid-recording, and the
+        // attendee list at the moment you joined is the one that matters.
+        meeting = MeetingDetector.currentContext()
+        mic.preferredDeviceUID = Config.inputDeviceUID()
+        system.scope = Config.systemAudioScope()
         try system.start(writingTo: dir.appendingPathComponent("system.caf"))
         do {
             try mic.start(writingTo: dir.appendingPathComponent("mic.caf"))
@@ -73,6 +80,17 @@ final class RecordingSession {
             options: [.prettyPrinted, .sortedKeys]
         ) {
             try? data.write(to: dir.appendingPathComponent("meta.json"))
+        }
+
+        // Written separately from meta.json so a transcript is never blocked
+        // by anything the calendar did or did not say.
+        if let meeting, !meeting.isEmpty {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(meeting) {
+                try? data.write(to: dir.appendingPathComponent("meeting.json"), options: .atomic)
+            }
         }
 
         // Compress only after meta.json is on disk. That ordering matters: if

@@ -41,17 +41,43 @@ struct Install: ParsableCommand {
 
     // MARK: -
 
-    private static let label = "com.digimata.quill"
+    private static let label = "com.patronum.quill"
+    /// Earlier installs used this label. Boot it out so the old job cannot
+    /// keep a stale binary alive next to the new one.
+    private static let formerLabels = ["com.digimata.quill"]
 
-    private var plistURL: URL {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return home
+    private var plistURL: URL { agentPlist(for: Self.label) }
+
+    private func agentPlist(for label: String) -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
-            .appendingPathComponent("\(Self.label).plist")
+            .appendingPathComponent("\(label).plist")
+    }
+
+    /// Remove agents installed under a previous label, so an old job cannot
+    /// keep a stale binary running alongside the new one.
+    @discardableResult
+    private func retireFormerAgents() -> Bool {
+        var retired = false
+        for former in Self.formerLabels {
+            let url = agentPlist(for: former)
+            if FileManager.default.fileExists(atPath: url.path) {
+                _ = runLaunchctl(["bootout", "gui/\(uid())", url.path])
+                try? FileManager.default.removeItem(at: url)
+                retired = true
+            } else if runLaunchctl(["print", "gui/\(uid())/\(former)"]).status == 0 {
+                _ = runLaunchctl(["bootout", "gui/\(uid())/\(former)"])
+                retired = true
+            }
+        }
+        return retired
     }
 
     private func writeAgent() throws {
         let binary = try resolveBinaryPath()
+        if retireFormerAgents() {
+            print("✓ retired the previous com.digimata.quill agent")
+        }
 
         // Settings go in the config file rather than the plist, so changing
         // one means editing a file and restarting — not reinstalling.
