@@ -72,8 +72,8 @@ struct SelfTest: ParsableCommand {
             OllamaEngine.Model.recommended(forRAMGB: 24).id, "qwen3:14b",
             "24 GB reaches 14B")
         c.expect(
-            OllamaEngine.Model.recommended(forRAMGB: 36).id, "qwen3.8:27b",
-            "36 GB takes the largest on offer")
+            OllamaEngine.Model.recommended(forRAMGB: 36).id, "qwen3.8:27b-mtp-q4_K_M",
+            "36 GB takes the fastest build of the largest model")
         c.expect(
             OllamaEngine.Model.recommended(forRAMGB: 4).id, "qwen2.5:7b",
             "below every bar it still recommends something rather than nothing")

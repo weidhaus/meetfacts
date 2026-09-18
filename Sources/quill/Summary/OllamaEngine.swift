@@ -44,9 +44,19 @@ struct OllamaEngine: SummaryEngine {
             // hour of transcript arrives in one request, and the longest one
             // here is 58,000 characters.
             contextChars: 200_000, minimumRAMGB: 32)
+        /// Same weights, built for this machine.
+        ///
+        /// Ollama's Apple Silicon backend runs on MLX since 0.19, and on M5
+        /// chips it uses the GPU Neural Accelerators — so an MLX-built tag is
+        /// not a different engine, it is the one already in use. `mtp` adds
+        /// multi-token prediction: the model drafts several tokens and verifies
+        /// them in one pass, which is most of the speed difference on a Mac.
+        static let qwen38mtp = Model(
+            id: "qwen3.8:27b-mtp-q4_K_M", label: "Qwen3.8 27B (MTP)", approximateGB: 18,
+            contextChars: 200_000, minimumRAMGB: 32)
 
         /// Smallest first, so the menu reads as a ladder.
-        static let all = [qwen25, mistral, qwen3, qwen3_14b, mistralSmall, qwen38]
+        static let all = [qwen25, mistral, qwen3, qwen3_14b, mistralSmall, qwen38, qwen38mtp]
 
         static func named(_ id: String) -> Model? {
             all.first { $0.id == id || $0.id.hasPrefix(id + ":") }
