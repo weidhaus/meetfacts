@@ -70,6 +70,13 @@ final class MenuBarController: NSObject {
 
         menu.addItem(.separator())
 
+        let sessions = NSMenuItem(
+            title: "Sessions…",
+            action: #selector(sessionsClicked),
+            keyEquivalent: "s"
+        )
+        menu.addItem(sessions)
+
         let openFolder = NSMenuItem(
             title: "Open recordings folder",
             action: #selector(openFolderClicked),
@@ -86,7 +93,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, calendarItem, openFolder, quit] {
+        for item in [toggleItem, calendarItem, sessions, openFolder, quit] {
             item.target = self
         }
 
@@ -161,6 +168,13 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func toggleClicked() { onToggle?() }
+    /// Opened here rather than behind a callback: the window reads the
+    /// recordings directory itself and needs nothing from the daemon, so
+    /// routing it through Quill.swift would only add a hop.
+    @objc private func sessionsClicked() {
+        SessionsWindowController.shared.show()
+    }
+
     @objc private func openFolderClicked() { onOpenFolder?() }
     @objc private func quitClicked() { onQuit?() }
 }
