@@ -113,6 +113,28 @@ struct SelfTest: ParsableCommand {
                 Transcript.Segment(speaker: "me", start_ms: 0, end_ms: 1, text: "   ")
             ]).isEmpty, true, "a blank segment contributes nothing")
 
+        print("\nSessionStore.correct")
+        let corrigible = [
+            Transcript.Segment(speaker: "them 1", start_ms: 0, end_ms: 1000, text: "Mietli"),
+            Transcript.Segment(speaker: "them 1", start_ms: 1000, end_ms: 2500, text: "oder von was"),
+            Transcript.Segment(speaker: "me", start_ms: 2500, end_ms: 3000, text: "Ja."),
+        ]
+        let merged = SessionStore.blocks(from: corrigible)
+        c.expect(merged.first?.segments, 0..<2, "a block records which segments it merged")
+        c.expect(merged.last?.segments, 2..<3, "and the next block starts where it left off")
+        // The write itself needs a session on disk; what matters here is that
+        // the range a correction would replace covers exactly the right
+        // segments and keeps the block's own span.
+        c.expect(merged.first?.startMs, 0, "a corrected block would keep the first start")
+        c.expect(
+            corrigible[(merged.first?.segments.upperBound ?? 1) - 1].end_ms, 2500,
+            "and the last end, so the replacement covers the same span")
+
+        print("\nSessionStore.speakerOrder")
+        c.expect(
+            SessionStore.speakerOrder(in: merged), ["them 1", "me"],
+            "speakers come back in the order they first talk, without repeats")
+
         print("\nSessionStore.date(fromFolderName:)")
         c.expect(
             SessionStore.date(fromFolderName: "2026.09.15-1432") != nil, true,
