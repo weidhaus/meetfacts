@@ -57,6 +57,37 @@ enum Config {
         transcription()?["diarization_threshold"] as? Double
     }
 
+    /// Preferred microphone uid, or nil to follow the system default.
+    static func inputDeviceUID() -> String? {
+        guard let uid = load()?["input_device"] as? String, !uid.isEmpty else { return nil }
+        return uid
+    }
+
+    /// Which system audio to capture.
+    ///
+    ///     "system_audio": { "mode": "exclude", "apps": ["com.spotify.client"] }
+    ///
+    /// mode is "all" (default), "only", or "exclude"; apps are bundle ids as
+    /// listed by `quill devices`.
+    static func systemAudioScope() -> SystemAudioRecorder.Scope {
+        guard let section = load()?["system_audio"] as? [String: Any] else { return .everything }
+        let apps = (section["apps"] as? [String])?.filter { !$0.isEmpty } ?? []
+        switch (section["mode"] as? String)?.lowercased() {
+        case "only" where !apps.isEmpty: return .only(apps)
+        case "exclude" where !apps.isEmpty: return .excluding(apps)
+        default: return .everything
+        }
+    }
+
+    /// Remove a key entirely, so it falls back to the built-in default.
+    static func remove(_ key: String) throws {
+        guard var object = load() else { return }
+        object.removeValue(forKey: key)
+        let data = try JSONSerialization.data(
+            withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: path, options: .atomic)
+    }
+
     /// Write a single top-level key, preserving everything else in the file.
     static func set(_ key: String, to value: Any) throws {
         var object = load() ?? [:]

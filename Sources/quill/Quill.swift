@@ -7,7 +7,7 @@ struct Quill: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
+        subcommands: [Run.self, Doctor.self, Devices.self, ConfigCommand.self, Install.self, Speakers.self, Diarize.self, SelfTest.self],
         defaultSubcommand: Run.self
     )
 }
@@ -61,6 +61,42 @@ struct Run: ParsableCommand {
     }
 }
 
+struct Devices: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "devices",
+        abstract: "List microphones, and the apps currently playing audio."
+    )
+
+    func run() throws {
+        print("Microphones")
+        let mics = AudioDevices.inputs()
+        if mics.isEmpty {
+            print("  none found")
+        } else {
+            let current = AudioDevices.defaultInput()
+            for d in mics {
+                print("  \(d == current ? "*" : " ") \(d.name)")
+                print("      uid: \(d.uid)")
+            }
+            print("  * = system default. Pass a name or uid to --input-device.")
+        }
+
+        print()
+        print("Apps currently playing audio")
+        let apps = AudioProcesses.all()
+        if apps.isEmpty {
+            print("  none — start playback first; this list only shows live audio processes")
+        } else {
+            for a in apps {
+                print("  \(a.name)")
+                print("      \(a.bundleID ?? "no bundle id — cannot be selected")")
+            }
+            print()
+            print("  Set system_audio in the config file to record only some of these.")
+        }
+    }
+}
+
 struct ConfigCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "config",
@@ -89,7 +125,7 @@ struct ConfigCommand: ParsableCommand {
             print("  resolves to: \(url.path)")
             print()
             print("Restart the daemon to pick it up:")
-            print("  launchctl kickstart -k gui/$UID/com.digimata.quill")
+            print("  launchctl kickstart -k gui/$UID/com.patronum.quill")
             return
         }
 
@@ -101,6 +137,19 @@ struct ConfigCommand: ParsableCommand {
         print("  transcription      \(Config.transcriptionEnabled() ? "on" : "off")")
         print("  engine             \(Config.transcriptionEngine())")
         print("  diarization        \(Config.diarizationEnabled() ? "on" : "off")")
+        let micUID = Config.inputDeviceUID()
+        let micName = micUID.flatMap { uid in
+            AudioDevices.find(uid)?.name ?? "\(uid) (not connected)"
+        }
+        print("  microphone         \(micName ?? "system default")")
+        switch Config.systemAudioScope() {
+        case .everything:
+            print("  system audio       everything")
+        case .only(let apps):
+            print("  system audio       only \(apps.joined(separator: ", "))")
+        case .excluding(let apps):
+            print("  system audio       everything except \(apps.joined(separator: ", "))")
+        }
         print("  on_stop            \(Config.onStop() ?? "—")")
         print()
         print("`--out` on `quill run` overrides recordings_dir for that run.")

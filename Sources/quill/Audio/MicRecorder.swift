@@ -44,6 +44,13 @@ final class MicRecorder: @unchecked Sendable {
         set { lock.lock(); defer { lock.unlock() }; _file = newValue }
     }
 
+    /// Preferred microphone, by uid, or nil to follow the system default.
+    /// Resolved at each record start — see `attach`.
+    var preferredDeviceUID: String?
+
+    /// The microphone actually opened, or nil when following the system default.
+    private(set) var activeDevice: AudioDevices.Device?
+
     /// Wall-clock time of the first captured buffer — the track's true start,
     /// used to offset-align the two tracks' transcript timestamps.
     private(set) var firstBufferAt: Date? {
@@ -91,6 +98,30 @@ final class MicRecorder: @unchecked Sendable {
     private func attach(voiceProcessing: Bool) throws {
         engine = AVAudioEngine()
         let input = engine.inputNode
+
+        // Resolved here, at record start, rather than held as a device object:
+        // a Bluetooth headset chosen last week may be off today, and a meeting
+        // must never fail to record because of it.
+        if let uid = preferredDeviceUID {
+            if let device = AudioDevices.find(uid) {
+                do {
+                    try input.auAudioUnit.setDeviceID(device.id)
+                    activeDevice = device
+                } catch {
+                    FileHandle.standardError.write(Data(
+                        "mic: could not select \(device.name) (\(error)) — using the system default\n"
+                            .utf8))
+                    activeDevice = nil
+                }
+            } else {
+                FileHandle.standardError.write(Data(
+                    "mic: configured microphone is not connected (\(uid)) — using the system default\n"
+                        .utf8))
+                activeDevice = nil
+            }
+        } else {
+            activeDevice = nil
+        }
 
         var voice = voiceProcessing
         if voice {

@@ -35,6 +35,8 @@ struct SelfTest: ParsableCommand {
         cosine(c)
         labelling(c)
         try transcode(c)
+        audioProcesses(c)
+        try systemAudioScope(c)
         try crashRecovery(c)
         try sessionMeta(c)
         try transcriptRendering(c)
@@ -186,6 +188,75 @@ struct SelfTest: ParsableCommand {
         c.expect(
             FileManager.default.fileExists(atPath: bogus.path), true,
             "and leaves the original in place")
+    }
+
+    private func audioProcesses(_ c: Checks) {
+        print("\nAudioProcesses.rootBundleID")
+        // Electron apps play audio from a helper process, never the main one.
+        // If this collapsing is wrong, picking "Google Chrome" scopes the tap
+        // to nothing and the meeting records silence — the whole feature hangs
+        // on it.
+        c.expect(
+            AudioProcesses.rootBundleID("com.google.Chrome.helper"), "com.google.Chrome",
+            "a Chrome helper resolves to Chrome")
+        c.expect(
+            AudioProcesses.rootBundleID("com.google.Chrome.helper.renderer"), "com.google.Chrome",
+            "a nested renderer helper resolves to Chrome too")
+        c.expect(
+            AudioProcesses.rootBundleID("com.tinyspeck.slackmacgap.helper"),
+            "com.tinyspeck.slackmacgap", "a Slack helper resolves to Slack")
+        c.expect(
+            AudioProcesses.rootBundleID("com.google.Chrome"), "com.google.Chrome",
+            "a plain bundle id is unchanged")
+        c.expect(
+            AudioProcesses.rootBundleID("net.whatsapp.WhatsApp"), "net.whatsapp.WhatsApp",
+            "an app with no helper is unchanged")
+        // ".helperton" must not be mistaken for a helper suffix boundary we
+        // care about — but a case difference must still match.
+        c.expect(
+            AudioProcesses.rootBundleID("com.example.App.Helper"), "com.example.App",
+            "matching is case-insensitive")
+    }
+
+    private func systemAudioScope(_ c: Checks) throws {
+        print("\nConfig.systemAudioScope")
+        let saved = try? Data(contentsOf: Config.path)
+        defer {
+            if let saved {
+                try? saved.write(to: Config.path, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: Config.path)
+            }
+        }
+        func write(_ section: Any?) throws {
+            var object: [String: Any] = [:]
+            if let section { object["system_audio"] = section }
+            try FileManager.default.createDirectory(
+                at: Config.path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: Config.path)
+        }
+
+        try write(nil)
+        c.expect(Config.systemAudioScope(), .everything, "no config records everything")
+
+        try write(["mode": "only", "apps": ["com.google.Chrome"]])
+        c.expect(
+            Config.systemAudioScope(), .only(["com.google.Chrome"]), "only-mode is parsed")
+
+        try write(["mode": "exclude", "apps": ["com.spotify.client"]])
+        c.expect(
+            Config.systemAudioScope(), .excluding(["com.spotify.client"]),
+            "exclude-mode is parsed")
+
+        // A mode with no apps would scope the tap to nothing and silently
+        // record an empty meeting, so it must fall back to everything.
+        try write(["mode": "only", "apps": [String]()])
+        c.expect(
+            Config.systemAudioScope(), .everything, "only-mode with no apps records everything")
+
+        try write(["mode": "nonsense", "apps": ["com.google.Chrome"]])
+        c.expect(
+            Config.systemAudioScope(), .everything, "an unknown mode records everything")
     }
 
     private func crashRecovery(_ c: Checks) throws {

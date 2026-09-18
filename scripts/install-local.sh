@@ -15,7 +15,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="$(basename "$REPO")"
 BIN="$REPO/.build/release/$NAME"
 DEST="/usr/local/bin/$NAME"
-LABEL="com.digimata.$NAME"
+LABEL="com.patronum.$NAME"
+FORMER_LABEL="com.digimata.$NAME"
 
 bold() { printf '\033[1m%s\033[0m\n' "$1"; }
 dim()  { printf '\033[2m%s\033[0m\n' "$1"; }
@@ -39,6 +40,13 @@ fi
 echo "✓ installed ${built:0:12}"
 
 # A running agent keeps executing the old code from memory until restarted.
+# An agent under the old label would keep a stale binary running beside the new.
+if launchctl print "gui/$UID/$FORMER_LABEL" >/dev/null 2>&1; then
+    dim "  retiring $FORMER_LABEL"
+    launchctl bootout "gui/$UID/$FORMER_LABEL" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist"
+fi
+
 if launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; then
     bold "→ restarting $LABEL"
     launchctl kickstart -k "gui/$UID/$LABEL"
