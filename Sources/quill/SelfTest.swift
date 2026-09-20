@@ -111,6 +111,17 @@ struct SelfTest: ParsableCommand {
             OllamaEngine.Model.all.allSatisfy { $0.contextChars > 0 && $0.approximateGB > 0 }, true,
             "every model carries a size and a context budget")
 
+        print("\nInstall.usesTimestamp")
+        c.expect(
+            Install.usesTimestamp(identity: "Developer ID Application: Someone (TEAMID)"), true,
+            "a real certificate gets the secure timestamp notarization requires")
+        c.expect(
+            Install.usesTimestamp(identity: "quill-dev"), false,
+            "a self-signed development certificate does not")
+        c.expect(
+            Install.usesTimestamp(identity: "-"), false,
+            "and ad-hoc signing cannot be timestamped at all")
+
         print("\nSpeakerNaming.canonical")
         c.expect(SpeakerNaming.canonical("2"), "them 2", "a bare number means a remote speaker")
         c.expect(SpeakerNaming.canonical(" 3 "), "them 3", "surrounding space is not part of it")
