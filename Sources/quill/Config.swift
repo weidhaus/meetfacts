@@ -14,8 +14,20 @@ import Foundation
 /// directory as its argument — after the transcript is written, or right
 /// after recording when transcription is disabled.
 enum Config {
-    static let path = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/quill/config.json")
+    /// Where the settings live.
+    ///
+    /// Overridable through QUILL_CONFIG so a test can point somewhere disposable.
+    /// Without it `selftest` deleted and rewrote the real file — it restored a
+    /// copy afterwards, but a crash in between would not have, and it printed
+    /// "is not valid JSON" against the user's own path while doing it. A check
+    /// that edits live settings to prove a parser works is a bad trade.
+    static var path: URL {
+        if let override = ProcessInfo.processInfo.environment["QUILL_CONFIG"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/quill/config.json")
+    }
 
     static let defaultRoot = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Recordings", isDirectory: true)
