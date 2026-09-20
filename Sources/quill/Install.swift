@@ -232,14 +232,27 @@ extension Install {
         identity != "-" && !identity.hasSuffix("-dev")
     }
 
+    /// Install the wrapper the LaunchAgent runs, signed for this machine.
     func installAppBundle(binary: String) throws -> String {
         let exe = appBundleURL.appendingPathComponent("Contents/MacOS/quill")
         guard URL(fileURLWithPath: binary).standardizedFileURL != exe.standardizedFileURL else {
             return exe.path
         }
+        try makeAppBundle(binary: binary, destination: appBundleURL, identity: signingIdentity())
+        return exe.path
+    }
+
+    /// Build a signed .app at `destination`.
+    ///
+    /// Split out of the installer so `quill bundle` can produce the same
+    /// wrapper somewhere else, signed with a Developer ID, for a disk image.
+    /// A release artifact has to be the bundle the daemon actually runs —
+    /// rebuilding it in a shell script is how the two drift apart.
+    @discardableResult
+    func makeAppBundle(binary: String, destination: URL, identity: String) throws -> URL {
 
         let fm = FileManager.default
-        let staging = appBundleURL
+        let staging = destination
             .deletingLastPathComponent()
             .appendingPathComponent(".quill.app.staging", isDirectory: true)
         if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
@@ -272,7 +285,6 @@ extension Install {
         // Prefer the same certificate the installer signs with; fall back to
         // ad-hoc. Either way the designated requirement is pinned to the
         // identifier, so a reinstall is not "new code" to TCC.
-        let identity = signingIdentity()
         // --options runtime is not optional here. Notarization rejects a
         // bundle without the hardened runtime, and this one had flags=0x0
         // while the bare binary the installer signs had 0x10000 — so the
@@ -304,10 +316,10 @@ extension Install {
             throw ExitCode(1)
         }
 
-        if fm.fileExists(atPath: appBundleURL.path) {
-            _ = try fm.replaceItemAt(appBundleURL, withItemAt: staging)
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: staging)
         } else {
-            try fm.moveItem(at: staging, to: appBundleURL)
+            try fm.moveItem(at: staging, to: destination)
         }
         // Two bundles sharing one identifier is worse than the wrong one:
         // Launch Services resolves to whichever it indexed last, so the
@@ -320,10 +332,12 @@ extension Install {
         {
             try? fm.removeItem(at: legacyAppBundleURL)
         }
-        return exe.path
+        return destination
     }
 
     /// The self-signed identity if present, else ad-hoc.
+    func defaultSigningIdentity() -> String { signingIdentity() }
+
     private func signingIdentity() -> String {
         let found = run("/usr/bin/security", ["find-certificate", "-c", "quill-dev"])
         return found.status == 0 ? "quill-dev" : "-"
