@@ -581,13 +581,16 @@ struct SelfTest: ParsableCommand {
 
     private func systemAudioScope(_ c: Checks) throws {
         print("\nConfig.systemAudioScope")
-        let saved = try? Data(contentsOf: Config.path)
+        // Against a throwaway file, never the real one. This used to overwrite
+        // the user's own settings and restore a copy afterwards, which held
+        // right up until something crashed in between.
+        let sandbox = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-selftest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        setenv("QUILL_CONFIG", sandbox.appendingPathComponent("config.json").path, 1)
         defer {
-            if let saved {
-                try? saved.write(to: Config.path, options: .atomic)
-            } else {
-                try? FileManager.default.removeItem(at: Config.path)
-            }
+            unsetenv("QUILL_CONFIG")
+            try? FileManager.default.removeItem(at: sandbox)
         }
         func write(_ section: Any?) throws {
             var object: [String: Any] = [:]
