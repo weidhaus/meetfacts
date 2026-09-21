@@ -134,6 +134,7 @@ private struct SessionsView: View {
 
     @State private var sort: SessionSort = .init(rawValue: Config.sessionSort() ?? "") ?? .newest
     @State private var accent: Accent = Accent.named(Config.accent())
+    @State private var appearance: AppearanceMode = AppearanceMode.named(Config.appearanceMode())
 
     @State private var query = ""
     @State private var hits: [Session.ID: Int] = [:]
@@ -160,11 +161,41 @@ private struct SessionsView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .tint(accent.color)
+        .preferredColorScheme(appearance.colorScheme)
         .searchable(text: $query, placement: .sidebar, prompt: "Search all transcripts")
         .task(id: query) { await runSearch() }
         .onAppear {
             if selectedID == nil { selectedID = ordered.first?.id }
         }
+    }
+
+    /// A small flat mark and the product name, above search. The art
+    /// direction is explicit that large logo artwork does not belong behind
+    /// conversation text — this is the one place identity appears.
+    private var libraryHeader: some View {
+        HStack(spacing: Studio.Space.s) {
+            Image(systemName: "feather")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Studio.accentInk)
+            Text("Quill")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Studio.textPrimary)
+        }
+        .padding(.horizontal, Studio.Space.m)
+        .padding(.top, Studio.Space.s)
+        .padding(.bottom, Studio.Space.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Where the files are, and nothing more. Deliberately not a claim about
+    /// encryption, certification, or the network.
+    private var libraryFooter: some View {
+        Text("Stored on this Mac")
+            .font(.system(size: 12))
+            .foregroundStyle(Studio.textSecondary)
+            .padding(.horizontal, Studio.Space.m)
+            .padding(.vertical, Studio.Space.s)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var sidebar: some View {
@@ -176,15 +207,30 @@ private struct SessionsView: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(SessionStore.groupedByMonth(visible)) { group in
-                Section(group.title) {
+                Section {
                     ForEach(group.sessions) { session in
-                        SessionRow(session: session, matches: hits[session.id]).tag(session.id)
+                        SessionRow(
+                            session: session, matches: hits[session.id],
+                            isSelected: session.id == selectedID
+                        )
+                        .tag(session.id)
                     }
+                } header: {
+                    // The one place uppercase microtext is permitted: a month
+                    // label. Dates, durations and state stay readable text.
+                    Text(group.title.uppercased())
+                        .font(.system(size: 11, weight: .medium))
+                        .tracking(0.6)
+                        .foregroundStyle(Studio.textSecondary)
                 }
             }
         }
         .listStyle(.sidebar)
-        .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+        .scrollContentBackground(.hidden)
+        .background(Studio.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) { libraryHeader }
+        .safeAreaInset(edge: .bottom, spacing: 0) { libraryFooter }
+        .navigationSplitViewColumnWidth(min: 240, ideal: 260, max: 320)
         .overlay(alignment: .bottom) {
             if searching {
                 ProgressView().controlSize(.small).padding(8)
@@ -224,13 +270,19 @@ private struct SessionsView: View {
         try? Config.set("accent", to: newAccent.rawValue)
     }
 
+    private func persist(appearance newAppearance: AppearanceMode) {
+        appearance = newAppearance
+        try? Config.set("appearance", to: newAppearance.rawValue)
+    }
+
     @ViewBuilder
     private var detail: some View {
         if let session = selected {
             SessionDetail(
                 session: session, pane: $pane, onChanged: reload, query: query,
                 sort: sort, onSort: persist(sort:),
-                accent: accent, onAccent: persist(accent:)
+                accent: accent, onAccent: persist(accent:),
+                appearance: appearance, onAppearance: persist(appearance:)
             )
             .id(session.id)
         } else if sessions.isEmpty {
@@ -256,28 +308,45 @@ private struct SessionsView: View {
 private struct SessionRow: View {
     let session: Session
     var matches: Int?
+    var isSelected = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Studio.Space.s) {
+            // A 3pt leading indicator rather than a saturated block. Selection
+            // has to be legible without depending on tint alone, and a filled
+            // row this size competes with the transcript for attention.
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(isSelected ? Studio.accentFill : .clear)
+                .frame(width: 3)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.listTitle)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(Studio.textPrimary)
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
             if let matches {
                 Text("\(matches)")
-                    .font(.caption.monospacedDigit())
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Studio.textSecondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
                     .help("\(matches) matches in this transcript")
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, Studio.Space.s)
+        .padding(.trailing, Studio.Space.s)
+        .frame(minHeight: 56)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(isSelected ? Studio.accentFill.opacity(0.12) : .clear))
+        .animation(.easeOut(duration: 0.1), value: isSelected)
     }
 
     private var subtitle: String {
@@ -302,19 +371,50 @@ private struct SessionDetail: View {
     let onSort: @MainActor (SessionSort) -> Void
     let accent: Accent
     let onAccent: @MainActor (Accent) -> Void
+    let appearance: AppearanceMode
+    let onAppearance: @MainActor (AppearanceMode) -> Void
+
+    /// Document identity, once, in the content area. Date, duration and
+    /// organizer sit beneath it as one readable metadata line — not uppercase
+    /// microtext, because this is information rather than decoration.
+    private var documentHeader: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xs) {
+            Text(session.title)
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(Studio.textPrimary)
+                .lineLimit(2)
+            Text(subtitle)
+                .font(.system(size: 13))
+                .foregroundStyle(Studio.textSecondary)
+        }
+        .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.horizontal, Studio.Space.xl)
+        .padding(.top, Studio.Space.xl)
+        .padding(.bottom, Studio.Space.m)
+    }
 
     var body: some View {
-        Group {
-            switch pane {
-            case .transcript:
-                TranscriptPane(session: session, query: query, onChanged: onChanged)
-            case .summary: SummaryPane(session: session)
+        VStack(alignment: .leading, spacing: 0) {
+            documentHeader
+            Divider().overlay(Studio.lineSubtle)
+            Group {
+                switch pane {
+                case .transcript:
+                    TranscriptPane(session: session, query: query, onChanged: onChanged)
+                case .summary: SummaryPane(session: session)
+                }
             }
         }
+        .background(Studio.surface)
         // Title and subtitle belong in the title bar, not stacked on top of
         // the content as another heading competing with the one below it.
+        // The title lives in the content header now, not duplicated as a
+        // competing toolbar headline. The window keeps its accessible
+        // identity through the navigation title, which macOS still uses.
         .navigationTitle(session.title)
         .navigationSubtitle(subtitle)
+        .toolbarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("View", selection: $pane) {
@@ -333,6 +433,15 @@ private struct SessionDetail: View {
                     Picker("Sort", selection: sortBinding) {
                         ForEach(SessionSort.allCases) { order in
                             Label(order.label, systemImage: order.symbol).tag(order)
+                        }
+                    }
+                    .pickerStyle(.inline)
+
+                    Divider()
+
+                    Picker("Appearance", selection: appearanceBinding) {
+                        ForEach(AppearanceMode.allCases) { mode in
+                            Label(mode.label, systemImage: mode.symbol).tag(mode)
                         }
                     }
                     .pickerStyle(.inline)
@@ -374,6 +483,10 @@ private struct SessionDetail: View {
 
     private var accentBinding: Binding<Accent> {
         Binding(get: { accent }, set: onAccent)
+    }
+
+    private var appearanceBinding: Binding<AppearanceMode> {
+        Binding(get: { appearance }, set: onAppearance)
     }
 
     private var subtitle: String {
@@ -453,9 +566,9 @@ private struct TranscriptPane: View {
                 .id(block.id)
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 20)
-        .frame(maxWidth: 760, alignment: .leading)
+        .padding(.horizontal, Studio.Space.xl)
+        .padding(.vertical, Studio.Space.xl)
+        .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
@@ -680,13 +793,32 @@ private struct BlockView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // A shared gutter so timestamps align down the page and the text
+        // forms one column, rather than every turn starting at its own
+        // indent.
+        HStack(alignment: .top, spacing: Studio.Space.m) {
+            Text(Format.clock(block.startMs))
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Studio.textSecondary)
+                .frame(width: 44, alignment: .trailing)
+                .padding(.top, 3)
+                .accessibilityLabel("at \(Format.clock(block.startMs))")
+
+            turn
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var turn: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
             if editing {
                 editor
             } else {
                 Text(highlightedText)
-                    .font(.body)
+                    .font(.system(size: 15))
+                    .lineSpacing(23 - 15)
+                    .foregroundStyle(Studio.textPrimary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     // Double-click, because the obvious gesture for "that word
@@ -718,13 +850,15 @@ private struct BlockView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Studio.Space.s) {
+            // Colour is never the only speaker identification: the name is
+            // always present beside it.
+            Circle()
+                .fill(speakerColor)
+                .frame(width: 8, height: 8)
             Text(block.speaker)
-                .font(.headline)
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(speakerColor)
-            Text(Format.clock(block.startMs))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.tertiary)
             Spacer(minLength: 0)
             if editing {
                 Button("Cancel") { editing = false }
