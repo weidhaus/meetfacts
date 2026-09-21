@@ -31,7 +31,7 @@ struct BundleCommand: ParsableCommand {
         let binary = Bundle.main.executablePath ?? CommandLine.arguments[0]
         let destination = directory.appendingPathComponent("quill.app", isDirectory: true)
 
-        var installer = Install()
+        let installer = Install()
         let identity = self.identity ?? installer.defaultSigningIdentity()
         _ = try installer.makeAppBundle(
             binary: binary, destination: destination, identity: identity)

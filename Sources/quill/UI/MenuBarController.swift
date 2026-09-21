@@ -96,6 +96,13 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(sessions)
 
+        let updates = NSMenuItem(
+            title: "Check for Updates…",
+            action: #selector(checkForUpdatesClicked),
+            keyEquivalent: ""
+        )
+        menu.addItem(updates)
+
         let openFolder = NSMenuItem(
             title: "Open recordings folder",
             action: #selector(openFolderClicked),
@@ -112,7 +119,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, calendarItem, notificationsItem, sessions, openFolder, quit] {
+        for item in [toggleItem, calendarItem, notificationsItem, sessions, updates, openFolder, quit] {
             item.target = self
         }
 
@@ -223,6 +230,10 @@ final class MenuBarController: NSObject {
     /// Opened here rather than behind a callback: the window reads the
     /// recordings directory itself and needs nothing from the daemon, so
     /// routing it through Quill.swift would only add a hop.
+    @objc private func checkForUpdatesClicked() {
+        Updater.shared.checkForUpdates()
+    }
+
     @objc private func sessionsClicked() {
         SessionsWindowController.shared.show()
     }
