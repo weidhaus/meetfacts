@@ -2,44 +2,27 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Required for notarization, and Sparkle compares CFBundleVersion to
-         decide what is newer — it must increase with every release, even when
-         the marketing version does not. Both live here rather than in
-         Install.swift so the bare binary and the .app agree. -->
-    <key>CFBundleShortVersionString</key>
-    <string>0.1.1</string>
-    <key>CFBundleVersion</key>
-    <string>2</string>
-    <!-- Sparkle. The feed and the disk images live in a public repository
-         because both of these are private: an update check cannot carry
-         credentials. SUPublicEDKey is the public half of a key whose private
-         half is in the release machine's keychain — an appcast entry signed
-         with anything else is refused, so a tampered feed cannot install
-         anything. -->
-    <key>SUFeedURL</key>
-    <string>https://raw.githubusercontent.com/weidhaus/downloads/main/quill/appcast.xml</string>
-    <key>SUPublicEDKey</key>
-    <string>ZuERCJRtOHNR5I6hBPDQNaJ4yRJeqMMcFw6cTqiZ7qU=</string>
-    <!-- Checked daily, and never without being asked first: SUEnableAutomaticChecks
-         is deliberately absent so Sparkle prompts on first run rather than
-         reaching out to the network on behalf of an app that promises not to. -->
-    <key>SUScheduledCheckInterval</key>
-    <integer>86400</integer>
-    <key>CFBundleIdentifier</key>
-    <string>com.patronum.quill</string>
-    <key>CFBundleName</key>
-    <string>quill</string>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>quill records your microphone during meetings so you can transcribe them later. Audio never leaves this Mac.</string>
-    <key>NSAudioCaptureUsageDescription</key>
-    <string>quill records system audio (the other side of your meetings) so you can transcribe them later. Audio never leaves this Mac.</string>
-    <!-- Without a usage description macOS denies the request outright and
-         never prompts, so the app never even appears in the Calendars pane.
-         Both keys: the FullAccess one is macOS 14+, the older one is the
-         fallback. -->
-    <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>quill reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar, and nothing leaves this Mac.</string>
-    <key>NSCalendarsUsageDescription</key>
-    <string>quill reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar, and nothing leaves this Mac.</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.patronum.quill</string>
+	<key>CFBundleName</key>
+	<string>quill</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.2</string>
+	<key>CFBundleVersion</key>
+	<string>3</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>quill records system audio (the other side of your meetings) so you can transcribe them later. Audio never leaves this Mac.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>quill reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar, and nothing leaves this Mac.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>quill reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar, and nothing leaves this Mac.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>quill records your microphone during meetings so you can transcribe them later. Audio never leaves this Mac.</string>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/weidhaus/downloads/main/quill/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>ZuERCJRtOHNR5I6hBPDQNaJ4yRJeqMMcFw6cTqiZ7qU=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 </dict>
 </plist>
