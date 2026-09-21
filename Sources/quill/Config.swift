@@ -128,6 +128,11 @@ enum Config {
 
     static func sessionSort() -> String? { load()?["session_sort"] as? String }
 
+    /// Light / dark / system for the sessions window. Distinct from `accent`,
+    /// which is a highlight colour — an existing accent preference must not be
+    /// reinterpreted as an appearance.
+    static func appearanceMode() -> String? { load()?["appearance"] as? String }
+
     static func remove(_ key: String) throws {
         guard var object = load() else { return }
         object.removeValue(forKey: key)
