@@ -47,6 +47,9 @@ struct Run: ParsableCommand {
         // banner to be shown at all, and asking once here is what puts quill
         // in System Settings → Notifications.
         Notifications.prepare()
+        // Checks the feed on its own schedule; Sparkle asks permission before
+        // the first one, so nothing reaches the network unannounced.
+        Updater.shared.start()
 
         let controller = AppController(root: root)
 
