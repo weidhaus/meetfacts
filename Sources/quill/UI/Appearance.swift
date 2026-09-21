@@ -8,13 +8,14 @@ import SwiftUI
 /// window — a preference worth honouring, not worth inventing a palette for,
 /// so these are system colours rather than brand ones.
 enum Accent: String, CaseIterable, Identifiable {
-    case system, blue, purple, graphite
+    case system, studio, blue, purple, graphite
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .system: return "Match System"
+        case .studio: return "Studio"
         case .blue: return "Blue"
         case .purple: return "Purple"
         case .graphite: return "Graphite"
@@ -26,6 +27,9 @@ enum Accent: String, CaseIterable, Identifiable {
     var color: Color? {
         switch self {
         case .system: return nil
+        // The brand amber, as ink rather than fill, so it stays legible as a
+        // label in both appearances.
+        case .studio: return Studio.accentInk
         case .blue: return .blue
         case .purple: return .purple
         case .graphite: return Color(nsColor: .systemGray)
@@ -58,5 +62,45 @@ enum SpeakerPalette {
     static func color(for index: Int?) -> Color {
         guard let index else { return .accentColor }
         return colors[index % colors.count]
+    }
+}
+
+/// Light, dark, or whatever the system is doing.
+///
+/// Separate from `Accent` on purpose. The art direction asks for both, and an
+/// existing saved accent must not be quietly reinterpreted as an appearance.
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "Match System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+
+    /// nil means "do not override", which is what following the system means.
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    static func named(_ raw: String?) -> AppearanceMode {
+        guard let raw, let found = AppearanceMode(rawValue: raw) else { return .system }
+        return found
     }
 }
