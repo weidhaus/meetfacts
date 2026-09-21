@@ -48,6 +48,8 @@ struct SelfTest: ParsableCommand {
         sessionTools(c)
         responsibleProcess(c)
         installerOutput(c)
+        loginItemPlist(c)
+        try speakerMigration(c)
 
         print()
         if c.failures > 0 {
@@ -55,6 +57,51 @@ struct SelfTest: ParsableCommand {
             throw ExitCode(1)
         }
         print("✓ all checks passed")
+    }
+
+    private func speakerMigration(_ c: Checks) throws {
+        print("\nSpeakerRegistry.migrate")
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-migrate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let legacy = tmp.appendingPathComponent("old/speakers.json")
+        let current = tmp.appendingPathComponent("new/speakers.json")
+        try FileManager.default.createDirectory(
+            at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let payload = Data(#"[{"name":"Ada","embedding":[0.5,0.5]}]"#.utf8)
+        try payload.write(to: legacy)
+
+        c.expect(SpeakerRegistry.migrate(from: legacy, to: current), true, "copies the old file")
+        c.expect(try? Data(contentsOf: current), payload, "byte for byte")
+        c.expect(FileManager.default.fileExists(atPath: legacy.path), true,
+                 "leaves the original alone — embeddings cannot be recaptured")
+
+        // Second run must not clobber a registry that has moved on since.
+        let newer = Data(#"[{"name":"Grace","embedding":[0.1,0.9]}]"#.utf8)
+        try newer.write(to: current)
+        c.expect(SpeakerRegistry.migrate(from: legacy, to: current), false, "does not run twice")
+        c.expect(try? Data(contentsOf: current), newer, "leaves the live registry untouched")
+
+        c.expect(
+            SpeakerRegistry.migrate(from: tmp.appendingPathComponent("absent.json"),
+                                    to: tmp.appendingPathComponent("also-absent.json")),
+            false, "no legacy file is not an error")
+    }
+
+    private func loginItemPlist(_ c: Checks) {
+        print("\nLoginItem.plist")
+        // Pure: builds the dictionary, touches no disk. The menu-bar toggle and
+        // `install --launch-at-login` both go through this, so a drift here
+        // would silently give the two paths different agents.
+        let exe = "/Applications/quill.app/Contents/MacOS/quill"
+        let plist = LoginItem.plist(executable: exe, outLog: "/tmp/o", errLog: "/tmp/e")
+        c.expect(plist["Label"] as? String, LoginItem.label, "label")
+        c.expect(plist["ProgramArguments"] as? [String], [exe, "run"], "runs the daemon")
+        c.expect(plist["RunAtLoad"] as? Bool, true, "runs at load")
+        c.expect((plist["KeepAlive"] as? [String: Any])?["SuccessfulExit"] as? Bool, false,
+                 "restarts on a crash, not on a clean exit")
     }
 
     private func installerOutput(_ c: Checks) {

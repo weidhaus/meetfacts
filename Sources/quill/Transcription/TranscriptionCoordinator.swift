@@ -11,6 +11,11 @@ import Foundation
 actor TranscriptionCoordinator {
     enum Status: Sendable {
         case idle
+        /// The speech model is being fetched or loaded. Distinct from
+        /// transcribing because the first run downloads ~480 MB, and saying
+        /// "transcribing" through all of it made a long download look like a
+        /// hung transcription.
+        case preparingModel(downloading: Bool)
         case transcribing(session: String, queued: Int)
         case failed(session: String)
     }
@@ -255,6 +260,11 @@ actor TranscriptionCoordinator {
         if let engine { return engine }
         let configured = Config.transcriptionEngine()
         let version = ParakeetEngine.version(forConfigured: configured)
+        // Say which of the two slow things is happening before starting it.
+        let cached = version.map {
+            AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: $0), version: $0)
+        } ?? false
+        publish(.preparingModel(downloading: !cached))
         if version == nil {
             FileHandle.standardError.write(Data(
                 "warning: unknown transcription engine \"\(configured)\" — using parakeet\n".utf8

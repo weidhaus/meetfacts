@@ -26,10 +26,15 @@ final class MenuBarController: NSObject {
     /// symptom is silence — which is indistinguishable from quill not having
     /// anything to say.
     private let notificationsItem: NSMenuItem
+    private let problemItem: NSMenuItem
+    private let loginItem: NSMenuItem
 
     var onToggle: (() -> Void)?
+    private var problemSettingsURL: String?
     var onOpenFolder: (() -> Void)?
     var onQuit: (() -> Void)?
+    /// Re-run the startup checks; a permission can be granted while quill runs.
+    var onMenuOpen: (() -> Void)?
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -66,6 +71,22 @@ final class MenuBarController: NSObject {
             keyEquivalent: ""
         )
 
+        // A failing startup check used to exit the process, which for an
+        // LSUIElement app means vanishing without a word. It is reported here
+        // instead, where it can be read and acted on.
+        problemItem = NSMenuItem(
+            title: "",
+            action: #selector(openProblemSettings),
+            keyEquivalent: ""
+        )
+        problemItem.isHidden = true
+
+        loginItem = NSMenuItem(
+            title: "Open at Login",
+            action: #selector(loginItemToggled),
+            keyEquivalent: ""
+        )
+
         // Every stored property is set; the items below take `self` as their
         // target and delegate, which is only legal after super.init.
         super.init()
@@ -86,6 +107,7 @@ final class MenuBarController: NSObject {
 
         menu.addItem(calendarItem)
         menu.addItem(notificationsItem)
+        menu.addItem(problemItem)
 
         menu.addItem(.separator())
 
@@ -95,6 +117,8 @@ final class MenuBarController: NSObject {
             keyEquivalent: "s"
         )
         menu.addItem(sessions)
+
+        menu.addItem(loginItem)
 
         let updates = NSMenuItem(
             title: "Check for Updates…",
@@ -119,7 +143,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, calendarItem, notificationsItem, sessions, updates, openFolder, quit] {
+        for item in [toggleItem, calendarItem, notificationsItem, problemItem, loginItem, sessions, updates, openFolder, quit] {
             item.target = self
         }
 
@@ -186,6 +210,47 @@ final class MenuBarController: NSObject {
         }
     }
 
+    /// Show a failing startup check, with the pane that fixes it.
+    func setProblem(_ text: String, settingsURL: String?) {
+        problemSettingsURL = settingsURL
+        problemItem.title = settingsURL == nil ? "⚠ \(text)" : "⚠ \(text) — Open Settings…"
+        problemItem.isEnabled = settingsURL != nil
+        problemItem.isHidden = false
+    }
+
+    func clearProblem() {
+        problemSettingsURL = nil
+        problemItem.isHidden = true
+    }
+
+    @objc private func openProblemSettings() {
+        guard let string = problemSettingsURL, let url = URL(string: string) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// Start at login, as a checkbox rather than a command-line flag.
+    ///
+    /// Writing the plist is the whole operation — see LoginItem for why this
+    /// deliberately does not load or unload the running agent.
+    @objc private func loginItemToggled() {
+        do {
+            if LoginItem.isEnabled {
+                try LoginItem.remove()
+            } else {
+                guard let executable = Bundle.main.executablePath else { return }
+                try LoginItem.write(executable: executable)
+            }
+        } catch {
+            FileHandle.standardError.write(Data(
+                "could not change the login item: \(error)\n".utf8))
+        }
+        refreshLoginItem()
+    }
+
+    private func refreshLoginItem() {
+        loginItem.state = LoginItem.isEnabled ? .on : .off
+    }
+
     @objc private func enableCalendarClicked() {
         Task { @MainActor in
             if await CalendarLookup.requestAccess() {
@@ -248,6 +313,8 @@ extension MenuBarController: NSMenuDelegate {
     /// Rebuilt every time the menu opens: microphones are plugged and unplugged,
     /// and the list of apps playing audio changes second to second.
     func menuWillOpen(_ menu: NSMenu) {
+        onMenuOpen?()
+        refreshLoginItem()
         rebuildAudioMenus()
         rebuildSummaryMenu()
         // Access can be granted or revoked in System Settings while quill is

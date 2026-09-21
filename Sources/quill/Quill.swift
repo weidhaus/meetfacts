@@ -32,13 +32,18 @@ struct Run: ParsableCommand {
     private func runMain() throws {
         let root = Config.resolveRoot(cliOverride: out)
 
-        // Non-blocking: permissions prompt on first recording, so warnings at
-        // startup are informational, not fatal.
+        // Report and carry on — this comment used to say "not fatal" directly
+        // above a `throw`. quill is LSUIElement, so exiting here means no
+        // window, no icon and no message: a denied microphone made the app
+        // permanently unlaunchable with no visible symptom. The failure is
+        // shown in the menu bar instead, where it can be fixed.
         let checks = DoctorReport.run(recordingsRoot: root)
         if !DoctorReport.allOK(checks) {
-            FileHandle.standardError.write(Data("startup checks failed:\n".utf8))
+            FileHandle.standardError.write(Data("startup checks reported problems:\n".utf8))
             DoctorReport.print(checks)
-            throw ExitCode(1)
+            // print() goes to stdout, which is block-buffered into the agent's
+            // out.log — the report would sit unflushed and never be seen.
+            fflush(stdout)
         }
 
         let app = NSApplication.shared
@@ -436,7 +441,9 @@ final class AppController {
         menuBar.onToggle = { [weak self] in self?.toggle() }
         menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
         menuBar.onQuit = { [weak self] in self?.shutdown() }
+        menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
         menuBar.update(recording: false, elapsed: nil)
+        refreshProblem()
 
         meetingWatcher.isRecording = { [weak self] in self?.session != nil }
         meetingWatcher.onMeetingDetected = { context in
@@ -460,6 +467,21 @@ final class AppController {
             }
             await transcription.resumePending(root: root)
         }
+    }
+
+    /// Put the first failing startup check in the menu, or clear it once it
+    /// passes. Re-run whenever the menu opens: a permission granted in System
+    /// Settings while quill runs should not need a restart to take effect.
+    private func refreshProblem() {
+        let failed = DoctorReport.run(recordingsRoot: root).first {
+            if case .fail = $0.status { return true }
+            return false
+        }
+        guard let failed, case .fail(let detail) = failed.status else {
+            menuBar.clearProblem()
+            return
+        }
+        menuBar.setProblem("\(failed.name): \(detail)", settingsURL: failed.settingsURL)
     }
 
     /// Stop any live session cleanly (finalizing files) and exit.
@@ -523,6 +545,9 @@ final class AppController {
         switch status {
         case .idle:
             menuBar.updateTranscription(nil)
+        case .preparingModel(let downloading):
+            menuBar.updateTranscription(
+                downloading ? "downloading speech model (~480 MB)…" : "loading speech model…")
         case .transcribing(let name, let queued):
             menuBar.updateTranscription(
                 queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"
