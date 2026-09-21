@@ -308,15 +308,26 @@ extension Install {
         // will not map a library whose Team ID differs from its own — dyld
         // refuses it with "different Team IDs" and the app dies at launch.
         //
-        // Inside out, and explicitly rather than with --deep: Sparkle ships a
-        // helper app and a helper tool of its own, and each is code that has
-        // to be signed before the bundle enclosing it.
+        // Inside out, and explicitly rather than with --deep: Sparkle ships
+        // helper executables of its own, and each is code that has to be
+        // signed before the bundle enclosing it.
+        //
+        // The XPC services are discovered rather than named. A hardcoded list
+        // of Updater.app and Autoupdate missed Downloader.xpc and
+        // Installer.xpc entirely, and Apple rejected the notarization for it
+        // — "not signed with a valid Developer ID certificate". Anything
+        // Sparkle adds later is now covered without this list being edited.
         let versioned = destination.appendingPathComponent("Versions/B", isDirectory: true)
-        let nested = [
-            versioned.appendingPathComponent("Updater.app"),
-            versioned.appendingPathComponent("Autoupdate"),
-            versioned,
-        ]
+        let xpc = (try? fm.contentsOfDirectory(
+            at: versioned.appendingPathComponent("XPCServices", isDirectory: true),
+            includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension == "xpc" } ?? []
+        let nested =
+            xpc + [
+                versioned.appendingPathComponent("Updater.app"),
+                versioned.appendingPathComponent("Autoupdate"),
+                versioned,
+            ]
         for item in nested where fm.fileExists(atPath: item.path) {
             try sign(item, identity: identity, label: item.lastPathComponent)
         }
