@@ -10,6 +10,21 @@
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <!-- Sparkle. The feed and the disk images live in a public repository
+         because both of these are private: an update check cannot carry
+         credentials. SUPublicEDKey is the public half of a key whose private
+         half is in the release machine's keychain — an appcast entry signed
+         with anything else is refused, so a tampered feed cannot install
+         anything. -->
+    <key>SUFeedURL</key>
+    <string>https://raw.githubusercontent.com/weidhaus/downloads/main/quill/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>ZuERCJRtOHNR5I6hBPDQNaJ4yRJeqMMcFw6cTqiZ7qU=</string>
+    <!-- Checked daily, and never without being asked first: SUEnableAutomaticChecks
+         is deliberately absent so Sparkle prompts on first run rather than
+         reaching out to the network on behalf of an app that promises not to. -->
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
     <key>CFBundleIdentifier</key>
     <string>com.patronum.quill</string>
     <key>CFBundleName</key>
