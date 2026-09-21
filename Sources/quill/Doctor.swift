@@ -12,6 +12,10 @@ struct Check {
     let name: String
     let status: CheckStatus
     let remediation: String?
+    /// The Settings pane that fixes this, when one does. The menu bar turns
+    /// it into a clickable item, so a failing check is recoverable without
+    /// the terminal.
+    var settingsURL: String?
 }
 
 enum DoctorReport {
@@ -40,7 +44,9 @@ enum DoctorReport {
             return Check(
                 name: "microphone",
                 status: .fail("denied"),
-                remediation: "System Settings → Privacy & Security → Microphone → enable for quill (or your terminal)"
+                remediation: "System Settings → Privacy & Security → Microphone → enable for quill (or your terminal)",
+                settingsURL:
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
             )
         @unknown default:
             return Check(name: "microphone", status: .fail("unknown state"), remediation: nil)
@@ -53,7 +59,9 @@ enum DoctorReport {
         Check(
             name: "system audio",
             status: .warn("state unknowable until first use — will prompt on first recording"),
-            remediation: "if recordings come out silent: System Settings → Privacy & Security → Screen & System Audio Recording"
+            remediation: "if recordings come out silent: System Settings → Privacy & Security → Screen & System Audio Recording",
+            settingsURL:
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         )
     }
 

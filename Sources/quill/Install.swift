@@ -93,21 +93,9 @@ struct Install: ParsableCommand {
             try Config.set("recordings_dir", to: out)
         }
 
-        let logDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs", isDirectory: true)
-        try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
-        let outLog = logDir.appendingPathComponent("quill.out.log").path
-        let errLog = logDir.appendingPathComponent("quill.err.log").path
-
-        let plist: [String: Any] = [
-            "Label": Self.label,
-            "ProgramArguments": [bundled, "run"],
-            "RunAtLoad": true,
-            "KeepAlive": ["SuccessfulExit": false] as [String: Any],
-            "ProcessType": "Interactive",
-            "StandardOutPath": outLog,
-            "StandardErrorPath": errLog,
-        ]
+        let logs = try LoginItem.logPaths()
+        let (outLog, errLog) = (logs.out, logs.err)
+        let plist = LoginItem.plist(executable: bundled, outLog: outLog, errLog: errLog)
 
         let url = plistURL
         try FileManager.default.createDirectory(
@@ -146,6 +134,31 @@ struct Install: ParsableCommand {
             print("✓ launch-at-login removed")
         } else {
             print("nothing to remove (no agent at \(url.path))")
+        }
+
+        // parrot's uninstall removed its bundle and quill's did not, which
+        // left /Applications/quill.app behind with nothing to remove it and
+        // no menu item to notice. Same ownership guard as parrot: only ever
+        // delete a bundle this installer made.
+        if FileManager.default.fileExists(atPath: appBundleURL.path) {
+            let id = Bundle(url: appBundleURL)?.bundleIdentifier
+            if id == Self.label || Self.formerLabels.contains(id ?? "") {
+                try FileManager.default.removeItem(at: appBundleURL)
+                print("✓ removed \(appBundleURL.path)")
+            } else {
+                print("left \(appBundleURL.path) alone (not ours)")
+            }
+        }
+
+        // The symlink scripts/install-local.sh creates points into the bundle
+        // just deleted. Say so rather than leaving a broken link on $PATH —
+        // removing it needs a privilege this process does not have.
+        let cli = URL(fileURLWithPath: "/usr/local/bin/quill")
+        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: cli.path),
+            target.hasPrefix(appBundleURL.path)
+        {
+            print("  /usr/local/bin/quill now dangles — remove it with:")
+            print("    sudo rm /usr/local/bin/quill")
         }
     }
 
@@ -242,6 +255,88 @@ extension Install {
         return exe.path
     }
 
+    /// Put Sparkle.framework in Contents/Frameworks and add the rpath that
+    /// finds it.
+    ///
+    /// The framework is taken from beside the built executable, where SwiftPM
+    /// leaves it, falling back to the framework already inside the installed
+    /// wrapper when this copy has none beside it.
+    private func embedFrameworks(into staging: URL, identity: String) throws {
+        let fm = FileManager.default
+        let built = URL(fileURLWithPath: CommandLine.arguments[0])
+            .resolvingSymlinksInPath()
+            .deletingLastPathComponent()
+        // Beside the built executable first, where SwiftPM leaves it, so a
+        // bundle normally carries the framework it was built against. The
+        // installed wrapper is the fallback: a copy in /usr/local/bin has no
+        // framework beside it, and running `install` from there by hand is a
+        // path this command documents and must keep working.
+        let candidates = [
+            built.appendingPathComponent("Sparkle.framework", isDirectory: true),
+            appBundleURL.appendingPathComponent(
+                "Contents/Frameworks/Sparkle.framework", isDirectory: true),
+        ]
+        guard let source = candidates.first(where: { fm.fileExists(atPath: $0.path) }) else {
+            // Nowhere to take it from. Say so rather than producing a bundle
+            // that only fails at launch.
+            let where_ = "beside \(built.path) or in \(appBundleURL.path)"
+            FileHandle.standardError.write(Data(
+                "Sparkle.framework not found \(where_)\n".utf8))
+            throw ExitCode(1)
+        }
+
+        let frameworks = staging.appendingPathComponent("Contents/Frameworks", isDirectory: true)
+        try fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
+        let destination = frameworks.appendingPathComponent("Sparkle.framework", isDirectory: true)
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        try fm.copyItem(at: source, to: destination)
+
+        // @executable_path rather than @loader_path: the executable is what
+        // moves into Contents/MacOS, and Frameworks is its sibling.
+        let exe = staging.appendingPathComponent("Contents/MacOS/quill")
+        let added = run(
+            "/usr/bin/install_name_tool",
+            ["-add_rpath", "@executable_path/../Frameworks", exe.path])
+        if added.status != 0, !added.stderr.contains("would duplicate path") {
+            FileHandle.standardError.write(Data(
+                "install_name_tool failed:\n\(added.stderr)\n".utf8))
+            throw ExitCode(1)
+        }
+
+        // Re-sign the framework with our identity. It arrives carrying
+        // Sparkle's own signature, and under the hardened runtime a process
+        // will not map a library whose Team ID differs from its own — dyld
+        // refuses it with "different Team IDs" and the app dies at launch.
+        //
+        // Inside out, and explicitly rather than with --deep: Sparkle ships a
+        // helper app and a helper tool of its own, and each is code that has
+        // to be signed before the bundle enclosing it.
+        let versioned = destination.appendingPathComponent("Versions/B", isDirectory: true)
+        let nested = [
+            versioned.appendingPathComponent("Updater.app"),
+            versioned.appendingPathComponent("Autoupdate"),
+            versioned,
+        ]
+        for item in nested where fm.fileExists(atPath: item.path) {
+            try sign(item, identity: identity, label: item.lastPathComponent)
+        }
+    }
+
+    /// One signing call, with the arguments every piece of this bundle needs:
+    /// hardened runtime always, a timestamp only where the identity supports
+    /// one.
+    private func sign(_ url: URL, identity: String, label: String) throws {
+        var arguments = ["--force", "--options", "runtime", "--sign", identity]
+        arguments.append(Self.usesTimestamp(identity: identity) ? "--timestamp" : "--timestamp=none")
+        arguments.append(url.path)
+        let result = run("/usr/bin/codesign", arguments)
+        guard result.status == 0 else {
+            FileHandle.standardError.write(Data(
+                "codesign failed for \(label):\n\(result.stderr)\n".utf8))
+            throw ExitCode(1)
+        }
+    }
+
     /// Build a signed .app at `destination`.
     ///
     /// Split out of the installer so `quill bundle` can produce the same
@@ -266,6 +361,13 @@ extension Install {
         try fm.copyItem(
             at: URL(fileURLWithPath: binary),
             to: staging.appendingPathComponent("Contents/MacOS/quill"))
+
+        // Sparkle is a dynamic framework, so the executable carries an
+        // @rpath reference to it. A loose binary has nothing to resolve that
+        // against and dies with "Library not loaded" before main() — which is
+        // exactly what shipping it without this did. Copy the framework in and
+        // point the executable at it.
+        try embedFrameworks(into: staging, identity: identity)
 
         var info = Bundle.main.infoDictionary ?? [:]
         info["CFBundleIdentifier"] = Self.label
@@ -339,7 +441,36 @@ extension Install {
     func defaultSigningIdentity() -> String { signingIdentity() }
 
     private func signingIdentity() -> String {
+        // A Developer ID first, and not merely for tidiness. The bundle
+        // embeds Sparkle.framework, and the hardened runtime's library
+        // validation refuses to load a framework whose Team ID differs from
+        // the process's. A self-signed certificate has no Team ID at all, so
+        // a bundle signed with one cannot load its own framework — dyld
+        // rejects it with "different Team IDs" before main() runs.
+        if let identity = Self.developerIDIdentity() { return identity }
         let found = run("/usr/bin/security", ["find-certificate", "-c", "quill-dev"])
         return found.status == 0 ? "quill-dev" : "-"
+    }
+
+    /// The first Developer ID Application identity in the keychain, if any.
+    static func developerIDIdentity() -> String? {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        task.arguments = ["find-identity", "-v", "-p", "codesigning"]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") where line.contains("Developer ID Application") {
+            // The name sits between the only pair of quotes on the line.
+            guard let open = line.firstIndex(of: "\""),
+                let close = line.lastIndex(of: "\""), open < close
+            else { continue }
+            return String(line[line.index(after: open)..<close])
+        }
+        return nil
     }
 }

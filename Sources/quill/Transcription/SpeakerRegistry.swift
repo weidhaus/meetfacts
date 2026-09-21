@@ -1,17 +1,39 @@
 import Foundation
 
-/// Named voice profiles at ~/.config/quill/speakers.json. A profile is a
+/// Named voice profiles in ~/Library/Application Support/quill. A profile is a
 /// speaker embedding captured when the user names a diarized speaker
 /// (`quill speakers name …`); later meetings cosine-match diarized voices
 /// against these so "them 2" becomes "Andres" automatically once known.
+///
+/// These used to live in ~/.config/quill, which is invisible in Finder and
+/// skipped by backup tools that ignore dotfiles — a bad home for the one file
+/// here that cannot be regenerated. Settings stay in ~/.config (they are
+/// text you edit); voice prints are data, so they moved.
 struct SpeakerRegistry {
     struct Profile: Codable {
         let name: String
         var embedding: [Float]
     }
 
-    static let url = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/quill/speakers.json")
+    /// Overridable through QUILL_SPEAKERS so a test can point somewhere
+    /// disposable. Without it, tests blend into the real registry — which has
+    /// happened, and silently corrupts voice matching in later meetings.
+    static var url: URL {
+        if let override = ProcessInfo.processInfo.environment["QUILL_SPEAKERS"],
+            !override.isEmpty
+        {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/quill/speakers.json")
+    }
+
+    /// Where the registry lived before. Read once, on first use, when the new
+    /// path has nothing — never written to again.
+    static var legacyURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/quill/speakers.json")
+    }
 
     /// Cosine-similarity floor for treating a voice as a known speaker —
     /// conservative on purpose: a wrong name is worse than "them 2".
@@ -24,7 +46,33 @@ struct SpeakerRegistry {
         self.profiles = profiles
     }
 
+    /// Copy the registry forward from an older location, once.
+    ///
+    /// Deliberately a copy, not a move: these embeddings cannot be recaptured
+    /// without the original audio, so the old file is left exactly where it
+    /// was. Returns true when it actually copied something. Takes its paths so
+    /// it can be tested without going near the real registry.
+    @discardableResult
+    static func migrate(from legacy: URL, to current: URL) -> Bool {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: current.path),
+            let data = try? Data(contentsOf: legacy)
+        else { return false }
+        try? fm.createDirectory(
+            at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do {
+            try data.write(to: current, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     init() {
+        if Self.migrate(from: Self.legacyURL, to: Self.url) {
+            FileHandle.standardError.write(Data(
+                "moved voice profiles to \(Self.url.path) (the old copy is untouched)\n".utf8))
+        }
         if let data = try? Data(contentsOf: Self.url),
             let decoded = try? JSONDecoder().decode([Profile].self, from: data)
         {

@@ -14,7 +14,12 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="$(basename "$REPO")"
 BIN="$REPO/.build/release/$NAME"
-DEST="/usr/local/bin/$NAME"
+# ~/.local/bin, not /usr/local/bin. The CLI is a developer convenience — the
+# app bundle is the product, and the daemon runs that. /usr/local/bin is
+# root-owned, so putting it there made every install need a password to
+# maintain a copy nothing depended on.
+DEST="$HOME/.local/bin/$NAME"
+STALE="/usr/local/bin/$NAME"
 LABEL="com.patronum.$NAME"
 APP="/Applications/$NAME.app"
 # Installs before the move put the wrapper here. `install` relocates it
@@ -68,7 +73,14 @@ if [ -n "$IDENTITY" ]; then
     # pinned to the identifier and a bare binary pinned to identifier + cert
     # are two different apps as far as Privacy is concerned — you grant one and
     # the other, the one that actually runs, stays blocked.
-    codesign --force --options runtime $TS \
+    # No --options runtime here, deliberately. The hardened runtime turns on
+    # Library Validation, which refuses to load a framework whose Team ID
+    # differs from the process's — and the Sparkle.framework SwiftPM leaves in
+    # .build is signed by Sparkle, not by us. The shipped bundle does use the
+    # hardened runtime: `bundle` re-signs its own copy of the framework, so
+    # the Team IDs match there. This binary is only ever run from the build
+    # directory, never distributed.
+    codesign --force $TS \
         --identifier "$LABEL" \
         --requirements "=designated => identifier \"$LABEL\"" \
         --sign "$IDENTITY" "$BIN" 2>&1 | sed 's/^/  /' || true
@@ -79,24 +91,6 @@ else
     dim "    Keychain Access → Certificate Assistant → Create a Certificate…"
     dim "    name it \"quill-dev\", type \"Code Signing\", self-signed"
 fi
-
-bold "→ installing to $DEST"
-dim "  (sudo: /usr/local/bin is root-owned)"
-# Replace atomically rather than overwriting in place. `cp` writes into the
-# existing inode, which a running copy of the daemon still has mapped — the
-# kernel then invalidates that mapping and SIGKILLs anything exec'ing the
-# half-rewritten file. `mv` swaps the directory entry instead, so the old
-# process keeps its inode and new launches get the new binary cleanly.
-sudo cp "$BIN" "$DEST.new" && sudo mv -f "$DEST.new" "$DEST"
-
-# Verify before restarting. A stale binary looks exactly like a broken feature.
-built=$(shasum -a 256 "$BIN" | cut -d' ' -f1)
-installed=$(shasum -a 256 "$DEST" | cut -d' ' -f1)
-if [ "$built" != "$installed" ]; then
-    red "✗ $DEST does not match the build — install did not land"
-    exit 1
-fi
-echo "✓ installed ${built:0:12}"
 
 # A running agent keeps executing the old code from memory until restarted.
 # An agent under the old label would keep a stale binary running beside the new.
@@ -116,32 +110,52 @@ fi
 # without rebuilding the wrapper, a restart just relaunches the old code and
 # the install silently has no effect on the running app. `install
 # --launch-at-login` rebuilds the wrapper from the new binary and reloads.
-if [ -d "$APP" ] || [ -d "$LEGACY_APP" ] || launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; then
-    bold "→ refreshing $NAME.app and reloading $LABEL"
-    "$DEST" install --launch-at-login >/dev/null || {
-        red "could not reinstall the agent"
-        exit 1
-    }
-    # Not a hash comparison: creating the bundle re-signs its copy of the
-    # binary with an identifier-pinned requirement, so the bundled file never
-    # matches $DEST byte for byte. What matters is that it was rebuilt from the
-    # binary we just installed, so compare modification times instead.
-    BUNDLED="$APP/Contents/MacOS/$NAME"
-    if [ ! -f "$BUNDLED" ]; then
-        red "✗ $NAME.app has no executable — the agent has nothing to run"
-        exit 1
-    fi
-    if [ "$BUNDLED" -ot "$DEST" ]; then
-        red "✗ $NAME.app is older than $DEST — the daemon would run old code"
-        exit 1
-    fi
-    codesign --verify "$BUNDLED" 2>/dev/null || {
-        red "✗ $NAME.app failed signature verification"
-        exit 1
-    }
-    echo "✓ $NAME.app rebuilt from the new binary"
-else
-    dim "  $LABEL is not loaded — \`$NAME install --launch-at-login\` starts it"
+# The .app is the only binary now: the daemon runs it and $DEST links to it,
+# so it is built unconditionally rather than only when one already exists.
+bold "→ building $NAME.app and reloading $LABEL"
+"$BIN" install --launch-at-login >/dev/null || {
+    red "could not install the agent"
+    exit 1
+}
+BUNDLED="$APP/Contents/MacOS/$NAME"
+if [ ! -f "$BUNDLED" ]; then
+    red "✗ $NAME.app has no executable — the agent has nothing to run"
+    exit 1
+fi
+# Against $BIN, not $DEST: $DEST is a symlink to $BUNDLED, so comparing them
+# would be comparing the file to itself. Creating the bundle re-signs its copy,
+# so the bytes differ from $BIN by design — what matters is that it was built
+# from the binary compiled a moment ago.
+if [ "$BUNDLED" -ot "$BIN" ]; then
+    red "✗ $NAME.app is older than the build — the daemon would run old code"
+    exit 1
+fi
+codesign --verify "$BUNDLED" 2>/dev/null || {
+    red "✗ $NAME.app failed signature verification"
+    exit 1
+}
+echo "✓ $NAME.app built from the new binary"
+
+# A symlink, not a copy: a copy goes stale the moment the wrapper is rebuilt
+# and then quietly serves old code from $PATH. No sudo — $HOME is ours.
+TARGET="$APP/Contents/MacOS/$NAME"
+mkdir -p "$(dirname "$DEST")"
+ln -sfn "$TARGET" "$DEST"
+echo "✓ $DEST → $TARGET"
+
+case ":$PATH:" in
+    *":$(dirname "$DEST"):"*) ;;
+    *) dim "  note: $(dirname "$DEST") is not on your PATH" ;;
+esac
+
+# An older install put a root-owned copy in /usr/local/bin. Nothing here
+# maintains it any more, so it is now a stale binary that may shadow $DEST
+# depending on PATH order. Removing it needs a privilege this script
+# deliberately no longer asks for, so just say so.
+if [ -e "$STALE" ] && [ ! -L "$STALE" ]; then
+    dim "  leftover from an older install: $STALE"
+    dim "  it is stale and no longer updated — remove it with:"
+    dim "    sudo rm $STALE"
 fi
 
 echo
@@ -149,6 +163,3 @@ bold "→ $NAME doctor"
 # Non-fatal: doctor exits non-zero on any warning, which is normal here.
 "$DEST" doctor || true
 
-echo
-dim "Note: replacing an unsigned binary can reset its Privacy & Security grants."
-dim "If recording stops working, re-check Microphone and Screen & System Audio Recording."
