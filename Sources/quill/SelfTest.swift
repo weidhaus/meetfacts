@@ -49,6 +49,7 @@ struct SelfTest: ParsableCommand {
         responsibleProcess(c)
         installerOutput(c)
         loginItemPlist(c)
+        updaterRelaunchOwnership(c)
         try speakerMigration(c)
 
         print()
@@ -88,6 +89,28 @@ struct SelfTest: ParsableCommand {
             SpeakerRegistry.migrate(from: tmp.appendingPathComponent("absent.json"),
                                     to: tmp.appendingPathComponent("also-absent.json")),
             false, "no legacy file is not an error")
+    }
+
+    private func updaterRelaunchOwnership(_ c: Checks) {
+        print("\nUpdater.ownsPID")
+        // Whether launchd owns this process decides who relaunches it after an
+        // update. Getting it wrong is silent: the app installs, quits, and
+        // never returns.
+        let loaded = """
+            com.patronum.quill = {
+                    active count = 1
+                    path = /Users/x/Library/LaunchAgents/com.patronum.quill.plist
+                    state = running
+                    pid = 4242
+                    program = /Applications/quill.app/Contents/MacOS/quill
+            }
+            """
+        c.expect(Updater.ownsPID(loaded, pid: 4242), true, "our pid — launchd owns us")
+        c.expect(Updater.ownsPID(loaded, pid: 99), false,
+                 "job loaded but a different pid — a second copy is not the managed one")
+        c.expect(Updater.ownsPID("Could not find service", pid: 4242), false,
+                 "no job at all — a drag install, Sparkle must relaunch it")
+        c.expect(Updater.ownsPID("", pid: 4242), false, "empty output")
     }
 
     private func loginItemPlist(_ c: Checks) {
