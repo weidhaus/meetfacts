@@ -13,15 +13,32 @@ enum AudioDevices {
         let name: String
     }
 
-    /// Every device with at least one input channel, in system order.
+    /// Every device with at least one input channel, in system order —
+    /// except the ones no person ever meant to pick.
     static func inputs() -> [Device] {
         allDeviceIDs().compactMap { id in
             guard inputChannelCount(id) > 0 else { return nil }
             guard let name = stringProperty(id, kAudioObjectPropertyName),
-                let uid = stringProperty(id, kAudioDevicePropertyDeviceUID)
+                let uid = stringProperty(id, kAudioDevicePropertyDeviceUID),
+                !isPlumbing(uid: uid, name: name)
             else { return nil }
             return Device(id: id, uid: uid, name: name)
         }
+    }
+
+    /// Aggregates macOS and quill build for themselves.
+    ///
+    /// `CADefaultDeviceAggregate-38903-4` is CoreAudio's own wrapper around
+    /// the default device; `quill-tap` is the aggregate the system-audio tap
+    /// runs on. Both appear as real input devices and neither is a microphone
+    /// — choosing one records silence, or records quill recording itself.
+    ///
+    /// Matched on the name as well as the uid because the private aggregate
+    /// quill creates gets a fresh UUID for a uid every time.
+    static func isPlumbing(uid: String, name: String) -> Bool {
+        let haystack = uid + " " + name
+        return ["CADefaultDeviceAggregate", "quill-tap", "parrot-tap"]
+            .contains { haystack.localizedCaseInsensitiveContains($0) }
     }
 
     static func defaultInput() -> Device? {

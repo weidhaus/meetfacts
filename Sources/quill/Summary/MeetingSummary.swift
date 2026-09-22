@@ -117,11 +117,15 @@ enum SummaryAvailability: Equatable {
 enum SummaryError: Error, CustomStringConvertible {
     case unavailable(String)
     case badResponse(String)
+    /// The trial ended and there is no licence. Distinct from `unavailable`,
+    /// which means something is broken — this means nothing is wrong.
+    case needsPro
 
     var description: String {
         switch self {
         case .unavailable(let why): return "summary engine unavailable: \(why)"
         case .badResponse(let why): return "could not read the model's reply: \(why)"
+        case .needsPro: return "summaries are a Pro feature"
         }
     }
 }

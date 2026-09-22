@@ -629,6 +629,34 @@ struct SelfTest: ParsableCommand {
             "past the update year it lapses, which still allows Pro features")
         c.expect(Entitlement.lapsed.allowsPro, true, "because lapsed is not revoked")
 
+        print("\nAudioDevices.isPlumbing")
+        c.expect(
+            AudioDevices.isPlumbing(uid: "CADefaultDeviceAggregate-38903-4", name: "CADefaultDeviceAggregate-38903-4"),
+            true, "CoreAudio's own wrapper is not a microphone anyone meant to pick")
+        c.expect(
+            AudioDevices.isPlumbing(uid: "F1B2-...", name: "quill-tap"), true,
+            "and neither is the aggregate the system tap runs on")
+        c.expect(
+            AudioDevices.isPlumbing(uid: "BuiltInMicrophoneDevice", name: "MacBook Pro Microphone"),
+            false, "a real microphone is left alone")
+        c.expect(
+            AudioDevices.isPlumbing(uid: "AppleUSBAudioEngine:Logitech", name: "Logitech StreamCam"),
+            false, "so is a USB one")
+
+        print("\nConfig.systemAudioScope")
+        // Opinionated by default: music players are never what you meant to
+        // record into a meeting.
+        if case .excluding(let muted) = Config.systemAudioScope() {
+            c.expect(
+                muted.contains("com.spotify.client"), true,
+                "with nothing configured, Spotify is excluded rather than captured")
+        } else {
+            c.expect("everything", "excluding", "the default scope should exclude the players")
+        }
+        c.expect(
+            Config.defaultMuted.contains("com.google.Chrome"), false,
+            "a browser is never muted by default — every call happens in one")
+
         print("\nLicenceStore.mayInstall")
         let after = saved.updatesUntil.addingTimeInterval(86_400)
         c.expect(
@@ -1159,7 +1187,13 @@ struct SelfTest: ParsableCommand {
         }
 
         try write(nil)
-        c.expect(Config.systemAudioScope(), .everything, "no config records everything")
+        // Changed deliberately: with nothing configured the scope is no longer
+        // everything, it is everything except the music players. A meeting
+        // recording with someone's playlist mixed into it is worse than
+        // useless.
+        c.expect(
+            Config.systemAudioScope(), .excluding(Config.defaultMuted),
+            "no config excludes the players rather than capturing them")
 
         try write(["mode": "only", "apps": ["com.google.Chrome"]])
         c.expect(
