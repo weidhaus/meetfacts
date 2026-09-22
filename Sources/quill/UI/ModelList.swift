@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The summary models on this Mac: which is in use, what is downloaded, what
@@ -19,10 +20,13 @@ struct ModelList: View {
     @State private var removing: OllamaEngine.Model?
     @State private var serverRunning = true
     @State private var failure: String?
+    /// Expanded until there is a model on the disk, then collapsed.
+    @State private var showingSetup = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.m) {
             header
+            explainer
             if serverRunning {
                 VStack(spacing: 0) {
                     automaticRow
@@ -35,7 +39,7 @@ struct ModelList: View {
                 .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
                 if !strays.isEmpty { straySection }
             } else {
-                Text("Ollama is not running. Apple's on-device model needs nothing installed and keeps working without it.")
+                Text("Ollama is not running on this Mac, so these cannot be managed from here. Apple's on-device model needs nothing installed and keeps working without it.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -45,7 +49,7 @@ struct ModelList: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.errorInk)
             }
-            Text("Nothing downloads on its own.")
+            Text("Nothing downloads on its own, and nothing is uploaded at all.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
         }
@@ -71,7 +75,56 @@ struct ModelList: View {
             Text("Model")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Studio.textSecondary)
-            Text("Downloaded once, then run entirely on this Mac. This machine has \(Hardware.ramLabel).")
+            Text("Every one of these runs on this Mac. Nothing is sent anywhere, and none of it needs an account or an internet connection once the weights are here. This machine has \(Hardware.ramLabel).")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// How to get a downloaded model working, in the place where someone
+    /// discovers they need one.
+    ///
+    /// Collapsed once Ollama is running and holding something, because at
+    /// that point the instructions are answering a question nobody is asking
+    /// any more.
+    @ViewBuilder
+    private var explainer: some View {
+        let ready = serverRunning && !installed.isEmpty
+        DisclosureGroup(isExpanded: $showingSetup) {
+            VStack(alignment: .leading, spacing: Studio.Space.s) {
+                step(1, "Apple's on-device model is built into macOS. It needs nothing installed, and it is what quill uses unless you choose otherwise.")
+                step(2, "A larger model reads more of a long meeting at once. Those run under Ollama, a small program that keeps model weights on your disk and answers quill over loopback — it is not a service and it has no account.")
+                step(3, "Install Ollama and leave it running, then pick a model below and press Download. The weights are fetched once, and after that summarizing works with the Wi-Fi off.")
+                HStack(spacing: Studio.Space.s) {
+                    Button("Get Ollama") {
+                        if let url = URL(string: "https://ollama.com/download") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    Text("or `brew install ollama`")
+                        .font(.system(size: 12).monospaced())
+                        .foregroundStyle(Studio.textSecondary)
+                        .textSelection(.enabled)
+                }
+                .padding(.top, Studio.Space.xs)
+            }
+            .padding(.top, Studio.Space.s)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text(ready ? "How local models work" : "How to use a downloaded model")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Studio.textSecondary)
+        }
+        .onAppear { showingSetup = !ready }
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
+            Text("\(number).")
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(Studio.accentInk)
+            Text(text)
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

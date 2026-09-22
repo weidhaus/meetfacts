@@ -61,14 +61,19 @@ enum Summarizer {
 
     /// What the window says above an unsummarized session: which engine will
     /// write it, and what it is standing in for.
+    ///
+    /// Worded so that naming a model cannot be read as naming a service. A
+    /// line like "Qwen 27B is not downloaded" next to a Generate button
+    /// invites the reading that pressing it will reach out to something —
+    /// which is the one thing this app never does.
     static func plan() async -> String {
         switch await resolveEngine() {
         case .engine(let engine, let skipped):
-            let head = "\(engine.name) will write it, here on this Mac."
+            let head = "\(engine.name) will write it — on this Mac, offline."
             // Only the first: a second skip means nothing could run, which is
             // the other branch entirely.
             guard let first = skipped.first else { return head }
-            return head + "\n" + first.reason + " — open Models to get it."
+            return head + "\n" + first.reason + ". Download it in Settings › Summaries."
         case .none(let reasons):
             return "No summary engine is available.\n" + reasons
         }
