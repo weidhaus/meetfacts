@@ -35,6 +35,11 @@ final class MenuBarController: NSObject {
     /// Drives the feather while recording; nil when still.
     private var writeTimer: Timer?
     private var writeFrame = 0
+    /// Re-applied on every frame swap. Assigning a new image to the button
+    /// drops contentTintColor, so the animation turned the recording feather
+    /// from red back to plain template white — the state was still in the
+    /// menu, but the glance the animation was added for said nothing.
+    private var iconTint: NSColor?
     var onOpenFolder: (() -> Void)?
     var onQuit: (() -> Void)?
     /// Re-run the startup checks; a permission can be granted while quill runs.
@@ -176,7 +181,8 @@ final class MenuBarController: NSObject {
     func update(recording: Bool, elapsed: String?) {
         stateLabel.title = recording ? "● recording · \(elapsed ?? "0:00")" : "idle"
         toggleItem.title = recording ? "Stop recording" : "Start recording"
-        statusItem.button?.contentTintColor = recording ? .systemRed : nil
+        iconTint = recording ? .systemRed : nil
+        statusItem.button?.contentTintColor = iconTint
         setWriting(recording)
     }
 
@@ -192,6 +198,7 @@ final class MenuBarController: NSObject {
             writeTimer = nil
             writeFrame = 0
             statusItem.button?.image = Self.featherImage()
+            statusItem.button?.contentTintColor = iconTint
             return
         }
         guard writeTimer == nil else { return }
@@ -210,6 +217,7 @@ final class MenuBarController: NSObject {
                 guard let self else { return }
                 self.writeFrame = (self.writeFrame + 1) % Self.writingFrames.count
                 self.statusItem.button?.image = Self.writingFrames[self.writeFrame]
+                self.statusItem.button?.contentTintColor = self.iconTint
             }
         }
         RunLoop.main.add(timer, forMode: .common)

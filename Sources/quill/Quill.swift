@@ -28,9 +28,33 @@ struct Run: ParsableCommand {
         try MainActor.assumeIsolated { try runMain() }
     }
 
+
+    /// Another copy of this same app, already running.
+    ///
+    /// Launch Services only lists processes started from the bundle, so a
+    /// terminal-run binary neither counts nor is counted — which is what makes
+    /// this safe to check on every start.
+    static func otherRunningInstance() -> pid_t? {
+        guard let id = Bundle.main.bundleIdentifier else { return nil }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .map(\.processIdentifier)
+            .first { $0 != getpid() }
+    }
+
     @MainActor
     private func runMain() throws {
         let root = Config.resolveRoot(cliOverride: out)
+
+        // One menu bar, one recorder. Double-clicking the app while the
+        // LaunchAgent copy is already running used to start a second one: two
+        // feathers in the menu bar, and two CoreAudio process taps created the
+        // moment either started recording, which reconfigures the audio HAL
+        // twice and stalls it audibly.
+        if let running = Self.otherRunningInstance() {
+            FileHandle.standardError.write(Data(
+                "quill is already running (pid \(running)) — leaving it alone\n".utf8))
+            throw ExitCode(0)
+        }
 
         // Report and carry on — this comment used to say "not fatal" directly
         // above a `throw`. quill is LSUIElement, so exiting here means no

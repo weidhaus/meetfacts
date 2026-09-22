@@ -112,6 +112,19 @@ fi
 # --launch-at-login` rebuilds the wrapper from the new binary and reloads.
 # The .app is the only binary now: the daemon runs it and $DEST links to it,
 # so it is built unconditionally rather than only when one already exists.
+# Quit a copy started from Finder before bootstrapping the agent, or both run
+# at once: two menu-bar icons, and for quill two CoreAudio process taps the
+# moment either records. `osascript ... quit` rather than kill, so a recording
+# in progress is finalized instead of truncated.
+if pgrep -f "$APP/Contents/MacOS/$NAME" >/dev/null 2>&1; then
+    dim "  quitting the running $NAME first"
+    osascript -e "tell application \"$NAME\" to quit" >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -f "$APP/Contents/MacOS/$NAME" >/dev/null 2>&1 || break
+        sleep 0.5
+    done
+fi
+
 bold "→ building $NAME.app and reloading $LABEL"
 "$BIN" install --launch-at-login >/dev/null || {
     red "could not install the agent"
