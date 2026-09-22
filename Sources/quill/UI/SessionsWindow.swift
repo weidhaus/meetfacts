@@ -129,7 +129,9 @@ private enum Pane: String, CaseIterable, Identifiable {
 
 private struct SessionsView: View {
     @State private var sessions: [Session] = SessionStore.list()
-    @State private var selectedID: Session.ID?
+    /// A set, not one id: the list supports shift- and command-click so a
+    /// run of old sessions can be cleared in one go.
+    @State private var selection: Set<Session.ID> = []
     @State private var pane: Pane = .transcript
 
     @State private var sort: SessionSort = .init(rawValue: Config.sessionSort() ?? "") ?? .newest
@@ -138,7 +140,8 @@ private struct SessionsView: View {
 
     @State private var query = ""
     /// The session the user asked to delete, held until they confirm.
-    @State private var pendingDelete: Session?
+    /// The sessions the user asked to delete, held until they confirm.
+    @State private var pendingDelete: [Session] = []
     @State private var deleteFailure: String?
     @State private var hits: [Session.ID: Int] = [:]
     @State private var searching = false
@@ -154,26 +157,60 @@ private struct SessionsView: View {
         return ordered.filter { hits[$0.id] != nil }
     }
 
-    private var selected: Session? { sessions.first { $0.id == selectedID } }
+    /// The detail pane shows a session only when exactly one is selected;
+    /// with several chosen the question "which one?" has no answer.
+    private var selected: Session? {
+        guard selection.count == 1, let id = selection.first else { return nil }
+        return sessions.first { $0.id == id }
+    }
 
-    /// Remove a session from the library, selecting a neighbour so the detail
-    /// pane is never left showing something that is no longer there.
-    private func delete(_ session: Session) {
-        do {
-            try SessionStore.trash(session)
-        } catch {
-            deleteFailure = error.localizedDescription
-            return
+    private var selectedSessions: [Session] { ordered.filter { selection.contains($0.id) } }
+
+    private var deletePrompt: String {
+        switch pendingDelete.count {
+        case 0: return ""
+        case 1: return "Move “\(pendingDelete[0].listTitle)” to the Trash?"
+        default: return "Move \(pendingDelete.count) sessions to the Trash?"
         }
+    }
+
+    /// Move the chosen sessions to the Trash, then select what is left
+    /// nearest to where they were — so the detail pane is never showing
+    /// something that is gone, and the list does not jump to the top.
+    ///
+    /// Each is attempted independently. One failure part-way through a
+    /// selection must not silently abandon the rest, and the ones that did go
+    /// have already gone — so the survivors are reported by name.
+    private func delete(_ targets: [Session]) {
+        guard !targets.isEmpty else { return }
         let order = ordered
-        let next = order.firstIndex(where: { $0.id == session.id })
-            .flatMap { i -> Session.ID? in
-                if i + 1 < order.count { return order[i + 1].id }
-                return i > 0 ? order[i - 1].id : nil
+        let firstIndex = order.firstIndex { targets.contains($0) } ?? 0
+
+        var failed: [String] = []
+        var removed: Set<Session.ID> = []
+        for session in targets {
+            do {
+                try SessionStore.trash(session)
+                removed.insert(session.id)
+            } catch {
+                failed.append(session.listTitle)
             }
-        sessions.removeAll { $0.id == session.id }
-        hits[session.id] = nil
-        if selectedID == session.id { selectedID = next }
+        }
+
+        sessions.removeAll { removed.contains($0.id) }
+        for id in removed { hits[id] = nil }
+
+        let remaining = ordered
+        selection = remaining.isEmpty
+            ? []
+            : [remaining[min(firstIndex, remaining.count - 1)].id]
+
+        if !failed.isEmpty {
+            deleteFailure = failed.count == 1
+                ? "“\(failed[0])” could not be moved to the Trash."
+                : "\(failed.count) sessions could not be moved to the Trash: "
+                    + failed.joined(separator: ", ")
+        }
     }
 
     var body: some View {
@@ -188,17 +225,25 @@ private struct SessionsView: View {
         .searchable(text: $query, placement: .sidebar, prompt: "Search all transcripts")
         .task(id: query) { await runSearch() }
         .confirmationDialog(
-            pendingDelete.map { "Move “\($0.listTitle)” to the Trash?" } ?? "",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            deletePrompt,
+            isPresented: Binding(
+                get: { !pendingDelete.isEmpty },
+                set: { if !$0 { pendingDelete = [] } }),
             titleVisibility: .visible
         ) {
-            Button("Move to Trash", role: .destructive) {
-                if let session = pendingDelete { delete(session) }
-                pendingDelete = nil
+            Button(
+                pendingDelete.count == 1
+                    ? "Move to Trash" : "Move \(pendingDelete.count) Sessions to Trash",
+                role: .destructive
+            ) {
+                delete(pendingDelete)
+                pendingDelete = []
             }
-            Button("Cancel", role: .cancel) { pendingDelete = nil }
+            Button("Cancel", role: .cancel) { pendingDelete = [] }
         } message: {
-            Text("The audio, transcript and summary go with it. You can put them back from the Trash.")
+            Text(
+                "The audio, transcripts and summaries go with them. "
+                    + "You can put them back from the Trash.")
         }
         .alert(
             "Could not move the session to the Trash",
@@ -209,7 +254,7 @@ private struct SessionsView: View {
             Text(deleteFailure ?? "")
         }
         .onAppear {
-            if selectedID == nil { selectedID = ordered.first?.id }
+            if selection.isEmpty, let first = ordered.first?.id { selection = [first] }
         }
     }
 
@@ -243,7 +288,7 @@ private struct SessionsView: View {
     }
 
     private var sidebar: some View {
-        List(selection: $selectedID) {
+        List(selection: $selection) {
             if !query.isEmpty && visible.isEmpty && !searching {
                 // A ContentUnavailableView inside a List sits oddly; a plain
                 // row reads as part of the list, which is what it is.
@@ -255,18 +300,9 @@ private struct SessionsView: View {
                     ForEach(group.sessions) { session in
                         SessionRow(
                             session: session, matches: hits[session.id],
-                            isSelected: session.id == selectedID
+                            isSelected: selection.contains(session.id)
                         )
                         .tag(session.id)
-                        .contextMenu {
-                            Button("Show in Finder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([session.dir])
-                            }
-                            Divider()
-                            Button("Move to Trash…", role: .destructive) {
-                                pendingDelete = session
-                            }
-                        }
                     }
                 } header: {
                     // The one place uppercase microtext is permitted: a month
@@ -277,6 +313,30 @@ private struct SessionsView: View {
                         .foregroundStyle(Studio.textSecondary)
                 }
             }
+        }
+        // On the List rather than the row: a right-click inside a selection has
+        // to act on all of it. A per-row menu silently operates on one session
+        // while several look chosen, which is exactly how the wrong thing gets
+        // deleted.
+        .contextMenu(forSelectionType: Session.ID.self) { ids in
+            let targets = ordered.filter { ids.contains($0.id) }
+            if targets.count == 1, let one = targets.first {
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([one.dir])
+                }
+                Divider()
+            }
+            Button(
+                targets.count > 1 ? "Move \(targets.count) Sessions to Trash…" : "Move to Trash…",
+                role: .destructive
+            ) {
+                pendingDelete = targets
+            }
+        }
+        // The Delete key is what people reach for before they find a menu.
+        .onDeleteCommand {
+            let targets = selectedSessions
+            if !targets.isEmpty { pendingDelete = targets }
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
@@ -308,9 +368,8 @@ private struct SessionsView: View {
         searching = false
         // Keep a selection that is still in the results; otherwise take the
         // first match rather than showing a session the search excluded.
-        if let selectedID, hits[selectedID] == nil {
-            self.selectedID = visible.first?.id
-        }
+        selection = selection.filter { hits[$0] != nil }
+        if selection.isEmpty, let first = visible.first?.id { selection = [first] }
     }
 
     private func persist(sort newSort: SessionSort) {
@@ -338,6 +397,18 @@ private struct SessionsView: View {
                 appearance: appearance, onAppearance: persist(appearance:)
             )
             .id(session.id)
+        } else if selection.count > 1 {
+            // Not "nothing selected" — several are, and saying otherwise
+            // reads as though the click failed.
+            ContentUnavailableView {
+                Label("\(selection.count) Sessions Selected", systemImage: "checklist")
+            } description: {
+                Text("Choose one to read it, or move them all to the Trash.")
+            } actions: {
+                Button("Move \(selection.count) Sessions to Trash…", role: .destructive) {
+                    pendingDelete = selectedSessions
+                }
+            }
         } else if sessions.isEmpty {
             ContentUnavailableView(
                 "No Recordings",
