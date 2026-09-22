@@ -115,6 +115,18 @@ fi
 bold "→ building $NAME.app and reloading $LABEL"
 "$BIN" install --launch-at-login >/dev/null || {
     red "could not install the agent"
+    # macOS 14+ protects an app bundle that was installed from a notarized
+    # disk image: modifying or deleting it needs App Management, which this
+    # script does not have. Finder does, which is why dragging it to the Trash
+    # works when rm does not.
+    if [ -d "$APP" ]; then
+        red ""
+        red "$APP already exists and could not be replaced."
+        red "If it was installed from a .dmg, macOS App Management protects it:"
+        red "  • drag $APP to the Trash in Finder, then re-run this, or"
+        red "  • System Settings → Privacy & Security → App Management → allow your terminal"
+        red "Sparkle updates are unaffected — an app is always allowed to update itself."
+    fi
     exit 1
 }
 BUNDLED="$APP/Contents/MacOS/$NAME"

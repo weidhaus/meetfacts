@@ -82,8 +82,11 @@ struct NotifyCommand: ParsableCommand {
     @Flag(name: .long, help: "Send a test notification.")
     var test: Bool = false
 
+    @Flag(name: .long, help: "Send the meeting notification, with its Start Recording button.")
+    var meeting: Bool = false
+
     func run() throws {
-        guard test else {
+        guard test || meeting else {
             print("nothing to do — pass --test to send one")
             return
         }
@@ -112,9 +115,20 @@ struct NotifyCommand: ParsableCommand {
             throw ExitCode(1)
         }
 
-        if let error = Notifications.postBlocking(
-            title: "quill — test", body: "If this shows a feather, the icon is right.")
-        {
+        // The button only appears on the real thing, so --meeting posts the
+        // actual meeting notification. Tapping it is handled by the running
+        // daemon, which is the app Launch Services knows — not this process,
+        // which exits in a moment.
+        let (title, body, category) =
+            meeting
+            ? (
+                "quill — a meeting looks live",
+                "Not recording. Start Recording, or click the feather in the menu bar.",
+                Notifications.Meeting.category
+            )
+            : ("quill — test", "If this shows a feather, the icon is right.", nil as String?)
+
+        if let error = Notifications.postBlocking(title: title, body: body, category: category) {
             // Expected, and not a fault in the setting. UserNotifications
             // serves apps that Launch Services launched; a copy started from a
             // terminal is not one, however correct its bundle path is. The
@@ -453,14 +467,13 @@ final class AppController {
         menuBar.update(recording: false, elapsed: nil)
         refreshProblem()
 
-        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
-        meetingWatcher.onMeetingDetected = { context in
-            let what = context?.title ?? context?.platform ?? "A meeting"
-            notifyUser(
-                title: "quill — \(what) looks live",
-                body: "Not recording. Click the feather in the menu bar to start.")
+        // The notification's Start Recording button lands here.
+        Notifications.onAction { [weak self] identifier in
+            guard identifier == Notifications.Meeting.startRecording else { return }
+            guard let self, self.session == nil else { return }
+            self.startSession()
         }
-        meetingWatcher.start()
+        watchForMeetings()
 
         // `weak self` belongs on the outer Task. Without it the Task captures
         // self strongly, the status handler stored on the coordinator captures
@@ -475,6 +488,26 @@ final class AppController {
             }
             await transcription.resumePending(root: root)
         }
+    }
+
+    /// Watch for a meeting starting and offer to record it.
+    ///
+    /// Was duplicated verbatim in init and stopSession; one copy now, because
+    /// the notification it posts has a button and two copies would have drifted
+    /// the moment one of them changed.
+    private func watchForMeetings() {
+        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
+        meetingWatcher.onMeetingDetected = { context in
+            let what = context?.title ?? context?.platform ?? "A meeting"
+            notifyUser(
+                title: "quill — \(what) looks live",
+                // The button is on the notification, but the AppleScript
+                // fallback cannot carry one — so the body still says what to
+                // do without it.
+                body: "Not recording. Start Recording, or click the feather in the menu bar.",
+                category: Notifications.Meeting.category)
+        }
+        meetingWatcher.start()
     }
 
     /// Put the first failing startup check in the menu, or clear it once it
@@ -536,14 +569,7 @@ final class AppController {
         ticker = nil
         menuBar.update(recording: false, elapsed: nil)
 
-        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
-        meetingWatcher.onMeetingDetected = { context in
-            let what = context?.title ?? context?.platform ?? "A meeting"
-            notifyUser(
-                title: "quill — \(what) looks live",
-                body: "Not recording. Click the feather in the menu bar to start.")
-        }
-        meetingWatcher.start()
+        watchForMeetings()
 
         let dir = session.dir
         Task { [transcription] in await transcription.enqueue(dir) }
