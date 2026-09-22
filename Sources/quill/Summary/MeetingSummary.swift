@@ -82,6 +82,27 @@ struct MeetingSummary: Codable, Equatable {
         return out
     }
 
+    /// Carry ticks and reminder links across a re-summary.
+    ///
+    /// A regenerated summary is a different set of sentences from the same
+    /// meeting, so an item whose wording survived is the same commitment and
+    /// keeps its tick. One the model reworded starts fresh, which is the
+    /// honest answer — matching loosely would tick off something nobody did.
+    ///
+    /// The reminder id travels with it, so a re-summary does not orphan a
+    /// reminder and then create a second one beside it.
+    func carryingProgress(from old: MeetingSummary) -> MeetingSummary {
+        var merged = self
+        let previous = Dictionary(
+            old.actionItems.map { ($0.task, $0) }, uniquingKeysWith: { first, _ in first })
+        for index in merged.actionItems.indices {
+            guard let match = previous[merged.actionItems[index].task] else { continue }
+            merged.actionItems[index].done = match.done
+            merged.actionItems[index].reminderID = match.reminderID
+        }
+        return merged
+    }
+
     /// Write both files beside the transcript.
     ///
     /// Markdown first, JSON second — the same ordering the transcript uses, so
