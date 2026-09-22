@@ -32,6 +32,31 @@ enum Summarizer {
         return choice == nil ? [AppleSummaryEngine(), omlx] : [omlx, AppleSummaryEngine()]
     }
 
+    /// Where a summary has got to.
+    ///
+    /// A local model on an hour of transcript is minutes, not seconds, and
+    /// with an old summary still on screen there was nothing at all to say it
+    /// was working — which is how someone presses the button a second time and
+    /// starts it over.
+    ///
+    /// The condensing stage is the honest one: it is the only part whose
+    /// length is known in advance, because the chunks are counted before the
+    /// first request goes out.
+    enum Stage: Equatable, Sendable {
+        case starting
+        case condensing(part: Int, of: Int)
+        case writing
+
+        var label: String {
+            switch self {
+            case .starting: return "Reading the transcript…"
+            case .condensing(let part, let total):
+                return "Condensing part \(part) of \(total)…"
+            case .writing: return "Writing the summary…"
+            }
+        }
+    }
+
     enum Resolution {
         /// The engine that will run, and why anything preferred to it was
         /// passed over. A silent fallback is indistinguishable from the
@@ -103,12 +128,15 @@ enum Summarizer {
     /// Summarize a finished session in place, writing summary.md and
     /// summary.json beside the transcript.
     @discardableResult
-    static func summarize(session dir: URL) async throws -> MeetingSummary {
+    static func summarize(
+        session dir: URL, onProgress: (@Sendable (Stage) -> Void)? = nil
+    ) async throws -> MeetingSummary {
         // Pro, however it was asked for. Summarizing is the whole of what
         // Quill adds on top of a recorder, so gating only the automatic half
         // would have been a gate anyone could walk around by pressing a
         // button. Recording, transcripts, speakers and search stay free.
         guard LicenceStore.allowsPro else { throw SummaryError.needsPro }
+        onProgress?(.starting)
         let transcript = try Transcript.read(from: dir)
         let text = transcript.rendered(title: dir.lastPathComponent)
 
@@ -119,7 +147,8 @@ enum Summarizer {
         }
 
         let meeting = loadMeeting(in: dir)
-        var summary = try await summarize(text: text, context: meeting, engine: engine)
+        var summary = try await summarize(
+            text: text, context: meeting, engine: engine, onProgress: onProgress)
         // Re-summarizing must not lose what was already ticked off, nor strand
         // the reminders those ticks were linked to.
         if let old = SessionStore.summary(in: dir) {
@@ -169,10 +198,12 @@ enum Summarizer {
     }
 
     /// Summarize text, condensing first when it cannot fit in one request.
-    static func summarize(text: String, context: MeetingContext?, engine: SummaryEngine)
-        async throws -> MeetingSummary
-    {
+    static func summarize(
+        text: String, context: MeetingContext?, engine: SummaryEngine,
+        onProgress: (@Sendable (Stage) -> Void)? = nil
+    ) async throws -> MeetingSummary {
         guard text.count > engine.contextBudget else {
+            onProgress?(.writing)
             return try await engine.summarize(text, context: context)
         }
         // An hour of conversation does not fit in a 7B model's window.
@@ -180,13 +211,17 @@ enum Summarizer {
         // the obvious alternative and silently discards the end of the meeting.
         guard let omlx = engine as? OMLXEngine else {
             // Engines without a condense pass get as much as they can hold.
+            onProgress?(.writing)
             return try await engine.summarize(
                 String(text.prefix(engine.contextBudget)), context: context)
         }
+        let parts = chunks(of: text, size: engine.contextBudget)
         var notes: [String] = []
-        for chunk in chunks(of: text, size: engine.contextBudget) {
+        for (index, chunk) in parts.enumerated() {
+            onProgress?(.condensing(part: index + 1, of: parts.count))
             notes.append(try await omlx.condense(chunk))
         }
+        onProgress?(.writing)
         return try await engine.summarize(notes.joined(separator: "\n\n"), context: context)
     }
 

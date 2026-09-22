@@ -424,6 +424,13 @@ struct SelfTest: ParsableCommand {
         c.expect(markdown.contains("- [x] Send the deck"), true, "a done item renders ticked")
         c.expect(markdown.contains("- [ ] Book the room"), true, "an open one does not")
 
+        print("\nSummarizer.Stage")
+        c.expect(
+            Summarizer.Stage.condensing(part: 2, of: 5).label, "Condensing part 2 of 5…",
+            "the one stage whose length is known in advance says so")
+        c.expect(Summarizer.Stage.starting.label.isEmpty, false, "and every stage has a label")
+        c.expect(Summarizer.Stage.writing.label.isEmpty, false, "including the last one")
+
         print("\nMeetingSummary.carryingProgress")
         var before = MeetingSummary(overview: "First pass.")
         before.actionItems = [
