@@ -31,12 +31,20 @@ enum Studio {
 
     // MARK: Accents
 
-    /// quill's warm amber, as *ink* — legible as text on each appearance.
-    static let accentInk = dynamic(light: 0x805019, dark: 0xE6BA85)
+    /// The accent, from whichever theme is current.
+    ///
+    /// Only the accent changes between themes. The surfaces above are the
+    /// material language — graphite and satin silver — and swapping those
+    /// would make four different apps rather than one app in four moods.
+    static var accentInk: Color { dynamic(light: current.inkLight, dark: current.inkDark) }
     /// The fill is one colour in both appearances, so text over it is always
     /// the same dark ink.
-    static let accentFill = Color(hex: 0xE6BA85)
+    static var accentFill: Color { Color(hex: current.fill) }
     static let onAccentFill = Color(hex: 0x171A1B)
+
+    /// Read at every colour lookup rather than captured once, so changing it
+    /// in Settings repaints without relaunching.
+    nonisolated(unsafe) static var current: Theme = Theme.named(Config.theme())
 
     /// Recording and errors stay independent of the brand accent: a state that
     /// changes colour with a preference is not a state.
@@ -61,6 +69,43 @@ enum Studio {
     static let readingMeasure: CGFloat = 680
 
     // MARK: -
+
+    /// A named accent.
+    ///
+    /// Three values, not a colour picker. A picker produces a window nobody
+    /// else can read a screenshot of, and it was removed from here once
+    /// already for that reason — the light value has to stay dark enough to
+    /// read as text on paper, and the dark value light enough on graphite,
+    /// which is a constraint a colour wheel does not know about.
+    struct Theme: Equatable, Identifiable, Sendable {
+        let id: String
+        let label: String
+        /// Ink on a light background — dark enough to read as body text.
+        let inkLight: UInt32
+        /// Ink on a dark background — light enough to read on graphite.
+        let inkDark: UInt32
+        /// A fill, one value in both appearances, always under dark ink.
+        let fill: UInt32
+
+        static let amber = Theme(
+            id: "amber", label: "Amber", inkLight: 0x805019, inkDark: 0xE6BA85, fill: 0xE6BA85)
+        static let graphite = Theme(
+            id: "graphite", label: "Graphite", inkLight: 0x3A464C, inkDark: 0xC3CED3,
+            fill: 0xC3CED3)
+        static let ocean = Theme(
+            id: "ocean", label: "Ocean", inkLight: 0x1F4A80, inkDark: 0xB5D1FF, fill: 0xB5D1FF)
+        static let moss = Theme(
+            id: "moss", label: "Moss", inkLight: 0x2F5A3F, inkDark: 0xAFD6BC, fill: 0xAFD6BC)
+        static let plum = Theme(
+            id: "plum", label: "Plum", inkLight: 0x5E3A66, inkDark: 0xD9BCE0, fill: 0xD9BCE0)
+
+        static let all = [amber, graphite, ocean, moss, plum]
+
+        static func named(_ id: String?) -> Theme {
+            guard let id, let found = all.first(where: { $0.id == id }) else { return amber }
+            return found
+        }
+    }
 
     /// One colour that resolves per appearance, so a view never has to ask
     /// which mode it is in.

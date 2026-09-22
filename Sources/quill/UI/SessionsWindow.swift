@@ -188,6 +188,10 @@ private struct SessionsView: View {
     @State private var showingSpeakers = false
     @State private var showingActions = false
     @State private var showingSettings = false
+    /// Bumped when the theme changes. Studio's colours are static lookups
+    /// rather than observable state, so nothing else would tell SwiftUI that
+    /// every accent in the window is now a different colour.
+    @State private var themeGeneration = 0
     /// Which tab to open on. The menu bar can ask for a specific one, so
     /// "Settings…" and a future "Models…" both land where they should.
     @State private var settingsTab: SettingsSheet.Tab = .general
@@ -289,6 +293,7 @@ private struct SessionsView: View {
         // accent colour in System Settings and ignores .tint, and a row that
         // wore its own amber under the system's blue read as two selections.
         .tint(Studio.accentInk)
+        .id(themeGeneration)
         .preferredColorScheme(appearance.colorScheme)
         .searchable(text: $query, placement: .sidebar, prompt: "Search all transcripts")
         .task(id: query) { await runSearch() }
@@ -325,7 +330,9 @@ private struct SessionsView: View {
             SpeakerManager { reload() }
         }
         .sheet(isPresented: $showingSettings) {
-            SettingsSheet(tab: settingsTab, appearance: $appearance)
+            SettingsSheet(
+                tab: settingsTab, appearance: $appearance,
+                onThemeChange: { themeGeneration += 1 })
         }
         .sheet(isPresented: $showingActions) {
             ActionItems(sessions: ordered) { id in
