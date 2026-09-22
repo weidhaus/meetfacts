@@ -315,11 +315,10 @@ private struct SummarySettings: View {
 
                 SettingsSection(
                     title: "Context size",
-                    note: "How much transcript goes into one request. Below the model's own figure a long meeting is summarized in pieces and stitched back together — slower, but it loses far less than cutting the end off."
+                    note: "How much transcript goes into one request. oMLX does not report a model's context length, so this is a conservative default: a long meeting is summarized in pieces and stitched back together, which is slower but loses far less than having the end cut off."
                 ) {
                     Picker("Characters per request", selection: $context) {
-                        Text("Model default (\(Config.summaryModel().contextChars.formatted()))")
-                            .tag(0)
+                        Text("Default (\(OMLXEngine.defaultContextChars.formatted()))").tag(0)
                         ForEach([18_000, 40_000, 80_000, 200_000], id: \.self) { size in
                             Text("\(size.formatted()) characters").tag(size)
                         }

@@ -193,33 +193,38 @@ struct SummarizeCommand: ParsableCommand {
     @Argument(help: "Session folder. Defaults to the most recent.")
     var session: String?
 
-    @Flag(name: .long, help: "Download the summary model (several GB — asks first).")
-    var download: Bool = false
+    @Flag(name: .long, help: "List the models oMLX is serving.")
+    var models: Bool = false
 
-    @Option(name: .long, help: "Model to use: \(OllamaEngine.Model.all.map(\.id).joined(separator: ", ")).")
+    @Option(name: .long, help: "Model to use, as oMLX names it. Empty string clears the choice.")
     var model: String?
 
     @Flag(name: .long, help: "Turn on automatic summaries after each transcript.")
     var enable: Bool = false
 
     func run() throws {
+        if models {
+            try runBlocking { try await Self.listModels() }
+            return
+        }
         if let model {
-            guard let resolved = OllamaEngine.Model.named(model) else {
-                FileHandle.standardError.write(Data("unknown model: \(model)\n".utf8))
-                FileHandle.standardError.write(Data(
-                    "choose one of: \(OllamaEngine.Model.all.map(\.id).joined(separator: ", "))\n".utf8))
-                throw ExitCode(1)
+            if model.isEmpty {
+                try Config.remove("summary_model")
+                print("✓ summary model cleared — Apple's on-device model leads again")
+            } else {
+                // Not validated against a catalogue, because there is not one:
+                // oMLX serves whatever is in its model directory under
+                // whatever name it was given. A name it does not know is
+                // reported by the engine, with the list, rather than refused
+                // here on a guess.
+                try Config.set("summary_model", to: model)
+                print("✓ summary model set to \(model)")
+                try runBlocking { try await Self.warnIfUnknown(model) }
             }
-            try Config.set("summary_model", to: resolved.id)
-            print("✓ summary model set to \(resolved.label)")
         }
         if enable {
             try Config.set("summary_enabled", to: true)
             print("✓ summaries will be generated after each transcript")
-        }
-        if download {
-            try runBlocking { try await Self.downloadModel() }
-            return
         }
         if model != nil || enable { return }
 
@@ -229,49 +234,34 @@ struct SummarizeCommand: ParsableCommand {
         print(summary.rendered(title: dir.lastPathComponent))
     }
 
-    /// Several gigabytes never start downloading without being asked.
-    private static func downloadModel() async throws {
-        let engine = OllamaEngine(model: Config.summaryModel())
-        guard await engine.serverRunning() else {
-            FileHandle.standardError.write(Data(
-                "Ollama is not running. Start it first — `brew install ollama` if you need it.\n"
-                    .utf8))
-            throw ExitCode(1)
-        }
-        if case .available = await engine.availability() {
-            print("✓ \(engine.model.label) is already downloaded")
+    private static func listModels() async throws {
+        let engine = OMLXEngine(model: "")
+        guard let served = try? await engine.models() else {
+            print("oMLX is not running on this Mac.")
+            print("It serves MLX models on Apple Silicon: https://github.com/jundot/omlx")
+            print("Apple's on-device model needs nothing installed and works without it.")
             return
         }
-
-        print("This downloads \(engine.model.label), about \(String(format: "%.1f", engine.model.approximateGB)) GB, from Ollama.")
-        print("It runs entirely on this Mac; nothing is sent anywhere.")
-        print()
-        print("Continue? [y/N] ", terminator: "")
-        guard let answer = readLine()?.lowercased(), answer == "y" || answer == "yes" else {
-            print("cancelled")
+        guard !served.isEmpty else {
+            print("oMLX is running but serving no models.")
+            print("Add one from its dashboard: http://localhost:8000/admin")
             return
         }
+        let chosen = Config.summaryModelChoice()
+        for name in served {
+            print("\(name == chosen ? "•" : " ") \(name)")
+        }
+    }
 
-        // The progress callback arrives off the calling task, so the
-        // de-duplication state needs a home that can cross that boundary.
-        final class Last: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value = ""
-            func changed(to status: String) -> Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                guard status != value else { return false }
-                value = status
-                return true
-            }
-        }
-        let last = Last()
-        try await engine.download { status in
-            guard last.changed(to: status) else { return }
-            FileHandle.standardError.write(Data("\r\u{001B}[K  \(status)".utf8))
-        }
-        FileHandle.standardError.write(Data("\n".utf8))
-        print("✓ \(engine.model.label) ready")
+    /// Say so immediately when the chosen name is not one oMLX knows, rather
+    /// than leaving it to be discovered at the end of a long meeting.
+    private static func warnIfUnknown(_ model: String) async {
+        let engine = OMLXEngine(model: "")
+        guard let served = try? await engine.models(), !served.isEmpty else { return }
+        guard !served.contains(model) else { return }
+        FileHandle.standardError.write(Data(
+            "warning: oMLX is not serving \"\(model)\". It has: \(served.joined(separator: ", "))\n"
+                .utf8))
     }
 }
 
