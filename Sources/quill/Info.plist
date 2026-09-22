@@ -7,9 +7,9 @@
          the marketing version does not. Both live here rather than in
          Install.swift so the bare binary and the .app agree. -->
     <key>CFBundleShortVersionString</key>
-    <string>0.2.0</string>
+    <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>7</string>
+    <string>8</string>
     <!-- Sparkle. The feed and the disk images live in a public repository
          because both of these are private: an update check cannot carry
          credentials. SUPublicEDKey is the public half of a key whose private
