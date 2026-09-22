@@ -178,6 +178,9 @@ enum Config {
     /// that forgets itself between openings is not a preference.
     static func sessionSort() -> String? { load()?["session_sort"] as? String }
 
+    /// Which accent the window wears. See Studio.Theme.
+    static func theme() -> String? { load()?["theme"] as? String }
+
     /// Light / dark / system for the sessions window.
     static func appearanceMode() -> String? { load()?["appearance"] as? String }
 

@@ -643,6 +643,28 @@ struct SelfTest: ParsableCommand {
             AudioDevices.isPlumbing(uid: "AppleUSBAudioEngine:Logitech", name: "Logitech StreamCam"),
             false, "so is a USB one")
 
+        print("\nStudio.Theme")
+        c.expect(Studio.Theme.named(nil).id, "amber", "no theme stored is the brand one")
+        c.expect(Studio.Theme.named("banana").id, "amber", "and so is a name that no longer exists")
+        c.expect(Studio.Theme.named("ocean").id, "ocean", "a stored one is honoured")
+        c.expect(
+            Set(Studio.Theme.all.map(\.id)).count, Studio.Theme.all.count,
+            "every theme has a distinct id, since the id is what is stored")
+        // The pair of constraints a colour picker cannot know about: the light
+        // ink has to read as text on paper, the dark ink on graphite.
+        func luminance(_ hex: UInt32) -> Double {
+            let r = Double((hex >> 16) & 0xFF) / 255
+            let g = Double((hex >> 8) & 0xFF) / 255
+            let b = Double(hex & 0xFF) / 255
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        c.expect(
+            Studio.Theme.all.allSatisfy { luminance($0.inkLight) < 0.4 }, true,
+            "every light-mode ink is dark enough to read on a pale surface")
+        c.expect(
+            Studio.Theme.all.allSatisfy { luminance($0.inkDark) > 0.6 }, true,
+            "and every dark-mode ink is light enough to read on graphite")
+
         print("\nConfig.systemAudioScope")
         // Opinionated by default: music players are never what you meant to
         // record into a meeting.

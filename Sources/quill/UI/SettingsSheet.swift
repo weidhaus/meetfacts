@@ -35,6 +35,8 @@ struct SettingsSheet: View {
     /// — an appearance you cannot see until you close the dialog is one you
     /// end up setting twice.
     @Binding var appearance: AppearanceMode
+    /// Repaint the window behind this sheet.
+    var onThemeChange: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
@@ -104,7 +106,8 @@ struct SettingsSheet: View {
                         .foregroundStyle(Studio.textPrimary)
                 }
                 switch tab {
-                case .general: GeneralSettings(appearance: $appearance)
+                case .general:
+                    GeneralSettings(appearance: $appearance, onThemeChange: onThemeChange)
                 case .summaries: SummarySettings()
                 case .licence: LicencePane()
                 case .about: AboutPane()
@@ -172,6 +175,11 @@ struct SettingsSection<Content: View>: View {
 
 private struct GeneralSettings: View {
     @Binding var appearance: AppearanceMode
+    /// Studio's colours are read at each lookup, so the window only repaints
+    /// when something tells it to. This is that something.
+    let onThemeChange: () -> Void
+
+    @State private var theme = Config.theme() ?? Studio.Theme.amber.id
 
     @State private var launchAtLogin = LoginItem.isEnabled
     @State private var commandQQuits = Config.commandQQuits()
@@ -185,6 +193,30 @@ private struct GeneralSettings: View {
                 ) {
                     Toggle("Open Quill at login", isOn: $launchAtLogin)
                         .onChange(of: launchAtLogin) { setLoginItem() }
+                }
+
+                SettingsSection(
+                    title: "Theme",
+                    note: "Only the accent changes. The greys are the material the app is made of; swapping those would make five apps rather than one in five moods."
+                ) {
+                    Picker("Theme", selection: $theme) {
+                        ForEach(Studio.Theme.all) { option in
+                            Label {
+                                Text(option.label)
+                            } icon: {
+                                Image(systemName: "circle.fill")
+                                    .foregroundStyle(Color(hex: option.fill))
+                            }
+                            .tag(option.id)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    .onChange(of: theme) {
+                        Studio.current = Studio.Theme.named(theme)
+                        try? Config.set("theme", to: theme)
+                        onThemeChange()
+                    }
                 }
 
                 SettingsSection(title: "Appearance") {
