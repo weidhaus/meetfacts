@@ -9,6 +9,32 @@ import UserNotifications
 /// the AppleScript fallback posts as Script Editor and shows its icon — the
 /// blank badge that kept turning up.
 enum Notifications {
+    /// A notification with a button on it. macOS shows the button when the
+    /// banner is expanded (hover, or Alert style in System Settings), and the
+    /// app has to be running to receive the tap — which a menu-bar daemon is.
+    enum Meeting {
+        static let category = "quill.meeting"
+        static let startRecording = "quill.start-recording"
+    }
+
+    /// Called on the main actor when a notification button is tapped, with the
+    /// action identifier. Set once at startup.
+    nonisolated(unsafe) private static var actionHandler: ((String) -> Void)?
+
+    static func onAction(_ handler: @escaping (String) -> Void) {
+        lock.lock()
+        actionHandler = handler
+        lock.unlock()
+    }
+
+    fileprivate static func dispatch(_ identifier: String) {
+        lock.lock()
+        let handler = actionHandler
+        lock.unlock()
+        guard let handler else { return }
+        DispatchQueue.main.async { handler(identifier) }
+    }
+
     /// A real .app, not the bare binary.
     ///
     /// Deliberately not `Bundle.main.bundleIdentifier != nil`, which was the
@@ -31,6 +57,15 @@ enum Notifications {
             willPresent notification: UNNotification
         ) async -> UNNotificationPresentationOptions {
             [.banner, .sound]
+        }
+
+        /// The button. Without this the tap is delivered nowhere and the
+        /// notification just dismisses, which looks like a dead control.
+        func userNotificationCenter(
+            _ center: UNUserNotificationCenter,
+            didReceive response: UNNotificationResponse
+        ) async {
+            Notifications.dispatch(response.actionIdentifier)
         }
     }
 
@@ -75,6 +110,7 @@ enum Notifications {
         DispatchQueue.main.async {
             let center = UNUserNotificationCenter.current()
             center.delegate = presenter
+            registerCategories(on: center)
             center.requestAuthorization(options: [.alert, .sound]) { ok, error in
                 setAuthorized(ok)
                 if let error {
@@ -95,10 +131,30 @@ enum Notifications {
     /// Semaphores here for the same reason they are elsewhere in this
     /// codebase: see RunBlocking.swift.
     @discardableResult
+    /// Registered before anything is posted: a notification naming a category
+    /// the system has never seen shows up with no button at all. Both entry
+    /// points call this, so the CLI's test notification carries the same
+    /// button as the daemon's real one.
+    private static func registerCategories(on center: UNUserNotificationCenter) {
+        center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Meeting.category,
+                actions: [
+                    UNNotificationAction(
+                        identifier: Meeting.startRecording,
+                        title: "Start Recording",
+                        options: [])
+                ],
+                intentIdentifiers: [],
+                options: [])
+        ])
+    }
+
     static func prepareBlocking() -> Bool {
         guard isBundled else { return false }
         let center = UNUserNotificationCenter.current()
         center.delegate = presenter
+        registerCategories(on: center)
         let done = DispatchSemaphore(value: 0)
         let box = Box<Bool>(false)
         center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
@@ -125,10 +181,11 @@ enum Notifications {
 
     /// Post and wait for the system to take it. Without the wait the CLI is
     /// gone before the request is delivered and nothing ever appears.
-    static func postBlocking(title: String, body: String) -> Error? {
+    static func postBlocking(title: String, body: String, category: String? = nil) -> Error? {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        if let category { content.categoryIdentifier = category }
         let done = DispatchSemaphore(value: 0)
         let box = Box<Error?>(nil)
         UNUserNotificationCenter.current().add(
@@ -177,7 +234,7 @@ enum Notifications {
     }
 }
 
-func notifyUser(title: String, body: String) {
+func notifyUser(title: String, body: String, category: String? = nil) {
     // Both conditions, not just the bundle. Posting through
     // UserNotifications without authorization does not fail — the request is
     // accepted and silently never shown, so the previous version traded a
@@ -189,6 +246,9 @@ func notifyUser(title: String, body: String) {
     let content = UNMutableNotificationContent()
     content.title = title
     content.body = body
+    // Only the UserNotifications path can carry a button; the AppleScript
+    // fallback above cannot, which is why the body still says what to do.
+    if let category { content.categoryIdentifier = category }
     UNUserNotificationCenter.current().add(
         UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
     ) { error in
