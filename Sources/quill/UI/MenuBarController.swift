@@ -144,6 +144,13 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(updates)
 
+        let notices = NSMenuItem(
+            title: "Acknowledgements…",
+            action: #selector(showNoticesClicked),
+            keyEquivalent: ""
+        )
+        menu.addItem(notices)
+
         let openFolder = NSMenuItem(
             title: "Open recordings folder",
             action: #selector(openFolderClicked),
@@ -160,7 +167,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, calendarItem, notificationsItem, problemItem, loginItem, updateItem, sessions, updates, openFolder, quit] {
+        for item in [toggleItem, calendarItem, notificationsItem, problemItem, loginItem, updateItem, notices, sessions, updates, openFolder, quit] {
             item.target = self
         }
 
@@ -315,6 +322,14 @@ final class MenuBarController: NSObject {
     func clearProblem() {
         problemSettingsURL = nil
         problemItem.isHidden = true
+    }
+
+    /// Attribution has to reach the user — Apache-2.0 and CC-BY-4.0 both
+    /// require it — so it is a menu item, not a file in the repository.
+    @objc private func showNoticesClicked() {
+        let dir = FileManager.default.temporaryDirectory
+        guard let url = try? Notices.write(to: dir) else { return }
+        NSWorkspace.shared.open(url)
     }
 
     @objc private func openProblemSettings() {

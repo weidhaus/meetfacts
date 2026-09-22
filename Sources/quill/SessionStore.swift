@@ -124,6 +124,17 @@ enum SessionStore {
             .sorted { $0.dir.lastPathComponent > $1.dir.lastPathComponent }
     }
 
+    /// Move a session to the Trash.
+    ///
+    /// Deliberately the Trash and not `removeItem`. This is a recording of a
+    /// conversation that cannot be made again — the one deletion in this app
+    /// where being wrong is unrecoverable — so it goes somewhere the user can
+    /// get it back from, and macOS shows it in the place they already know to
+    /// look.
+    static func trash(_ session: Session) throws {
+        try FileManager.default.trashItem(at: session.dir, resultingItemURL: nil)
+    }
+
     static func load(dir: URL) -> Session {
         let fm = FileManager.default
         func exists(_ name: String) -> Bool {

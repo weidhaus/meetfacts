@@ -137,6 +137,9 @@ private struct SessionsView: View {
     @State private var appearance: AppearanceMode = AppearanceMode.named(Config.appearanceMode())
 
     @State private var query = ""
+    /// The session the user asked to delete, held until they confirm.
+    @State private var pendingDelete: Session?
+    @State private var deleteFailure: String?
     @State private var hits: [Session.ID: Int] = [:]
     @State private var searching = false
     private let search = TranscriptSearch()
@@ -153,6 +156,26 @@ private struct SessionsView: View {
 
     private var selected: Session? { sessions.first { $0.id == selectedID } }
 
+    /// Remove a session from the library, selecting a neighbour so the detail
+    /// pane is never left showing something that is no longer there.
+    private func delete(_ session: Session) {
+        do {
+            try SessionStore.trash(session)
+        } catch {
+            deleteFailure = error.localizedDescription
+            return
+        }
+        let order = ordered
+        let next = order.firstIndex(where: { $0.id == session.id })
+            .flatMap { i -> Session.ID? in
+                if i + 1 < order.count { return order[i + 1].id }
+                return i > 0 ? order[i - 1].id : nil
+            }
+        sessions.removeAll { $0.id == session.id }
+        hits[session.id] = nil
+        if selectedID == session.id { selectedID = next }
+    }
+
     var body: some View {
         NavigationSplitView {
             sidebar
@@ -164,6 +187,27 @@ private struct SessionsView: View {
         .preferredColorScheme(appearance.colorScheme)
         .searchable(text: $query, placement: .sidebar, prompt: "Search all transcripts")
         .task(id: query) { await runSearch() }
+        .confirmationDialog(
+            pendingDelete.map { "Move “\($0.listTitle)” to the Trash?" } ?? "",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Move to Trash", role: .destructive) {
+                if let session = pendingDelete { delete(session) }
+                pendingDelete = nil
+            }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("The audio, transcript and summary go with it. You can put them back from the Trash.")
+        }
+        .alert(
+            "Could not move the session to the Trash",
+            isPresented: Binding(get: { deleteFailure != nil }, set: { if !$0 { deleteFailure = nil } })
+        ) {
+            Button("OK") { deleteFailure = nil }
+        } message: {
+            Text(deleteFailure ?? "")
+        }
         .onAppear {
             if selectedID == nil { selectedID = ordered.first?.id }
         }
@@ -214,6 +258,15 @@ private struct SessionsView: View {
                             isSelected: session.id == selectedID
                         )
                         .tag(session.id)
+                        .contextMenu {
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([session.dir])
+                            }
+                            Divider()
+                            Button("Move to Trash…", role: .destructive) {
+                                pendingDelete = session
+                            }
+                        }
                     }
                 } header: {
                     // The one place uppercase microtext is permitted: a month
