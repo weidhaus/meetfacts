@@ -1,52 +1,5 @@
 import SwiftUI
 
-/// The window's highlight colour.
-///
-/// macOS has a system accent and most apps should simply follow it, which is
-/// why "Match System" is the default and stays first. The named choices are
-/// for the case the system colour is not to your taste in this particular
-/// window — a preference worth honouring, not worth inventing a palette for,
-/// so these are system colours rather than brand ones.
-enum Accent: String, CaseIterable, Identifiable {
-    case system, studio, blue, purple, graphite
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .system: return "Match System"
-        case .studio: return "Studio"
-        case .blue: return "Blue"
-        case .purple: return "Purple"
-        case .graphite: return "Graphite"
-        }
-    }
-
-    /// nil means "do not tint" — SwiftUI then uses the system accent, which is
-    /// what following the system actually means.
-    var color: Color? {
-        switch self {
-        case .system: return nil
-        // The brand amber, as ink rather than fill, so it stays legible as a
-        // label in both appearances.
-        case .studio: return Studio.accentInk
-        case .blue: return .blue
-        case .purple: return .purple
-        case .graphite: return Color(nsColor: .systemGray)
-        }
-    }
-
-    /// What to show in the picker, where "no colour" still needs a swatch.
-    var swatch: Color {
-        color ?? .accentColor
-    }
-
-    static func named(_ raw: String?) -> Accent {
-        guard let raw, let found = Accent(rawValue: raw) else { return .system }
-        return found
-    }
-}
-
 /// Colours for the people in a transcript.
 ///
 /// Chosen for separation at a glance and for surviving both themes — system
@@ -58,17 +11,54 @@ enum SpeakerPalette {
         .orange, .purple, .teal, .pink, .indigo, .brown,
     ]
 
-    /// `nil` index means "me", which takes the window's own accent.
+    /// `nil` index means "me", which takes the brand accent — you are not one
+    /// of the others, and you are the one label guaranteed to be present.
     static func color(for index: Int?) -> Color {
-        guard let index else { return .accentColor }
+        guard let index else { return Studio.accentInk }
         return colors[index % colors.count]
+    }
+}
+
+/// A speaker, as a coloured disc with their initials.
+///
+/// The initials carry the identification; the colour only makes the same
+/// person easy to follow down a page. Colour is never the only cue — the name
+/// is always beside it, and the initials are legible without it.
+struct SpeakerAvatar: View {
+    let name: String
+    var size: CGFloat = 24
+
+    private var color: Color {
+        SpeakerPalette.color(for: SessionStore.colorIndex(for: name))
+    }
+
+    /// First letters of the first two words, so "Jane Smith" reads JS and
+    /// "them 2" reads T2 — the label diarization produced is still the label
+    /// you are matching against on screen.
+    static func initials(of name: String) -> String {
+        let words = name.split(separator: " ").prefix(2)
+        let letters = words.compactMap { $0.first }.map(String.init).joined()
+        return letters.isEmpty ? "?" : letters.uppercased()
+    }
+
+    /// Ink on a tint of the same colour, not white on a fill. The palette has
+    /// to survive both appearances, and a fixed white label is unreadable on
+    /// the lighter half of it in either one.
+    var body: some View {
+        Text(Self.initials(of: name))
+            .font(.system(size: size * 0.40, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .background(color.opacity(0.18), in: Circle())
+            .accessibilityLabel(name)
     }
 }
 
 /// Light, dark, or whatever the system is doing.
 ///
-/// Separate from `Accent` on purpose. The art direction asks for both, and an
-/// existing saved accent must not be quietly reinterpreted as an appearance.
+/// The one window preference left. The highlight-colour picker that used to
+/// sit beside it is gone: the window has a brand accent now, and offering to
+/// override it was a setting nobody asked for.
 enum AppearanceMode: String, CaseIterable, Identifiable {
     case system, light, dark
 

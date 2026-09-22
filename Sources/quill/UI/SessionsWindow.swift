@@ -135,8 +135,12 @@ private struct SessionsView: View {
     @State private var pane: Pane = .transcript
 
     @State private var sort: SessionSort = .init(rawValue: Config.sessionSort() ?? "") ?? .newest
-    @State private var accent: Accent = Accent.named(Config.accent())
     @State private var appearance: AppearanceMode = AppearanceMode.named(Config.appearanceMode())
+
+    /// Set by the sidebar's Rename command; the detail pane takes it as a cue
+    /// to put the cursor in the title and clears it.
+    @State private var renameRequest = false
+    @State private var showingSpeakers = false
 
     @State private var query = ""
     /// The session the user asked to delete, held until they confirm.
@@ -213,6 +217,16 @@ private struct SessionsView: View {
         }
     }
 
+    /// Name a session, or clear the name back to the meeting or the date.
+    private func rename(_ session: Session, to name: String) {
+        do {
+            try SessionStore.rename(session, to: name)
+            reload()
+        } catch {
+            deleteFailure = "Could not rename this session: \(error.localizedDescription)"
+        }
+    }
+
     var body: some View {
         NavigationSplitView {
             sidebar
@@ -220,7 +234,11 @@ private struct SessionsView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
-        .tint(accent.color)
+        // One brand accent for controls, not a preference. It deliberately
+        // does not reach the sidebar's selection: macOS draws that from the
+        // accent colour in System Settings and ignores .tint, and a row that
+        // wore its own amber under the system's blue read as two selections.
+        .tint(Studio.accentInk)
         .preferredColorScheme(appearance.colorScheme)
         .searchable(text: $query, placement: .sidebar, prompt: "Search all transcripts")
         .task(id: query) { await runSearch() }
@@ -252,6 +270,9 @@ private struct SessionsView: View {
             Button("OK") { deleteFailure = nil }
         } message: {
             Text(deleteFailure ?? "")
+        }
+        .sheet(isPresented: $showingSpeakers) {
+            SpeakerManager { reload() }
         }
         .onAppear {
             if selection.isEmpty, let first = ordered.first?.id { selection = [first] }
@@ -321,6 +342,13 @@ private struct SessionsView: View {
         .contextMenu(forSelectionType: Session.ID.self) { ids in
             let targets = ordered.filter { ids.contains($0.id) }
             if targets.count == 1, let one = targets.first {
+                // Renaming happens in the title at the top of the session,
+                // where the name is. This only selects it and puts the
+                // cursor there — two places to type one name is one too many.
+                Button("Rename") {
+                    selection = [one.id]
+                    renameRequest = true
+                }
                 Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([one.dir])
                 }
@@ -377,11 +405,6 @@ private struct SessionsView: View {
         try? Config.set("session_sort", to: newSort.rawValue)
     }
 
-    private func persist(accent newAccent: Accent) {
-        accent = newAccent
-        try? Config.set("accent", to: newAccent.rawValue)
-    }
-
     private func persist(appearance newAppearance: AppearanceMode) {
         appearance = newAppearance
         try? Config.set("appearance", to: newAppearance.rawValue)
@@ -393,8 +416,10 @@ private struct SessionsView: View {
             SessionDetail(
                 session: session, pane: $pane, onChanged: reload, query: query,
                 sort: sort, onSort: persist(sort:),
-                accent: accent, onAccent: persist(accent:),
-                appearance: appearance, onAppearance: persist(appearance:)
+                appearance: appearance, onAppearance: persist(appearance:),
+                renameRequest: $renameRequest,
+                onRename: { rename(session, to: $0) },
+                onSpeakers: { showingSpeakers = true }
             )
             .id(session.id)
         } else if selection.count > 1 {
@@ -436,13 +461,6 @@ private struct SessionRow: View {
 
     var body: some View {
         HStack(spacing: Studio.Space.s) {
-            // A 3pt leading indicator rather than a saturated block. Selection
-            // has to be legible without depending on tint alone, and a filled
-            // row this size competes with the transcript for attention.
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(isSelected ? Studio.accentFill : .clear)
-                .frame(width: 3)
-
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.listTitle)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
@@ -465,12 +483,8 @@ private struct SessionRow: View {
             }
         }
         .padding(.vertical, Studio.Space.s)
-        .padding(.trailing, Studio.Space.s)
-        .frame(minHeight: 56)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isSelected ? Studio.accentFill.opacity(0.12) : .clear))
-        .animation(.easeOut(duration: 0.1), value: isSelected)
+        .padding(.horizontal, Studio.Space.xs)
+        .frame(minHeight: 52)
     }
 
     private var subtitle: String {
@@ -493,20 +507,22 @@ private struct SessionDetail: View {
     let query: String
     let sort: SessionSort
     let onSort: @MainActor (SessionSort) -> Void
-    let accent: Accent
-    let onAccent: @MainActor (Accent) -> Void
     let appearance: AppearanceMode
     let onAppearance: @MainActor (AppearanceMode) -> Void
+    @Binding var renameRequest: Bool
+    let onRename: @MainActor (String) -> Void
+    let onSpeakers: @MainActor () -> Void
+
+    /// nil while the title is just a title. Non-nil is the text being typed.
+    @State private var titleDraft: String?
+    @FocusState private var titleFocused: Bool
 
     /// Document identity, once, in the content area. Date, duration and
     /// organizer sit beneath it as one readable metadata line — not uppercase
     /// microtext, because this is information rather than decoration.
     private var documentHeader: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xs) {
-            Text(session.title)
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(Studio.textPrimary)
-                .lineLimit(2)
+            titleField
             Text(subtitle)
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
@@ -516,6 +532,52 @@ private struct SessionDetail: View {
         .padding(.horizontal, Studio.Space.xl)
         .padding(.top, Studio.Space.xl)
         .padding(.bottom, Studio.Space.m)
+    }
+
+    /// The title, which is also where you name the session.
+    ///
+    /// Editable in place rather than behind a dialog: the name belongs to the
+    /// document, and this is the document's title. Emptying it is how you get
+    /// the meeting name or the date back, which is why the placeholder is
+    /// exactly what you would get.
+    @ViewBuilder
+    private var titleField: some View {
+        if titleDraft != nil {
+            TextField(
+                session.derivedTitle,
+                text: Binding(get: { titleDraft ?? "" }, set: { titleDraft = $0 })
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 24, weight: .semibold))
+            .foregroundStyle(Studio.textPrimary)
+            .focused($titleFocused)
+            .onSubmit(commitTitle)
+            // Clicking away is a commit, not a discard: nobody expects a name
+            // they typed to vanish because they clicked the transcript.
+            .onChange(of: titleFocused) { if !titleFocused { commitTitle() } }
+            .onExitCommand { titleDraft = nil }
+        } else {
+            Text(session.title)
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(Studio.textPrimary)
+                .lineLimit(2)
+                .onTapGesture(perform: beginRename)
+                .help("Click to name this session")
+        }
+    }
+
+    private func beginRename() {
+        titleDraft = session.name ?? ""
+        titleFocused = true
+    }
+
+    private func commitTitle() {
+        guard let draft = titleDraft else { return }
+        titleDraft = nil
+        guard draft.trimmingCharacters(in: .whitespacesAndNewlines) != (session.name ?? "") else {
+            return
+        }
+        onRename(draft)
     }
 
     var body: some View {
@@ -538,6 +600,13 @@ private struct SessionDetail: View {
         // identity through the navigation title, which macOS still uses.
         .navigationTitle(session.title)
         .navigationSubtitle(subtitle)
+        // Both, because Rename on an already-selected session leaves this view
+        // in place (onChange fires) while Rename on another rebuilds it
+        // (onAppear fires and onChange never sees a transition).
+        .onAppear { if renameRequest { renameRequest = false; beginRename() } }
+        .onChange(of: renameRequest) {
+            if renameRequest { renameRequest = false; beginRename() }
+        }
         .toolbarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -570,23 +639,16 @@ private struct SessionDetail: View {
                     }
                     .pickerStyle(.inline)
 
-                    Divider()
-
-                    Picker("Highlight", selection: accentBinding) {
-                        ForEach(Accent.allCases) { option in
-                            Label {
-                                Text(option.label)
-                            } icon: {
-                                Image(systemName: "circle.fill").foregroundStyle(option.swatch)
-                            }
-                            .tag(option)
-                        }
-                    }
-                    .pickerStyle(.inline)
                 } label: {
                     Label("View Options", systemImage: "slider.horizontal.3")
                 }
-                .help("Sort order and highlight colour")
+                .help("Sort order and appearance")
+            }
+            ToolbarItem {
+                Button(action: onSpeakers) {
+                    Label("Speakers", systemImage: "person.2")
+                }
+                .help("Every voice quill recognises")
             }
             ToolbarItem {
                 Button {
@@ -603,10 +665,6 @@ private struct SessionDetail: View {
     /// can be written to the config file in one place.
     private var sortBinding: Binding<SessionSort> {
         Binding(get: { sort }, set: onSort)
-    }
-
-    private var accentBinding: Binding<Accent> {
-        Binding(get: { accent }, set: onAccent)
     }
 
     private var appearanceBinding: Binding<AppearanceMode> {
@@ -813,17 +871,20 @@ private struct SpeakerChip: View {
             typed = named ? speaker : ""
             editing = true
         } label: {
-            HStack(spacing: 5) {
-                Circle().fill(color).frame(width: 8, height: 8)
-                Text(speaker).font(.subheadline)
+            HStack(spacing: 6) {
+                SpeakerAvatar(name: speaker, size: 20)
+                Text(speaker)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Studio.textPrimary)
                 if !named {
                     Image(systemName: "pencil")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Studio.textSecondary)
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
+            .padding(.leading, 4)
+            .padding(.trailing, 10)
+            .padding(.vertical, 3)
             .background(.quaternary, in: Capsule())
         }
         .buttonStyle(.plain)
@@ -975,11 +1036,9 @@ private struct BlockView: View {
 
     private var header: some View {
         HStack(spacing: Studio.Space.s) {
-            // Colour is never the only speaker identification: the name is
-            // always present beside it.
-            Circle()
-                .fill(speakerColor)
-                .frame(width: 8, height: 8)
+            // Colour is never the only speaker identification: the initials
+            // are in the disc and the name is always beside it.
+            SpeakerAvatar(name: block.speaker, size: 22)
             Text(block.speaker)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(speakerColor)
@@ -1032,44 +1091,7 @@ private struct SummaryPane: View {
     var body: some View {
         Group {
             if let summary, !summary.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        if !summary.overview.isEmpty {
-                            Text(summary.overview)
-                                .font(.body)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        list("Key Points", "list.bullet", summary.keyPoints)
-                        list("Decisions", "checkmark.seal", summary.decisions)
-                        if !summary.actionItems.isEmpty {
-                            Section(title: "Action Items", symbol: "checklist") {
-                                ForEach(Array(summary.actionItems.enumerated()), id: \.offset) {
-                                    _, item in
-                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text(item.task).textSelection(.enabled)
-                                        if let owner = item.owner, !owner.isEmpty {
-                                            Text(owner)
-                                                .font(.caption)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(.quaternary, in: Capsule())
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !summary.engine.isEmpty {
-                            Text("Generated by \(summary.engine)")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
-                    .frame(maxWidth: 760, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                }
+                ScrollView { page(summary) }
             } else if generating {
                 Empty(
                     title: "Summarizing…",
@@ -1108,6 +1130,111 @@ private struct SummaryPane: View {
         }
     }
 
+    /// The summary as a page rather than a form.
+    ///
+    /// Prose first at reading size, then the parts people act on. The pill and
+    /// the closing line both say the same thing in different registers: this
+    /// was written by a model on this Mac, and the transcript is the record.
+    private func page(_ summary: MeetingSummary) -> some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xl) {
+            pill(summary.engine)
+
+            if !summary.overview.isEmpty {
+                Text(summary.overview)
+                    .font(.system(size: 16))
+                    .lineSpacing(26 - 16)
+                    .foregroundStyle(Studio.textPrimary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            list("Decisions", summary.decisions)
+            actions(summary.actionItems)
+            list("Notes", summary.keyPoints)
+
+            Divider().overlay(Studio.lineSubtle)
+            Text("A summary is a guess. Check it against the transcript before sharing it.")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+        }
+        .padding(.horizontal, Studio.Space.xl)
+        .padding(.vertical, Studio.Space.xl)
+        .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    /// Which model wrote this, and where it ran. Both matter, and the second
+    /// one is the whole product — so it is on the page, not in a footnote.
+    private func pill(_ engine: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "sparkles").font(.system(size: 10))
+            Text(engine.isEmpty ? "Local summary" : "Local summary · \(engine)")
+                .font(.system(size: 11, weight: .medium))
+        }
+        .foregroundStyle(Studio.accentInk)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Studio.accentInk.opacity(0.12), in: Capsule())
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Studio.textSecondary)
+    }
+
+    @ViewBuilder
+    private func list(_ title: String, _ items: [String]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: Studio.Space.s) {
+                heading(title)
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
+                        Text("•").foregroundStyle(Studio.accentInk)
+                        Text(item)
+                            .font(.system(size: 15))
+                            .lineSpacing(23 - 15)
+                            .foregroundStyle(Studio.textPrimary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ items: [MeetingSummary.ActionItem]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: Studio.Space.s) {
+                heading("Action Items")
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
+                        Image(systemName: "square")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Studio.textSecondary)
+                        Text(item.task)
+                            .font(.system(size: 15))
+                            .lineSpacing(23 - 15)
+                            .foregroundStyle(Studio.textPrimary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        // The owner as the person, not as a tag: an action
+                        // item with a name on it is the only kind that moves.
+                        if let owner = item.owner, !owner.isEmpty {
+                            SpeakerAvatar(name: owner, size: 18)
+                            Text(owner)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Studio.textSecondary)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     private var summaryMessage: String {
         session.hasTranscript
             ? "Summarized on this machine — nothing is sent anywhere."
@@ -1133,183 +1260,170 @@ private struct SummaryPane: View {
         }
     }
 
-    @ViewBuilder
-    private func list(_ title: String, _ symbol: String, _ items: [String]) -> some View {
-        if !items.isEmpty {
-            Section(title: title, symbol: symbol) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("•").foregroundStyle(.tertiary)
-                        Text(item).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        }
-    }
-
-    private struct Section<Content: View>: View {
-        let title: String
-        let symbol: String
-        @ViewBuilder var content: Content
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(title, systemImage: symbol)
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 6) { content }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
 }
 
 // MARK: - Speakers
 
-private struct SpeakersPane: View {
-    let session: Session
+/// Every voice quill has been taught, in one place.
+///
+/// The registry is what makes "them 2" come back as a name in the next
+/// meeting, and until now the only way to see inside it was to open a JSON
+/// file. Renaming and forgetting are the two adjustments that matter; both
+/// only affect what future recordings are labelled.
+///
+/// Replaces the per-session speakers pane, which the bar above the transcript
+/// had already made redundant — naming a voice belongs next to the voice.
+private struct SpeakerManager: View {
+    /// So the sessions list can pick up names that changed underneath it.
     let onChanged: () -> Void
 
-    @State private var rows: [(label: String, sample: String)] = []
-    @State private var loaded = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var names: [String] = []
+    @State private var renaming: String?
+    @State private var typed = ""
+    @State private var forgetting: String?
+    @State private var failure: String?
 
     var body: some View {
-        Group {
-            if rows.isEmpty {
-                Empty(
-                    title: loaded ? "No Speaker Data" : "Loading…",
-                    symbol: "person.2",
-                    message: loaded
-                        ? "This recording predates speaker detection, or it is turned off." : nil)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(
-                            "Naming a voice updates this transcript and remembers the voice, so later meetings label the same person automatically."
-                        )
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 4)
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider().overlay(Studio.lineSubtle)
+            content
+            Divider().overlay(Studio.lineSubtle)
+            footer
+        }
+        .frame(width: 460, height: 460)
+        .background(Studio.surface)
+        .onAppear(perform: load)
+        .confirmationDialog(
+            forgetting.map { "Forget \($0)’s voice?" } ?? "",
+            isPresented: Binding(
+                get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Forget", role: .destructive) {
+                if let name = forgetting { forget(name) }
+                forgetting = nil
+            }
+            Button("Cancel", role: .cancel) { forgetting = nil }
+        } message: {
+            Text("Transcripts keep the name. Future recordings go back to “them”.")
+        }
+    }
 
-                        ForEach(rows, id: \.label) { row in
-                            SpeakerCard(
-                                session: session,
-                                label: row.label,
-                                sample: row.sample,
-                                onRenamed: refresh)
-                        }
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xs) {
+            Text("Speakers")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Studio.textPrimary)
+            Text("Voices quill recognises, so it can label them without being asked again.")
+                .font(.system(size: 13))
+                .foregroundStyle(Studio.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Studio.Space.l)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if names.isEmpty {
+            Empty(
+                title: "No Voices Yet",
+                symbol: "person.2",
+                message: "Name a speaker above a transcript and the voice is remembered here.")
+                .frame(maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(names, id: \.self) { name in
+                        row(name)
+                        if name != names.last { Divider().overlay(Studio.lineSubtle) }
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
-                    .frame(maxWidth: 680, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
         }
-        .onAppear {
-            guard !loaded else { return }
-            refresh()
-            loaded = true
+    }
+
+    @ViewBuilder
+    private func row(_ name: String) -> some View {
+        HStack(spacing: Studio.Space.m) {
+            SpeakerAvatar(name: name, size: 30)
+            if renaming == name {
+                TextField("Name", text: $typed)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { commitRename(from: name) }
+                Button("Save") { commitRename(from: name) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Cancel") { renaming = nil }
+            } else {
+                Text(name)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Studio.textPrimary)
+                Spacer(minLength: 0)
+                Button("Rename") {
+                    typed = name
+                    renaming = name
+                }
+                Button("Forget", role: .destructive) { forgetting = name }
+            }
         }
+        .buttonStyle(.accessoryBar)
+        .padding(.horizontal, Studio.Space.l)
+        .padding(.vertical, Studio.Space.m)
     }
 
-    private func refresh() {
-        rows = SessionStore.speakers(in: session.dir)
-        onChanged()
-    }
-}
-
-private struct SpeakerCard: View {
-    let session: Session
-    let label: String
-    let sample: String
-    let onRenamed: () -> Void
-
-    @State private var typed = ""
-    @State private var failure: String?
-    @FocusState private var focused: Bool
-
-    private var named: Bool { SessionStore.isNamed(label) }
-    private var trimmed: String { typed.trimmingCharacters(in: .whitespaces) }
-
-    var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: named ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
-                        .font(.title2)
-                        .foregroundStyle(named ? Color.accentColor : .secondary)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(label).font(.headline)
-                        if !sample.isEmpty {
-                            // Body size, not caption: this line is the only
-                            // way to tell "them 2" from "them 3", so it is the
-                            // content of the card rather than a footnote. It
-                            // scrolls instead of truncating — an ellipsis in
-                            // the middle of the sentence you are trying to
-                            // recognise is the one place it cannot go.
-                            ScrollView(.vertical) {
-                                Text("“\(sample)”")
-                                    .font(.body)
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .scrollIndicators(.never)
-                            .frame(maxHeight: 76)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                HStack(spacing: 8) {
-                    TextField(named ? "Rename" : "Name this speaker", text: $typed)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($focused)
-                        .onSubmit { rename(to: typed) }
-                        .frame(maxWidth: 240)
-                    Button("Save") { rename(to: typed) }
-                        .disabled(trimmed.isEmpty)
-                        .keyboardShortcut(.defaultAction)
-                    // Only when the calendar gave us attendees. Typing every
-                    // name is the fallback, not the intended path.
-                    if !session.speakerCandidates.isEmpty {
-                        Menu {
-                            ForEach(session.speakerCandidates, id: \.self) { candidate in
-                                Button(candidate) { rename(to: candidate) }
-                            }
-                        } label: {
-                            Label("From Invite", systemImage: "person.crop.circle.badge.plus")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
-                    Spacer(minLength: 0)
-                }
-
+    private var footer: some View {
+        HStack {
+            Group {
                 if let failure {
                     Label(failure, systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Studio.errorInk)
+                } else {
+                    // Naming what a rename does and does not touch, because
+                    // the obvious guess — that it rewrites old transcripts —
+                    // is wrong and would be alarming to discover later.
+                    Text("Changes apply to future recordings. Transcripts keep the names they have.")
+                        .foregroundStyle(Studio.textSecondary)
                 }
             }
-            .padding(4)
+            .font(.system(size: 12))
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: Studio.Space.m)
+            Button("Done") { dismiss() }
+                .keyboardShortcut(.cancelAction)
         }
+        .padding(Studio.Space.l)
     }
 
-    private func rename(to name: String) {
-        let wanted = name.trimmingCharacters(in: .whitespaces)
-        guard !wanted.isEmpty else { return }
+    private func load() {
+        names = SpeakerRegistry().profiles.map(\.name)
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    private func commitRename(from name: String) {
+        let wanted = typed.trimmingCharacters(in: .whitespaces)
+        renaming = nil
+        guard !wanted.isEmpty, wanted != name else { return }
+        act { try $0.rename(name, to: wanted) }
+    }
+
+    private func forget(_ name: String) {
+        act { try $0.forget(name) }
+    }
+
+    /// Read, change, write — always through a freshly loaded registry, since
+    /// a meeting recorded while this sheet is open may have added a voice.
+    private func act(_ change: (inout SpeakerRegistry) throws -> Void) {
         do {
-            try SpeakerNaming.rename(label, to: wanted, in: session.dir)
-            typed = ""
+            var registry = SpeakerRegistry()
+            try change(&registry)
             failure = nil
-            onRenamed()
+            load()
+            onChanged()
         } catch {
-            failure = "\(error)"
+            failure = "\(error.localizedDescription)"
         }
     }
 }

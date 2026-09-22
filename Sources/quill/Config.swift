@@ -121,16 +121,11 @@ enum Config {
         return value
     }
 
-    /// Remove a key entirely, so it falls back to the built-in default.
-    /// Window preferences. Both are view state rather than behaviour, but a
-    /// preference that forgets itself between openings is not a preference.
-    static func accent() -> String? { load()?["accent"] as? String }
-
+    /// Window preferences. View state rather than behaviour, but a preference
+    /// that forgets itself between openings is not a preference.
     static func sessionSort() -> String? { load()?["session_sort"] as? String }
 
-    /// Light / dark / system for the sessions window. Distinct from `accent`,
-    /// which is a highlight colour — an existing accent preference must not be
-    /// reinterpreted as an appearance.
+    /// Light / dark / system for the sessions window.
     static func appearanceMode() -> String? { load()?["appearance"] as? String }
 
     static func remove(_ key: String) throws {
