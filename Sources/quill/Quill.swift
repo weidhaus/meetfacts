@@ -311,7 +311,7 @@ struct MeetingCommand: ParsableCommand {
             print()
         }
 
-        print("calendar: \(Config.calendarEnabled() ? "enabled" : "off — `quill meeting --enable-calendar` to turn on")")
+        print("calendar: \(Config.calendarEnabled() ? "enabled" : "off — Settings ▸ Meetings, or `quill meeting --enable-calendar`")")
         if Config.calendarEnabled(), CalendarLookup.authorization != .fullAccess {
             print("  ⚠ enabled in config but access is not granted")
         }

@@ -37,7 +37,6 @@ final class MeetingWatcher {
     }
 
     func start() {
-        guard Config.meetingRemindersEnabled() else { return }
         stop()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -56,6 +55,16 @@ final class MeetingWatcher {
     }
 
     private func tick() {
+        // Read here rather than in `start`, so switching the setting off in
+        // Settings takes effect at the next tick instead of at the next
+        // launch. A toggle that does nothing until you restart the app is
+        // worse than no toggle.
+        guard Config.meetingRemindersEnabled() else {
+            lastNotifiedKey = nil
+            streak = 0
+            streakKey = nil
+            return
+        }
         // Never interrupt a recording that is already running.
         guard isRecording?() != true else {
             resetIfMeetingEnded()

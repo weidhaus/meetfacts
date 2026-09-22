@@ -13,6 +13,7 @@ struct SettingsSheet: View {
 
     enum Tab: String, CaseIterable, Identifiable {
         case general = "General"
+        case meetings = "Meetings"
         case summaries = "Summaries"
         case licence = "Licence"
         case about = "About"
@@ -22,6 +23,7 @@ struct SettingsSheet: View {
         var symbol: String {
             switch self {
             case .general: return "gearshape"
+            case .meetings: return "calendar"
             case .summaries: return "sparkles"
             case .licence: return "key"
             case .about: return "info.circle"
@@ -108,6 +110,7 @@ struct SettingsSheet: View {
                 switch tab {
                 case .general:
                     GeneralSettings(appearance: $appearance, onThemeChange: onThemeChange)
+                case .meetings: MeetingSettings()
                 case .summaries: SummarySettings()
                 case .licence: LicencePane()
                 case .about: AboutPane()
@@ -282,6 +285,86 @@ private struct GeneralSettings: View {
             // failed is a promise the app cannot keep.
             launchAtLogin = LoginItem.isEnabled
             failure = "\(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - Meetings
+
+/// The calendar, and the nudge when a call starts.
+///
+/// Both existed with nowhere to set them. Calendar access could only be
+/// granted from a menu item that hid itself the moment it worked, so there was
+/// no way to see it was on and no way to turn it off again; meeting alerts
+/// were on by default and mentioned nowhere at all.
+private struct MeetingSettings: View {
+    @State private var calendar = Config.calendarEnabled()
+    @State private var alerts = Config.meetingRemindersEnabled()
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xl) {
+            SettingsSection(title: "Calendar") {
+                if LicenceStore.allowsPro {
+                    Toggle("Read the calendar for meeting titles and attendees", isOn: $calendar)
+                        .onChange(of: calendar) { setCalendar() }
+                    note("Checked when a recording starts, and nothing is read at any other time. Attendee names come from nowhere else — not from the audio, not from a window title — so this is what lets Quill suggest who a voice belongs to.")
+                    if !calendar && CalendarLookup.authorization == .fullAccess {
+                        note("macOS still lists Quill under Calendars. Turning this off stops Quill looking; taking the permission back is System Settings → Privacy & Security → Calendars.")
+                    }
+                    if let problem {
+                        Label(problem, systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Studio.errorInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    ProLocked(
+                        feature: .calendar,
+                        note: "Sessions are still named after their date, and you can name any of them yourself.")
+                }
+            }
+
+            SettingsSection(title: "When a call starts") {
+                if LicenceStore.allowsPro {
+                    Toggle("Notice a call and offer to record it", isOn: $alerts)
+                        .onChange(of: alerts) {
+                            try? Config.set("meeting_reminders", to: alerts)
+                        }
+                    note("Quill watches for a call making noise for a while, not for a single notification ding, and says so once. It never starts recording on its own — the notification has a button, and the press is still yours.")
+                } else {
+                    ProLocked(
+                        feature: .meetingAlerts,
+                        note: "Recording from the menu bar works exactly as it does with Pro.")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Asking for access is the moment the toggle is switched on, not app
+    /// launch — the same rule as Reminders, and for the same reason: a
+    /// recorder that demands your calendar before you have asked it for
+    /// anything is a recorder people say no to.
+    private func setCalendar() {
+        guard calendar else {
+            try? Config.set("calendar_enabled", to: false)
+            problem = nil
+            return
+        }
+        Task {
+            let granted = await CalendarLookup.requestAccess()
+            if granted {
+                try? Config.set("calendar_enabled", to: true)
+                problem = nil
+            } else {
+                // macOS never prompts twice, so saying "try again" would be a
+                // lie — the only way back is System Settings.
+                calendar = false
+                try? Config.set("calendar_enabled", to: false)
+                problem =
+                    "Quill does not have access to your calendar. System Settings → Privacy & Security → Calendars."
+            }
         }
     }
 }
