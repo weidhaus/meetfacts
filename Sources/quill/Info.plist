@@ -33,7 +33,12 @@
     <key>CFBundleIdentifier</key>
     <string>com.patronum.quill</string>
     <key>CFBundleName</key>
-    <string>quill</string>
+    <string>Quill</string>
+    <!-- What macOS shows: Notification Center, the Dock, Login Items. The
+         bundle keeps its lowercase filename because that is a path; see
+         docs/naming.md. -->
+    <key>CFBundleDisplayName</key>
+    <string>Quill</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>quill records your microphone during meetings so you can transcribe them later. Audio never leaves this Mac.</string>
     <key>NSAudioCaptureUsageDescription</key>

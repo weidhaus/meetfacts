@@ -280,5 +280,5 @@ private func notifyViaAppleScript(title: String, body: String) {
 /// The fallback, reachable by name for `notify --test`, which needs to post one
 /// deliberately rather than as a consequence of failure.
 func notifyViaAppleScriptForTest() {
-    notifyViaAppleScript(title: "quill — test", body: "Fallback notification.")
+    notifyViaAppleScript(title: "Quill — test", body: "Fallback notification.")
 }

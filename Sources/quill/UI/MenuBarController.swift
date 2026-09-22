@@ -137,7 +137,7 @@ final class MenuBarController: NSObject {
         menu.addItem(.separator())
 
         let quit = NSMenuItem(
-            title: "Quit quill",
+            title: "Quit Quill",
             action: #selector(quitClicked),
             keyEquivalent: "q"
         )

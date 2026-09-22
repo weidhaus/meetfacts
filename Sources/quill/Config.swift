@@ -113,6 +113,13 @@ enum Config {
         return model
     }
 
+    /// What ⌘Q does while the window is open.
+    ///
+    /// Defaults to closing the window, because Quill is a recorder: the
+    /// reflex that closes a document should not also stop a recording that is
+    /// running in the background.
+    static func commandQQuits() -> Bool { load()?["cmd_q_quits"] as? Bool ?? false }
+
     /// Whether a generated summary may name an otherwise unnamed session.
     ///
     /// On by default, which is only safe because of how narrow it is: it

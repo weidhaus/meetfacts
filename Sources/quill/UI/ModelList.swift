@@ -33,7 +33,11 @@ struct ModelList: View {
                     Divider().overlay(Studio.lineSubtle)
                     ForEach(OllamaEngine.Model.all, id: \.id) { model in
                         row(model)
-                        Divider().overlay(Studio.lineSubtle)
+                        // Not after the last one: a divider on the card's
+                        // bottom edge reads as a line under the card.
+                        if model.id != OllamaEngine.Model.all.last?.id {
+                            Divider().overlay(Studio.lineSubtle)
+                        }
                     }
                 }
                 .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
@@ -93,8 +97,8 @@ struct ModelList: View {
         let ready = serverRunning && !installed.isEmpty
         DisclosureGroup(isExpanded: $showingSetup) {
             VStack(alignment: .leading, spacing: Studio.Space.s) {
-                step(1, "Apple's on-device model is built into macOS. It needs nothing installed, and it is what quill uses unless you choose otherwise.")
-                step(2, "A larger model reads more of a long meeting at once. Those run under Ollama, a small program that keeps model weights on your disk and answers quill over loopback — it is not a service and it has no account.")
+                step(1, "Apple's on-device model is built into macOS. It needs nothing installed, and it is what Quill uses unless you choose otherwise.")
+                step(2, "A larger model reads more of a long meeting at once. Those run under Ollama, a small program that keeps model weights on your disk and answers Quill over loopback — it is not a service and it has no account.")
                 step(3, "Install Ollama and leave it running, then pick a model below and press Download. The weights are fetched once, and after that summarizing works with the Wi-Fi off.")
                 HStack(spacing: Studio.Space.s) {
                     Button("Get Ollama") {
@@ -148,7 +152,6 @@ struct ModelList: View {
             Spacer(minLength: 0)
             if chosen != nil {
                 Button("Use") { choose(nil) }
-                    .buttonStyle(.accessoryBar)
             }
         }
         .padding(Studio.Space.m)
@@ -191,14 +194,11 @@ struct ModelList: View {
                 // summary window says plainly what ran instead meanwhile.
                 if model.id != chosen {
                     Button("Use") { choose(model.id) }
-                        .buttonStyle(.accessoryBar)
                 }
                 if onDisk != nil {
                     Button("Remove", role: .destructive) { removing = model }
-                        .buttonStyle(.accessoryBar)
                 } else {
                     Button("Download") { download(model) }
-                        .buttonStyle(.accessoryBar)
                 }
             }
         }
@@ -243,7 +243,6 @@ struct ModelList: View {
                         .foregroundStyle(Studio.textSecondary)
                     Spacer(minLength: 0)
                     Button("Remove", role: .destructive) { removeByName(name) }
-                        .buttonStyle(.accessoryBar)
                 }
             }
         }
