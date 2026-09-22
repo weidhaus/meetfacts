@@ -15,6 +15,8 @@ struct ModelList: View {
     @State private var loaded = false
     @State private var failure: String?
     @State private var showingSetup = false
+    @State private var typedKey = ""
+    @State private var keySource = OMLXKey.source
 
     private let dashboard = URL(string: "http://localhost:8000/admin")!
 
@@ -32,6 +34,8 @@ struct ModelList: View {
                 }
             }
             .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
+
+            keyRow
 
             if serverRunning && served.isEmpty && loaded {
                 Text("oMLX is running but serving no models. Add one from its dashboard.")
@@ -150,6 +154,40 @@ struct ModelList: View {
                     .padding(.vertical, 2)
                     .background(Studio.accentInk.opacity(0.12), in: Capsule())
             }
+        }
+    }
+
+    /// Only shown when it is needed or already in use. oMLX writes a key into
+    /// its own settings and Quill reads it from there, so for most people this
+    /// row never appears — asking everyone to copy a secret between two apps
+    /// on the same Mac would be friction for nothing.
+    @ViewBuilder
+    private var keyRow: some View {
+        if keySource != .omlxSettings || !typedKey.isEmpty {
+            HStack(spacing: Studio.Space.s) {
+                SecureField("oMLX API key", text: $typedKey)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 260)
+                Button("Save") {
+                    OMLXKey.store(typedKey)
+                    keySource = OMLXKey.source
+                    Task { await refresh() }
+                }
+                .disabled(typedKey.isEmpty)
+                if keySource == .typed {
+                    Button("Clear") {
+                        OMLXKey.store(nil)
+                        typedKey = ""
+                        keySource = OMLXKey.source
+                        Task { await refresh() }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        } else {
+            Text("Using the API key from oMLX's own settings.")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
         }
     }
 
