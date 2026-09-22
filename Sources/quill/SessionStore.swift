@@ -19,6 +19,14 @@ struct Session: Identifiable, Equatable {
     let hasSummary: Bool
     let hasSpeakers: Bool
 
+    /// A name typed by the user, from `name.txt` beside the audio.
+    ///
+    /// A file in the session folder rather than a preferences key, so the
+    /// name travels with the recording — copied to another Mac, restored from
+    /// a backup, or read by anything else, it is still called what you called
+    /// it.
+    var name: String? = nil
+
     /// When this was recorded. meta.json is authoritative; the folder name is
     /// itself a timestamp, so a session whose meta is missing or unreadable
     /// still sorts and groups correctly.
@@ -29,7 +37,13 @@ struct Session: Identifiable, Equatable {
     /// `2026.09.15-1432` is a directory name, not a title. Most sessions have
     /// no calendar event, so the fallback is the name people actually read —
     /// and a bare time of day does not name anything either.
-    var title: String {
+    var title: String { name ?? derivedTitle }
+
+    /// What this would be called with no name typed.
+    ///
+    /// Kept separate so the rename field can show it as the placeholder:
+    /// clearing the field has to show what clearing it gets you.
+    var derivedTitle: String {
         if let named = meetingName { return named }
         if let date { return date.formatted(date: .abbreviated, time: .shortened) }
         return dir.lastPathComponent
@@ -38,6 +52,7 @@ struct Session: Identifiable, Equatable {
     /// The same name in the sidebar, where the section heading already carries
     /// the month and year and repeating them in every row is noise.
     var listTitle: String {
+        if let name { return name }
         if let named = meetingName { return named }
         guard let date else { return dir.lastPathComponent }
         return date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
@@ -159,8 +174,34 @@ enum SessionStore {
             meeting: meeting(in: dir),
             hasTranscript: exists("transcript.json"),
             hasSummary: exists("summary.json"),
-            hasSpeakers: exists("speakers.json")
+            hasSpeakers: exists("speakers.json"),
+            name: name(in: dir)
         )
+    }
+
+    static func nameURL(in dir: URL) -> URL { dir.appendingPathComponent("name.txt") }
+
+    static func name(in dir: URL) -> String? {
+        guard let data = try? Data(contentsOf: nameURL(in: dir)),
+            let text = String(data: data, encoding: .utf8)
+        else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Name a session. An empty name removes the file, so the session goes
+    /// back to being called after its meeting or its date rather than being
+    /// stuck with a blank title.
+    static func rename(_ session: Session, to name: String) throws {
+        let url = nameURL(in: session.dir)
+        let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wanted.isEmpty else {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+            return
+        }
+        try Data(wanted.utf8).write(to: url, options: .atomic)
     }
 
     static func meeting(in dir: URL) -> MeetingContext? {

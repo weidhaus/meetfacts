@@ -111,6 +111,28 @@ struct SpeakerRegistry {
         try save()
     }
 
+    /// Rename a remembered voice.
+    ///
+    /// Renaming onto a name that already exists blends the two embeddings —
+    /// the same operation as merging two voices inside a session, and for the
+    /// same reason: one person recognised from either recording.
+    mutating func rename(_ name: String, to newName: String) throws {
+        let wanted = newName.trimmingCharacters(in: .whitespaces)
+        guard !wanted.isEmpty, wanted != name,
+            let index = profiles.firstIndex(where: { $0.name == name })
+        else { return }
+        let embedding = profiles[index].embedding
+        profiles.remove(at: index)
+        try learn(name: wanted, embedding: embedding)
+    }
+
+    /// Forget a voice. Transcripts that already carry the name keep it — this
+    /// only stops future meetings being labelled automatically.
+    mutating func forget(_ name: String) throws {
+        profiles.removeAll { $0.name == name }
+        try save()
+    }
+
     private func save() throws {
         try FileManager.default.createDirectory(
             at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)

@@ -54,6 +54,8 @@ struct SelfTest: ParsableCommand {
         featherFrames(c)
         updaterRelaunchOwnership(c)
         try speakerMigration(c)
+        try sessionNaming(c)
+        try speakerRegistryEditing(c)
 
         print()
         if c.failures > 0 {
@@ -414,6 +416,108 @@ struct SelfTest: ParsableCommand {
         c.expect(
             SessionStore.date(fromFolderName: "not-a-session"), nil,
             "anything else is undated rather than wrong")
+    }
+
+    /// Naming a session, and the initials on a speaker's disc.
+    ///
+    /// The name lives in a file beside the audio, so this writes real files —
+    /// in a temp directory, never in the recordings folder.
+    private func sessionNaming(_ c: Checks) throws {
+        print("\nSessionStore.rename")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-name-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func session() -> Session { SessionStore.load(dir: dir) }
+
+        c.expect(session().name, nil, "a session with no name.txt has no name")
+        c.expect(
+            session().title, session().derivedTitle,
+            "and it is titled after its meeting or its date")
+
+        try SessionStore.rename(session(), to: "  Board review  ")
+        c.expect(session().name, "Board review", "a typed name is stored trimmed")
+        c.expect(session().title, "Board review", "and it wins over the derived title")
+        c.expect(session().listTitle, "Board review", "in the sidebar too")
+
+        try SessionStore.rename(session(), to: "   ")
+        c.expect(session().name, nil, "clearing the name removes the file")
+        c.expect(
+            session().title, session().derivedTitle,
+            "so the session goes back to its derived title rather than a blank one")
+        c.expect(
+            FileManager.default.fileExists(atPath: SessionStore.nameURL(in: dir).path), false,
+            "and nothing empty is left behind on disk")
+        // Clearing a name that was never set must not throw on the missing file.
+        try SessionStore.rename(session(), to: "")
+
+        print("\nSpeakerAvatar.initials")
+        c.expect(SpeakerAvatar.initials(of: "Jane Smith"), "JS", "two words give two letters")
+        c.expect(SpeakerAvatar.initials(of: "them 2"), "T2", "a diarized label reads as itself")
+        c.expect(SpeakerAvatar.initials(of: "me"), "M", "one word gives one letter")
+        c.expect(
+            SpeakerAvatar.initials(of: "Ada Byron Lovelace"), "AB",
+            "a third word does not make a third letter")
+        c.expect(SpeakerAvatar.initials(of: "   "), "?", "and nothing at all still renders")
+    }
+
+    /// Renaming and forgetting a remembered voice.
+    ///
+    /// Pointed at a disposable registry through QUILL_SPEAKERS: these write,
+    /// and the live registry holds embeddings that cannot be recaptured
+    /// without the original audio.
+    private func speakerRegistryEditing(_ c: Checks) throws {
+        print("\nSpeakerRegistry.rename / forget")
+        // Both paths, read before the override is in place. The real profiles
+        // may still be sitting at the legacy path — `init()` migrates them on
+        // first use, and the first use on a given Mac could well be a test.
+        let live = SpeakerRegistry.url
+        let legacy = SpeakerRegistry.legacyURL
+        let before = (try? Data(contentsOf: live), try? Data(contentsOf: legacy))
+
+        let path = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-registry-\(UUID().uuidString).json")
+        setenv("QUILL_SPEAKERS", path.path, 1)
+        defer {
+            unsetenv("QUILL_SPEAKERS")
+            try? FileManager.default.removeItem(at: path)
+        }
+        // An empty registry, written before the first read: `init()` migrates
+        // ~/.config/quill/speakers.json into whatever path is current, so
+        // pointing somewhere disposable is not on its own enough to start
+        // from nothing.
+        try Data("[]".utf8).write(to: path)
+
+        var registry = SpeakerRegistry()
+        try registry.learn(name: "them 2", embedding: [1, 0, 0])
+        try registry.learn(name: "Kai", embedding: [0, 1, 0])
+
+        try registry.rename("them 2", to: "Andres")
+        c.expect(
+            SpeakerRegistry().profiles.map(\.name).sorted(), ["Andres", "Kai"],
+            "a renamed voice keeps its place and loses its old name")
+        c.expect(
+            SpeakerRegistry().bestMatch(for: [1, 0, 0]), "Andres",
+            "and is still recognised by the embedding it was learned from")
+
+        // Renaming onto an existing name is a merge, which is the same
+        // operation as folding two voices together inside a session.
+        try registry.rename("Andres", to: "Kai")
+        c.expect(SpeakerRegistry().profiles.count, 1, "renaming onto an existing name merges")
+        c.expect(
+            SpeakerRegistry().bestMatch(for: [1, 1, 0]), "Kai",
+            "and the blend answers to both voices")
+
+        try registry.forget("Kai")
+        c.expect(SpeakerRegistry().profiles.isEmpty, true, "forgetting removes the profile")
+        try registry.forget("nobody")
+        c.expect(SpeakerRegistry().profiles.isEmpty, true, "forgetting an unknown name is a no-op")
+
+        c.expect((try? Data(contentsOf: live)) == before.0, true, "the real registry is untouched")
+        c.expect(
+            (try? Data(contentsOf: legacy)) == before.1, true,
+            "and so is the copy it may not have migrated from yet")
     }
 
     /// Sorting and search counting. Both are pure, and both are wrong in ways
