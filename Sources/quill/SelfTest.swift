@@ -57,6 +57,7 @@ struct SelfTest: ParsableCommand {
         try sessionNaming(c)
         try speakerRegistryEditing(c)
         try actionItems(c)
+        try trialAndLicence(c)
 
         print()
         if c.failures > 0 {
@@ -528,6 +529,118 @@ struct SelfTest: ParsableCommand {
                 Summarizer.engines(choice: .qwen25).count, 2,
                 "and the other is still a fallback rather than being dropped")
         }
+    }
+
+    /// The trial clock and the licence on disk.
+    ///
+    /// Both write real files and a real keychain item, so both are pointed at
+    /// disposable ones. Clobbering the live trial would silently hand this Mac
+    /// another thirty days, or take them away.
+    private func trialAndLicence(_ c: Checks) throws {
+        print("\nLicenceStore.publicKey")
+        c.expect(
+            LicenceStore.publicKey != nil, true,
+            "the embedded key parses — a mistyped constant fails here, not on a customer's Mac")
+
+        // Signed by aviary/licence with the matching private key. If the two
+        // ever drift apart this is the check that says so.
+        let real = """
+            ----- BEGIN PATRONUM LICENCE -----
+            eyJ2IjoxLCJpZCI6IlBRLVRFU1QtMDAwMS0wMDAxIiwibmFtZSI6IlRlc3QgQnV5ZXIiLCJlbWFpbCI6InRlc3RAZXhhbXBsZS5jb20iLCJwcm9kdWN0cyI6WyJxdWlsbCIsInBhcnJvdCJdLCJlZGl0aW9uIjoicHJvIiwiaXNzdWVkIjoiMjAyNi0wOS0yMiIsInVwZGF0ZXNVbnRpbCI6IjIwMjctMDktMjIiLCJtYWpvclZlcnNpb24iOjF9
+            .
+            od6Wsx3rFE9fhwrOzDb8J03pttDuTwTY-JbFJQf5a5Zeaj7Pmr_dOjakSeO41GvM3_l2f5bgzvrTqNUIy5BCAw
+            ----- END PATRONUM LICENCE -----
+            """
+        print("\nLicenceStore.save")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-licence-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        setenv("QUILL_LICENCE", dir.appendingPathComponent("licence.txt").path, 1)
+        defer { unsetenv("QUILL_LICENCE") }
+
+        c.expect(LicenceStore.licence(), nil, "nothing stored is no licence")
+        let saved = try LicenceStore.save(real)
+        c.expect(saved.id, "PQ-TEST-0001-0001", "a real licence verifies against the embedded key")
+        c.expect(saved.covers("quill"), true, "and covers this product")
+        c.expect(saved.covers("parrot"), true, "and the other half of the bundle")
+        c.expect(LicenceStore.licence()?.id, saved.id, "it comes back on the next read")
+
+        var tampered = Array(real)
+        // Flip a character inside the payload, not the armour.
+        if let index = tampered.firstIndex(of: "e") { tampered[index] = "f" }
+        c.expect(
+            (try? LicenceStore.save(String(tampered))) == nil, true,
+            "one altered character is refused")
+        c.expect(
+            LicenceStore.licence()?.id, saved.id,
+            "and the refusal left the stored licence alone")
+
+        try LicenceStore.remove()
+        c.expect(LicenceStore.licence(), nil, "removing it takes it away")
+
+        print("\nTrial")
+        let trialFile = dir.appendingPathComponent("trial")
+        setenv("QUILL_TRIAL", trialFile.path, 1)
+        setenv("QUILL_TRIAL_SERVICE", "com.patronum.quill.selftest", 1)
+        defer {
+            Trial.erase()
+            unsetenv("QUILL_TRIAL")
+            unsetenv("QUILL_TRIAL_SERVICE")
+        }
+        Trial.erase()
+        c.expect(Trial.started(), nil, "a Mac that has never run quill has no trial")
+
+        let start = Trial.startIfNeeded()
+        c.expect(Trial.started() != nil, true, "opening the app starts it")
+        c.expect(
+            Trial.startIfNeeded(now: start.addingTimeInterval(86_400)), start,
+            "and opening it again does not restart it")
+
+        // The whole point of the keychain half: deleting the app takes the
+        // support file with it and must not buy another thirty days.
+        try? FileManager.default.removeItem(at: trialFile)
+        c.expect(
+            Trial.started(), start,
+            "deleting the app leaves the keychain record, so a reinstall is not a fresh trial")
+        c.expect(Trial.startIfNeeded(), start, "and the file is written back from it")
+
+        c.expect(Trial.daysLeft(from: start, now: start), 30, "day zero has the whole trial")
+        c.expect(
+            Trial.daysLeft(from: start, now: start.addingTimeInterval(29 * 86_400)), 1,
+            "the last day has one left")
+        c.expect(
+            Trial.daysLeft(from: start, now: start.addingTimeInterval(45 * 86_400)), 0,
+            "and it floors at zero rather than counting backwards")
+
+        print("\nLicenceStore.entitlement")
+        c.expect(
+            LicenceStore.entitlement(now: start.addingTimeInterval(86_400)),
+            .trial(daysLeft: 29), "inside the trial, with the days left")
+        c.expect(
+            LicenceStore.entitlement(now: start.addingTimeInterval(40 * 86_400)), .free,
+            "after it, the free tier — not a lockout")
+        try LicenceStore.save(real)
+        c.expect(
+            LicenceStore.entitlement(now: start.addingTimeInterval(40 * 86_400)), .pro,
+            "a licence outranks an expired trial")
+        c.expect(
+            LicenceStore.entitlement(now: saved.updatesUntil.addingTimeInterval(86_400)), .lapsed,
+            "past the update year it lapses, which still allows Pro features")
+        c.expect(Entitlement.lapsed.allowsPro, true, "because lapsed is not revoked")
+
+        print("\nLicenceStore.mayInstall")
+        let after = saved.updatesUntil.addingTimeInterval(86_400)
+        c.expect(
+            LicenceStore.mayInstall(publishedOn: after, securityFix: false), false,
+            "a feature release past the update year is not offered")
+        c.expect(
+            LicenceStore.mayInstall(publishedOn: after, securityFix: true), true,
+            "a security fix always is")
+        try LicenceStore.remove()
+        c.expect(
+            LicenceStore.mayInstall(publishedOn: after, securityFix: false), true,
+            "and with no licence at all the free tier tracks the newest build")
     }
 
     /// Naming a session, and the initials on a speaker's disc.
