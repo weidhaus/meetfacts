@@ -31,29 +31,93 @@ struct SettingsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TabView(selection: $tab) {
-                ForEach(Tab.allCases) { tab in
-                    Group {
-                        switch tab {
-                        case .general: GeneralSettings()
-                        case .summaries: SummarySettings()
-                        case .about: AboutPane()
-                        }
-                    }
-                    .tabItem { Label(tab.rawValue, systemImage: tab.symbol) }
-                    .tag(tab)
-                }
+            HStack(spacing: 0) {
+                sidebar
+                Divider().overlay(Studio.lineSubtle)
+                content
             }
             Divider().overlay(Studio.lineSubtle)
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(Studio.Space.l)
+            footer
         }
-        .frame(width: 580, height: 560)
+        .frame(width: 660, height: 560)
         .background(Studio.surface)
+        // Sheets do not inherit the window's tint, and a settings pane in the
+        // system blue while the app around it is amber reads as another app.
+        .tint(Studio.accentInk)
+    }
+
+    /// A source list, the same shape as the window behind it.
+    ///
+    /// A segmented strip across the top is the other native answer, and it is
+    /// the one that made this pane look like a system dialog that had wandered
+    /// in. Quill's whole layout is a list on the left and a document on the
+    /// right; settings are not an exception to that.
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Tab.allCases) { item in
+                Button {
+                    tab = item
+                } label: {
+                    HStack(spacing: Studio.Space.s) {
+                        Image(systemName: item.symbol)
+                            .frame(width: 18)
+                            .foregroundStyle(
+                                tab == item ? Studio.accentInk : Studio.textSecondary)
+                        Text(item.rawValue)
+                            .font(.system(size: 13, weight: tab == item ? .semibold : .regular))
+                            .foregroundStyle(Studio.textPrimary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, Studio.Space.s)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(tab == item ? Studio.accentInk.opacity(0.12) : .clear))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(Studio.Space.s)
+        .frame(width: 168)
+        .frame(maxHeight: .infinity)
+        .background(Studio.sidebar)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Studio.Space.xl) {
+                // About opens with the product's own name and version, which
+                // is the same heading twice if the pane title is drawn too.
+                if tab != .about {
+                    Text(tab.rawValue)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(Studio.textPrimary)
+                }
+                switch tab {
+                case .general: GeneralSettings()
+                case .summaries: SummarySettings()
+                case .about: AboutPane()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Studio.Space.xl)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var footer: some View {
+        HStack {
+            Text("Stored on this Mac")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+            Spacer()
+            Button("Done") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(Studio.Space.l)
     }
 }
 
@@ -79,13 +143,18 @@ private struct Section<Content: View>: View {
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Studio.textSecondary)
-            content
-            if let note {
-                Text(note)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Studio.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: Studio.Space.s) {
+                content
+                if let note {
+                    Text(note)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Studio.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .padding(Studio.Space.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -99,8 +168,7 @@ private struct GeneralSettings: View {
     @State private var failure: String?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Studio.Space.xl) {
+        VStack(alignment: .leading, spacing: Studio.Space.xl) {
                 Section(
                     title: "Startup",
                     note: "Quill lives in the menu bar. Without this it only runs when you open it."
@@ -146,9 +214,8 @@ private struct GeneralSettings: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Studio.errorInk)
                 }
-            }
-            .padding(Studio.Space.xl)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func setLoginItem() {
@@ -172,8 +239,7 @@ private struct SummarySettings: View {
     @State private var context = Config.summaryContext() ?? 0
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Studio.Space.xl) {
+        VStack(alignment: .leading, spacing: Studio.Space.xl) {
                 Section(title: "After a recording") {
                     Toggle("Summarize automatically", isOn: $automatic)
                         .onChange(of: automatic) {
@@ -217,9 +283,8 @@ private struct SummarySettings: View {
                         }
                     }
                 }
-            }
-            .padding(Studio.Space.xl)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -236,14 +301,13 @@ private struct AboutPane: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Studio.Space.xl) {
+        VStack(alignment: .leading, spacing: Studio.Space.xl) {
                 HStack(spacing: Studio.Space.m) {
                     if let feather = MenuBarController.featherImage() {
                         Image(nsImage: feather)
                             .renderingMode(.template)
                             .resizable()
-                            .frame(width: 34, height: 34)
+                            .frame(width: 40, height: 40)
                             .foregroundStyle(Studio.accentInk)
                     }
                     VStack(alignment: .leading, spacing: 2) {
@@ -280,12 +344,11 @@ private struct AboutPane: View {
                     }
                 }
 
-                Text("Everything Quill records stays on this Mac.")
+                Text("Everything Quill records stays on this Mac. There is no account, no server, and nothing to switch off.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
-            }
-            .padding(Studio.Space.xl)
-            .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
