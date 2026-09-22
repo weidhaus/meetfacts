@@ -12,8 +12,25 @@ import Foundation
 /// tax on a one-person product, and Ollama's generic runner has no advantage
 /// on a Mac.
 struct OMLXEngine: SummaryEngine {
-    /// oMLX's default. Overridable for anyone who moved it.
-    var host: URL = URL(string: "http://127.0.0.1:8000")!
+    /// Where oMLX is listening. Its own default unless the user named
+    /// somewhere else — a different port, or another machine entirely.
+    var host: URL = Config.omlxHost() ?? Self.defaultHost
+
+    static let defaultHost = URL(string: "http://127.0.0.1:8000")!
+
+    /// What someone typed, as a URL, or nil if it cannot be one.
+    ///
+    /// The scheme is optional because nobody types one for a machine on their
+    /// own network: `mac-studio.local:8000` and `192.168.1.5:8000` are what
+    /// people actually write down.
+    static func address(_ typed: String) -> URL? {
+        let trimmed = typed.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        let text = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+        guard let url = URL(string: text), let host = url.host(), !host.isEmpty else { return nil }
+        return url
+    }
+
     /// Whatever oMLX calls the model — a directory name or an alias someone
     /// set in its admin panel. There is no fixed catalogue to match against,
     /// which is why Quill lists what the server reports rather than shipping
@@ -51,7 +68,7 @@ struct OMLXEngine: SummaryEngine {
             return .unavailable("oMLX is not running on this Mac")
         }
         guard !served.isEmpty else {
-            return .unavailable("oMLX has no model — add one in its dashboard")
+            return .unavailable("oMLX is serving no text model — add one in its dashboard")
         }
         guard model.isEmpty || served.contains(model) else {
             return .unavailable("\(model) is not one of oMLX's models")
@@ -64,19 +81,41 @@ struct OMLXEngine: SummaryEngine {
         (try? await models()) != nil
     }
 
-    /// The models oMLX is serving, by the name its API answers to.
+    /// The models oMLX is serving that can actually write a summary.
+    ///
+    /// Filtered by the type oMLX reports. It serves speech-to-text models
+    /// from the same list, and offering one here is a choice that can only
+    /// fail — Quill does its own transcription and never asks oMLX for it.
     func models() async throws -> [String] {
-        var request = URLRequest(url: host.appending(path: "/v1/models"))
+        if let status = try await fetch("/v1/models/status"),
+            let models = status["models"] as? [[String: Any]]
+        {
+            return models.compactMap {
+                ($0["model_type"] as? String) == "llm" ? $0["id"] as? String : nil
+            }
+        }
+        // An oMLX without /v1/models/status reports no types, so everything
+        // it serves is offered rather than nothing.
+        guard let list = try await fetch("/v1/models") else {
+            throw SummaryError.badResponse("oMLX did not answer /v1/models")
+        }
+        let entries = list["data"] as? [[String: Any]] ?? []
+        return entries.compactMap { $0["id"] as? String }
+    }
+
+    /// GET a JSON endpoint. nil means the server answered something other
+    /// than 200 — a path it does not have, typically — which is a different
+    /// thing from the server not being there, and only the caller knows
+    /// whether that matters.
+    private func fetch(_ path: String) async throws -> [String: Any]? {
+        var request = URLRequest(url: host.appending(path: path))
         request.timeoutInterval = 5
         authorize(&request)
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { throw Trouble.needsKey }
-        guard status == 200,
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { throw SummaryError.badResponse("oMLX did not answer /v1/models") }
-        let entries = object["data"] as? [[String: Any]] ?? []
-        return entries.compactMap { $0["id"] as? String }
+        guard status == 200 else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
     /// Bearer, which is what an OpenAI-compatible server expects. Omitted

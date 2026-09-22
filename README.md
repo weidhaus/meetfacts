@@ -32,6 +32,10 @@ transcription speed.
    automatically (the menu shows progress); a notification fires when the
    transcript is ready.
 
+4. **Play it back** from the sessions window. A transport sits under the
+   session title; the two tracks are mixed live, each can be muted on its own,
+   and clicking any timestamp in the transcript plays from there.
+
 Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 
 | File | Contents |
@@ -115,6 +119,9 @@ Optional, at `~/.config/quill/config.json`:
   file rather than baking a path into the LaunchAgent, so changing it later is
   one command plus a restart.
 - `transcription.enabled` — set `false` to just record.
+- `omlx_host` — where oMLX is listening, if not `http://127.0.0.1:8000`. A
+  bare `mac-studio.local:8000` works; the scheme is filled in. Set it from
+  Settings → Model rather than by hand.
 - `mic_voice_processing` — Apple's echo cancellation on the mic (default off).
   Set `true` when recording meetings through the speakers, so playback doesn't
   bleed into the mic track and get transcribed twice as "me". The trade: while
@@ -196,14 +203,19 @@ everybody:
 | Engine | Cost |
 |---|---|
 | **Apple on-device model** | Nothing to install, no download, no network — but needs Apple Intelligence switched on |
-| **Ollama** (Qwen2.5 7B, or Mistral 7B) | Works anywhere, at the price of a ~4.5 GB model download |
+| **A model served by oMLX** | Reads more of a long meeting at once, at the price of installing [oMLX](https://github.com/jundot/omlx) and a model download in its dashboard |
 
 Both run entirely on this Mac. There is no cloud option and there will not be
 one: it would undo the only promise quill makes that matters.
 
-A model download is **several gigabytes and never starts on its own** — it
-happens when you run `--download` and confirm. Summaries are off by default for
-the same reason.
+oMLX is normally on this Mac, but it does not have to be — `omlx_host` points
+quill at a server on your own network, for the case where a Mac Studio does the
+work for a laptop. That is the one setting that moves a transcript off this
+machine, and the Model settings say so plainly whenever it is set.
+
+Weights are **gigabytes and never download on their own** — quill has no model
+download of its own at all; models are added in oMLX's dashboard. Summaries are
+off by default for the same reason.
 
 Transcripts longer than a model's context are condensed section by section
 first, splitting on speaker boundaries so a turn is never cut in half, then

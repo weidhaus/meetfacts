@@ -17,8 +17,15 @@ struct ModelList: View {
     @State private var showingSetup = false
     @State private var typedKey = ""
     @State private var keySource = OMLXKey.source
+    @State private var typedHost = Config.omlxHost()?.absoluteString ?? ""
+    @State private var host = OMLXEngine(model: "").host
 
-    private let dashboard = URL(string: "http://localhost:8000/admin")!
+    /// oMLX's own admin panel, wherever the server actually is.
+    private var dashboard: URL { host.appending(path: "/admin") }
+
+    /// Whether oMLX is this machine. Several sentences on this page are
+    /// promises that are only true while it is.
+    private var onThisMac: Bool { host.host() == "127.0.0.1" || host.host() == "localhost" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.m) {
@@ -37,10 +44,11 @@ struct ModelList: View {
             }
             .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
 
+            serverRow
             keyRow
 
             if serverRunning && served.isEmpty && loaded {
-                Text("oMLX is running but serving no models. Add one from its dashboard.")
+                Text("oMLX is running but serving no text model. Add one from its dashboard.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
             }
@@ -49,7 +57,9 @@ struct ModelList: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.errorInk)
             }
-            Text("Nothing downloads on its own, and nothing is uploaded at all.")
+            Text(onThisMac
+                ? "Nothing downloads on its own, and nothing is uploaded at all."
+                : "Nothing downloads on its own, and nothing leaves your own network.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
         }
@@ -61,7 +71,9 @@ struct ModelList: View {
             Text("Model")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Studio.textSecondary)
-            Text("Summaries are written on this Mac. Nothing is sent anywhere, and none of it needs an account or an internet connection once the weights are here. This machine has \(Hardware.ramLabel).")
+            Text(onThisMac
+                ? "Summaries are written on this Mac. Nothing is sent anywhere, and none of it needs an account or an internet connection once the weights are here. This machine has \(Hardware.ramLabel)."
+                : "Summaries are written by the oMLX server you named below. Nothing goes to a company or over the internet, and none of it needs an account.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -211,7 +223,56 @@ struct ModelList: View {
         }
     }
 
+    /// Where oMLX is. Below the list because for nearly everyone the answer
+    /// is "here" and the field is a question they never need to read — but
+    /// oMLX on the Mac Studio, serving the laptop, is a real setup and there
+    /// is no way to guess the address.
+    private var serverRow: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xs) {
+            HStack(spacing: Studio.Space.s) {
+                TextField(OMLXEngine.defaultHost.absoluteString, text: $typedHost)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 260)
+                    .onSubmit(saveHost)
+                Button("Connect", action: saveHost)
+                    .disabled(typedHost == (Config.omlxHost()?.absoluteString ?? ""))
+                if Config.omlxHost() != nil {
+                    Button("Use This Mac") {
+                        typedHost = ""
+                        saveHost()
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            Text(onThisMac
+                ? "oMLX server address. Leave it as it is unless you moved the port."
+                : "Summaries are written on \(host.host() ?? "that server"), not on this Mac. The transcript is sent there over your network.")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     // MARK: -
+
+    private func saveHost() {
+        let wanted = typedHost.trimmingCharacters(in: .whitespaces)
+        do {
+            if wanted.isEmpty {
+                try Config.remove("omlx_host")
+            } else {
+                guard OMLXEngine.address(wanted) != nil else {
+                    failure = "\(wanted) is not an address oMLX could be at"
+                    return
+                }
+                try Config.set("omlx_host", to: wanted)
+            }
+            failure = nil
+            Task { await refresh() }
+        } catch {
+            failure = "\(error.localizedDescription)"
+        }
+    }
 
     private func choose(_ model: String?) {
         do {
@@ -228,7 +289,11 @@ struct ModelList: View {
     }
 
     private func refresh() async {
+        // Rebuilt rather than held: the address can change from the field
+        // above, and an engine captured once would keep asking the old one.
         let engine = OMLXEngine(model: "")
+        host = engine.host
+        typedHost = Config.omlxHost()?.absoluteString ?? ""
         served = (try? await engine.models()) ?? []
         serverRunning = await engine.serverRunning()
         loaded = true

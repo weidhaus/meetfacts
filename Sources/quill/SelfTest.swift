@@ -58,6 +58,7 @@ struct SelfTest: ParsableCommand {
         try speakerRegistryEditing(c)
         try actionItems(c)
         try trialAndLicence(c)
+        omlxAddress(c)
 
         print()
         if c.failures > 0 {
@@ -65,6 +66,21 @@ struct SelfTest: ParsableCommand {
             throw ExitCode(1)
         }
         print("✓ all checks passed")
+    }
+
+    /// The address field takes what people actually type, which is rarely a
+    /// URL. Getting this wrong points summaries at nowhere and reports the
+    /// server as down.
+    private func omlxAddress(_ c: Checks) {
+        print("\nOMLXEngine.address")
+        func text(_ typed: String) -> String { OMLXEngine.address(typed)?.absoluteString ?? "nil" }
+        c.expect(text("192.168.1.5:8000"), "http://192.168.1.5:8000", "bare host and port gains a scheme")
+        c.expect(text("mac-studio.local:8000"), "http://mac-studio.local:8000", "bonjour name")
+        c.expect(text("https://box.example:443"), "https://box.example:443", "an explicit scheme is kept")
+        c.expect(text("  127.0.0.1:8000  "), "http://127.0.0.1:8000", "surrounding space is trimmed")
+        c.expect(text(""), "nil", "empty is not an address")
+        c.expect(text("   "), "nil", "blank is not an address")
+        c.expect(text(":8000"), "nil", "a port with no host is not an address")
     }
 
     private func speakerMigration(_ c: Checks) throws {

@@ -170,7 +170,7 @@ Use 56–60-point rows at normal density with a minimum 8-point gap between mont
 
 Main content begins with 24–32-point padding, the title, and one readable metadata line. The speaker strip wraps where necessary. Below it, transcript turns share a timestamp gutter, a small identity cue, and one text column. Limit prose to **680 points** where space permits; at 1000 points the available width will naturally be narrower. Paragraphs reflow; long names never push body text beyond the viewport.
 
-Timestamps identify moments in the transcript. They are not styled as playback controls because audio playback is not implemented. A speaker label opens speaker actions. Text editing remains available through the existing double-click workflow, with a discoverable contextual Edit action proposed as an accessibility improvement.
+Timestamps identify moments in the transcript and, now that playback exists, seek to them. A speaker label opens speaker actions. Text editing remains available through the existing double-click workflow, with a discoverable contextual Edit action proposed as an accessibility improvement.
 
 At the minimum window size, reduce main padding to 16, keep title at 22–24, wrap the speaker strip, and move secondary toolbar labels into native overflow. Never reduce transcript text to fit a fixed composition. The generated plate is a roomy presentation view; its large avatars, tall rows, and generous title are to be scaled to these working dimensions.
 
@@ -180,7 +180,7 @@ Search is literal transcript search, not a chatbot. Results replace the library 
 
 Speaker renaming and merging need clear scopes and a visible confirmation of which labels will change. Keep a named speaker distinguishable from an unlabelled “them 2” identity. Do not use photographs or pretend the app knows a person's face.
 
-The current library reloads when opened and after local edits; it is not yet a live session-status dashboard. Keep recording in the menu bar for the initial visual refresh. A live recording row, waveform, pause control, in-window record button, editable meeting title, or playback transport would be new product work and is outside these concept plates.
+The current library reloads when opened and after local edits; it is not yet a live session-status dashboard. Keep recording in the menu bar for the initial visual refresh. A live recording row, waveform, pause control, or in-window record button would be new product work and is outside these concept plates. The editable meeting title and the playback transport were built afterwards.
 
 ### The summary as a composed page
 

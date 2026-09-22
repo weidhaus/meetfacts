@@ -168,6 +168,18 @@ enum Config {
         return id
     }
 
+    /// Where oMLX is listening, when it is not on this Mac's default port.
+    ///
+    /// A whole address rather than a port, because the useful case is not a
+    /// moved port — it is a Mac Studio under the desk doing the work for a
+    /// laptop. Worth saying out loud: pointing this somewhere else sends the
+    /// transcript to that machine. It stays off the internet, but "on this
+    /// Mac" becomes "on that one".
+    static func omlxHost() -> URL? {
+        guard let typed = load()?["omlx_host"] as? String else { return nil }
+        return OMLXEngine.address(typed)
+    }
+
     /// Transcript characters per summary request, overriding the model's own
     /// figure. Set when someone wants a bigger window than the default, or a
     /// smaller one because a long request is taking too long on their machine.
