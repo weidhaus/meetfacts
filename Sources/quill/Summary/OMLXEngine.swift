@@ -32,8 +32,22 @@ struct OMLXEngine: SummaryEngine {
 
     var contextBudget: Int { Config.summaryContext() ?? Self.defaultContextChars }
 
+    /// Why oMLX cannot answer. Kept apart from "not running", because the
+    /// three have completely different remedies and reporting all of them as
+    /// silence sends people to reinstall a server that was already up.
+    enum Trouble: Error, Equatable {
+        case unreachable
+        case needsKey
+    }
+
     func availability() async -> SummaryAvailability {
-        guard let served = try? await models() else {
+        let served: [String]
+        do {
+            served = try await models()
+        } catch Trouble.needsKey {
+            return .unavailable(
+                "oMLX needs an API key — paste one in Settings, or turn off the key check for localhost in its dashboard")
+        } catch {
             return .unavailable("oMLX is not running on this Mac")
         }
         guard !served.isEmpty else {
@@ -54,12 +68,22 @@ struct OMLXEngine: SummaryEngine {
     func models() async throws -> [String] {
         var request = URLRequest(url: host.appending(path: "/v1/models"))
         request.timeoutInterval = 5
+        authorize(&request)
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 || status == 403 { throw Trouble.needsKey }
+        guard status == 200,
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { throw SummaryError.badResponse("oMLX did not answer /v1/models") }
         let entries = object["data"] as? [[String: Any]] ?? []
         return entries.compactMap { $0["id"] as? String }
+    }
+
+    /// Bearer, which is what an OpenAI-compatible server expects. Omitted
+    /// entirely when there is no key, because oMLX can be told not to want one.
+    private func authorize(_ request: inout URLRequest) {
+        guard let key = OMLXKey.current else { return }
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     }
 
     func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary {
@@ -84,6 +108,7 @@ struct OMLXEngine: SummaryEngine {
         // Generous: a 27B model on a long transcript is minutes, not seconds,
         // and a timeout here throws away work that was nearly done.
         request.timeoutInterval = 900
+        authorize(&request)
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": model,
             "messages": [["role": "user", "content": prompt]],
@@ -95,6 +120,7 @@ struct OMLXEngine: SummaryEngine {
         guard let http = response as? HTTPURLResponse else {
             throw SummaryError.badResponse("no response from oMLX")
         }
+        if http.statusCode == 401 || http.statusCode == 403 { throw Trouble.needsKey }
         guard http.statusCode == 200 else {
             // oMLX returns an OpenAI-shaped error; its message is the useful
             // half and is worth showing rather than a status code.

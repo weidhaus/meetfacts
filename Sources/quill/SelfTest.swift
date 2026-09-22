@@ -611,6 +611,43 @@ struct SelfTest: ParsableCommand {
             AudioDevices.isPlumbing(uid: "AppleUSBAudioEngine:Logitech", name: "Logitech StreamCam"),
             false, "so is a USB one")
 
+        print("\nOMLXKey")
+        let omlxDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-omlx-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: omlxDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: omlxDir) }
+        let settings = omlxDir.appendingPathComponent("settings.json")
+        setenv("QUILL_OMLX_SETTINGS", settings.path, 1)
+        setenv("QUILL_OMLX_SERVICE", "com.patronum.quill.omlx.selftest", 1)
+        defer {
+            OMLXKey.store(nil)
+            unsetenv("QUILL_OMLX_SETTINGS")
+            unsetenv("QUILL_OMLX_SERVICE")
+        }
+        OMLXKey.store(nil)
+
+        c.expect(OMLXKey.current, nil, "no file and no typed key is no key at all")
+        c.expect(OMLXKey.source, .none, "and nothing claims to be the source")
+
+        try Data(#"{"auth":{"api_key":"from-settings"}}"#.utf8).write(to: settings)
+        c.expect(OMLXKey.current, "from-settings", "oMLX's own settings supply it")
+        c.expect(OMLXKey.source, .omlxSettings, "and say so, since that is worth showing")
+
+        OMLXKey.store("typed-by-hand")
+        c.expect(
+            OMLXKey.current, "typed-by-hand",
+            "a key typed into Quill wins — someone running oMLX elsewhere needs a way to say so")
+        c.expect(OMLXKey.source, .typed, "and that is reported as the source")
+        OMLXKey.store(nil)
+        c.expect(OMLXKey.current, "from-settings", "clearing it falls back rather than to nothing")
+
+        // Every one of these is a reason to fall back quietly: the server may
+        // not want a key at all, and failing here would break a working setup.
+        try Data(#"{"auth":{}}"#.utf8).write(to: settings)
+        c.expect(OMLXKey.current, nil, "a settings file with no key is not an error")
+        try Data("not json".utf8).write(to: settings)
+        c.expect(OMLXKey.current, nil, "and neither is one that does not parse")
+
         print("\nStudio.Theme")
         c.expect(Studio.Theme.named(nil).id, "amber", "no theme stored is the brand one")
         c.expect(Studio.Theme.named("banana").id, "amber", "and so is a name that no longer exists")
