@@ -485,6 +485,26 @@ struct SelfTest: ParsableCommand {
         let untitled = try SummaryPrompt.parse(#"{"overview":"Talked it through."}"#)
         c.expect(untitled.title, nil, "a reply without one still parses")
 
+        print("\nSummarizer.engines — pinning Apple")
+        if #available(macOS 26.0, *) {
+            let pinned = Summarizer.engines(choice: Summarizer.appleChoice)
+            c.expect(pinned.count, 1, "pinned means pinned — no second engine to fall through to")
+            c.expect(
+                pinned.first?.name, AppleSummaryEngine().name,
+                "and the one engine is Apple's")
+        }
+
+        print("\nMeetingSummary.ActionItem reminderID")
+        let withReminder = try JSONDecoder().decode(
+            MeetingSummary.ActionItem.self,
+            from: Data(#"{"task":"Send the deck","owner":null,"reminderID":"x-apple-reminder:1"}"#.utf8))
+        c.expect(
+            withReminder.reminderID, "x-apple-reminder:1",
+            "a pushed item remembers where it went, so a second push cannot duplicate it")
+        let never = try JSONDecoder().decode(
+            MeetingSummary.ActionItem.self, from: Data(#"{"task":"Book the room"}"#.utf8))
+        c.expect(never.reminderID, nil, "and one written before this existed still reads")
+
         print("\nSummarizer.engines")
         c.expect(
             Summarizer.engines(choice: "mlx-community/Qwen3-8B").first?.name.hasPrefix("oMLX"),

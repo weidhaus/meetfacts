@@ -47,6 +47,8 @@
          never prompts, so the app never even appears in the Calendars pane.
          Both keys: the FullAccess one is macOS 14+, the older one is the
          fallback. -->
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>Quill adds a meeting's action items to your Reminders, if you switch that on. It only writes the items it created and never reads the rest of your reminders.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>quill reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar, and nothing leaves this Mac.</string>
     <key>NSCalendarsUsageDescription</key>

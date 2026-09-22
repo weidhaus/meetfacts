@@ -289,9 +289,39 @@ private struct GeneralSettings: View {
 // MARK: - Summaries
 
 private struct SummarySettings: View {
+    /// Asking for access is the moment the toggle is switched on, not app
+    /// launch: a recorder that demands your reminders before you have asked
+    /// for anything is a recorder people say no to.
+    private func setReminders() {
+        guard reminders else {
+            try? Config.set("reminders_enabled", to: false)
+            remindersProblem = nil
+            return
+        }
+        Task {
+            let granted = await RemindersExport.requestAccess()
+            if granted {
+                try? Config.set("reminders_enabled", to: true)
+                lists = RemindersExport.lists()
+                remindersProblem = nil
+            } else {
+                // macOS never prompts twice, so saying "try again" would be a
+                // lie — the only way back is System Settings.
+                reminders = false
+                try? Config.set("reminders_enabled", to: false)
+                remindersProblem =
+                    "Quill does not have access to Reminders. System Settings → Privacy & Security → Reminders."
+            }
+        }
+    }
+
     @State private var automatic = Config.summaryEnabled()
     @State private var autoName = Config.autoNameSessions()
     @State private var context = Config.summaryContext() ?? 0
+    @State private var reminders = Config.remindersEnabled()
+    @State private var remindersList = Config.remindersList() ?? ""
+    @State private var lists: [String] = RemindersExport.lists()
+    @State private var remindersProblem: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
@@ -307,6 +337,42 @@ private struct SummarySettings: View {
                             try? Config.set("auto_name", to: autoName)
                         }
                     note("Only ever replaces a date. A calendar title, or a name you typed, is never overwritten.")
+                }
+
+                SettingsSection(title: "Reminders") {
+                    if LicenceStore.allowsPro {
+                        Toggle("Add action items to Apple Reminders", isOn: $reminders)
+                            .onChange(of: reminders) { setReminders() }
+                        if reminders {
+                            Picker("List", selection: $remindersList) {
+                                Text("Default list").tag("")
+                                ForEach(lists, id: \.self) { name in
+                                    Text(name).tag(name)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                            .fixedSize()
+                            .onChange(of: remindersList) {
+                                if remindersList.isEmpty {
+                                    try? Config.remove("reminders_list")
+                                } else {
+                                    try? Config.set("reminders_list", to: remindersList)
+                                }
+                            }
+                        }
+                        note("Added once, when a summary is written. Ticking an item here ticks it there — Quill never reads your reminders back, only the ones it made.")
+                        if let remindersProblem {
+                            Label(remindersProblem, systemImage: "exclamationmark.triangle")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Studio.errorInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        ProLocked(
+                            feature: .autoSummary,
+                            note: "Action items still live in Quill's own list, which nothing gates.")
+                    }
                 }
 
                 Divider().overlay(Studio.lineSubtle)

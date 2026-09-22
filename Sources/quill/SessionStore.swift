@@ -258,6 +258,9 @@ enum SessionStore {
         guard var summary = summary(in: dir), summary.actionItems.indices.contains(index)
         else { return }
         summary.actionItems[index].done = done
+        // Tick it in Reminders too, when it was pushed there. One direction
+        // only — Quill never reads Reminders back.
+        RemindersExport.complete(summary.actionItems[index], done: done)
         try summary.write(to: dir, title: summaryTitle(in: dir))
     }
 

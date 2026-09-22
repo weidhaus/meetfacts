@@ -10,11 +10,25 @@ enum Summarizer {
     /// someone made — and often a multi-gigabyte download they went and
     /// fetched — so it takes the lead instead, with Apple's as the fallback.
     ///
+    /// The choice that pins Apple's engine rather than merely preferring it.
+    ///
+    /// Not a model name — Apple's model has none, and a sentinel is honest
+    /// about that. Without it there was no way to say "always this one" once
+    /// oMLX was running: Automatic prefers Apple but falls through, and every
+    /// other choice puts oMLX first.
+    static let appleChoice = "apple"
+
     /// Takes the choice rather than reading it, so the rule can be tested
     /// without a config file and on a Mac of either vintage.
     static func engines(choice: String? = Config.summaryModelChoice()) -> [SummaryEngine] {
+        guard #available(macOS 26.0, *) else {
+            // No Apple engine to pin or prefer; oMLX is all there is.
+            return [OMLXEngine(model: choice == appleChoice ? "" : (choice ?? ""))]
+        }
+        // Pinned means pinned: no fallback. If Apple Intelligence is off, the
+        // reason says so rather than a different model quietly answering.
+        if choice == appleChoice { return [AppleSummaryEngine()] }
         let omlx = OMLXEngine(model: choice ?? "")
-        guard #available(macOS 26.0, *) else { return [omlx] }
         return choice == nil ? [AppleSummaryEngine(), omlx] : [omlx, AppleSummaryEngine()]
     }
 
@@ -109,8 +123,9 @@ enum Summarizer {
         // Before the write, so summary.md is headed with the name the session
         // is about to have rather than the date it is about to stop being.
         nameIfUnnamed(dir, from: summary)
-        try summary.write(to: dir, title: SessionStore.summaryTitle(in: dir))
-        return summary
+        let pushed = pushToReminders(summary, dir: dir) ?? summary
+        try pushed.write(to: dir, title: SessionStore.summaryTitle(in: dir))
+        return pushed
     }
 
     /// Give an unnamed session the name the model suggested.
@@ -125,6 +140,27 @@ enum Summarizer {
         let session = SessionStore.load(dir: dir)
         guard session.name == nil, session.meetingName == nil else { return }
         try? SessionStore.rename(session, to: suggested)
+    }
+
+    /// Put the action items in Reminders, if that was asked for.
+    ///
+    /// Returns the summary carrying the reminder ids, so the write that
+    /// follows records them — without that a re-summarized session would push
+    /// the same tasks again and fill somebody's list twice.
+    ///
+    /// Best-effort: a meeting's transcript and summary must not be lost
+    /// because a reminders list was renamed.
+    static func pushToReminders(_ summary: MeetingSummary, dir: URL) -> MeetingSummary? {
+        guard Config.remindersEnabled(), LicenceStore.allowsPro else { return nil }
+        do {
+            return try RemindersExport.push(
+                summary, session: SessionStore.load(dir: dir),
+                listName: Config.remindersList())
+        } catch {
+            FileHandle.standardError.write(Data(
+                "could not add reminders for \(dir.lastPathComponent): \(error)\n".utf8))
+            return nil
+        }
     }
 
     /// Summarize text, condensing first when it cannot fit in one request.
