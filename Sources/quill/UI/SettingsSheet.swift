@@ -57,8 +57,19 @@ struct SettingsSheet: View {
     }
 }
 
+/// An explanation of the control above it, indented to sit under its label.
+@ViewBuilder
+private func note(_ text: String) -> some View {
+    Text(text)
+        .font(.system(size: 12))
+        .foregroundStyle(Studio.textSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 20)
+        .padding(.bottom, Studio.Space.xs)
+}
+
 /// A labelled block, so every settings pane has the same rhythm.
-private struct Group_<Content: View>: View {
+private struct Section<Content: View>: View {
     let title: String
     var note: String?
     @ViewBuilder var content: Content
@@ -84,20 +95,34 @@ private struct Group_<Content: View>: View {
 
 private struct GeneralSettings: View {
     @State private var launchAtLogin = LoginItem.isEnabled
+    @State private var commandQQuits = Config.commandQQuits()
     @State private var failure: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Studio.Space.xl) {
-                Group_(
+                Section(
                     title: "Startup",
-                    note: "quill lives in the menu bar. Without this it only runs when you open it."
+                    note: "Quill lives in the menu bar. Without this it only runs when you open it."
                 ) {
-                    Toggle("Open quill at login", isOn: $launchAtLogin)
+                    Toggle("Open Quill at login", isOn: $launchAtLogin)
                         .onChange(of: launchAtLogin) { setLoginItem() }
                 }
 
-                Group_(
+                Section(title: "Closing") {
+                    Picker("⌘Q", selection: $commandQQuits) {
+                        Text("Closes this window, Quill keeps running").tag(false)
+                        Text("Quits Quill").tag(true)
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+                    .onChange(of: commandQQuits) {
+                        try? Config.set("cmd_q_quits", to: commandQQuits)
+                    }
+                    note("Quitting stops the recorder too. ⌘W always just closes the window.")
+                }
+
+                Section(
                     title: "Recordings",
                     note: "Audio, transcripts and summaries, one folder per session. Nothing is sent anywhere."
                 ) {
@@ -149,29 +174,25 @@ private struct SummarySettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Studio.Space.xl) {
-                Group_(
-                    title: "After a recording",
-                    note: "Summarizing runs a language model on this Mac. It costs time and battery, which is why it is a choice rather than a default."
-                ) {
+                Section(title: "After a recording") {
                     Toggle("Summarize automatically", isOn: $automatic)
                         .onChange(of: automatic) {
                             try? Config.set("summary_enabled", to: automatic)
                         }
+                    note("Runs a language model on this Mac. It costs time and battery, which is why it is a choice rather than a default.")
+
                     Toggle("Name sessions from their summary", isOn: $autoName)
                         .onChange(of: autoName) {
                             try? Config.set("auto_name", to: autoName)
                         }
-                    Text("Naming only ever replaces a date. A calendar title, or a name you typed, is never overwritten.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Studio.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    note("Only ever replaces a date. A calendar title, or a name you typed, is never overwritten.")
                 }
 
                 Divider().overlay(Studio.lineSubtle)
 
                 ModelList()
 
-                Group_(
+                Section(
                     title: "Context size",
                     note: "How much transcript goes into one request. Below the model's own figure a long meeting is summarized in pieces and stitched back together — slower, but it loses far less than cutting the end off."
                 ) {
@@ -236,7 +257,7 @@ private struct AboutPane: View {
                     }
                 }
 
-                Group_(title: "Updates") {
+                Section(title: "Updates") {
                     Button {
                         checking = true
                         Updater.shared.checkForUpdates()
@@ -247,9 +268,9 @@ private struct AboutPane: View {
                     .disabled(checking)
                 }
 
-                Group_(
+                Section(
                     title: "Acknowledgements",
-                    note: "What quill is built from, and the obligations that come with it — including your own, when you record other people."
+                    note: "What Quill is built from, and the obligations that come with it — including your own, when you record other people."
                 ) {
                     Button {
                         let dir = FileManager.default.temporaryDirectory
@@ -259,7 +280,7 @@ private struct AboutPane: View {
                     }
                 }
 
-                Text("Everything quill records stays on this Mac.")
+                Text("Everything Quill records stays on this Mac.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
             }

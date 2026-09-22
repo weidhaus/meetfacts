@@ -151,11 +151,11 @@ struct NotifyCommand: ParsableCommand {
         let (title, body, category) =
             meeting
             ? (
-                "quill — a meeting looks live",
+                "Quill — a meeting looks live",
                 "Not recording yet.",
                 Notifications.Meeting.category
             )
-            : ("quill — test", "If this shows a feather, the icon is right.", nil as String?)
+            : ("Quill — test", "If this shows a feather, the icon is right.", nil as String?)
 
         if let error = Notifications.postBlocking(title: title, body: body, category: category) {
             // Expected, and not a fault in the setting. UserNotifications
@@ -485,6 +485,9 @@ final class AppController {
         self.root = root
         menuBar.onToggle = { [weak self] in self?.toggle() }
         menuBar.onQuit = { [weak self] in self?.shutdown() }
+        // Same shutdown from the window's ⌘Q, so a recording in progress is
+        // finalized either way rather than cut off by a terminate.
+        SessionsWindowController.shared.onQuit = { [weak self] in self?.shutdown() }
         menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
         // Two surfaces on purpose: the menu item persists until the update is
         // installed, the notification is the one moment it gets noticed.
@@ -530,7 +533,7 @@ final class AppController {
         meetingWatcher.onMeetingDetected = { context in
             let what = context?.title ?? context?.platform ?? "A meeting"
             notifyUser(
-                title: "quill — \(what) looks live",
+                title: "Quill — \(what) looks live",
                 // Short on purpose: a banner truncates mid-sentence, and the
                 // button already says what to do. The menu bar remains the
                 // route when the AppleScript fallback drops the button.
@@ -602,7 +605,7 @@ final class AppController {
                 "still opening the audio devices after 5s — the microphone or the system-audio tap has not returned\n"
                     .utf8))
             notifyUser(
-                title: "quill — still starting",
+                title: "Quill — still starting",
                 body: "The audio devices have not opened yet.")
         }
         Task { [weak self] in
@@ -631,7 +634,7 @@ final class AppController {
                 }
             case .failure(let error):
                 FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
-                notifyUser(title: "quill — recording failed", body: "\(error)")
+                notifyUser(title: "Quill — recording failed", body: "\(error)")
                 self.menuBar.update(recording: false, elapsed: nil)
             }
         }

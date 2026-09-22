@@ -157,13 +157,13 @@ actor TranscriptionCoordinator {
                 // After the transcript, never instead of it: a summary that
                 // fails must not cost you the record it was made from.
                 await summarizeIfEnabled(dir)
-                notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
+                notifyUser(title: "Quill — transcript ready", body: dir.lastPathComponent)
                 runHook(for: dir)
             } catch {
                 log(dir, "transcription failed: \(error)")
                 lastFailure = dir.lastPathComponent
                 notifyUser(
-                    title: "quill — transcription failed",
+                    title: "Quill — transcription failed",
                     body: "\(dir.lastPathComponent) — see transcribe.log"
                 )
             }

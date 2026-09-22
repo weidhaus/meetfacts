@@ -16,11 +16,19 @@ import SwiftUI
 final class SessionsWindowController: NSObject, NSWindowDelegate {
     static let shared = SessionsWindowController()
     private var window: NSWindow?
+    /// Titled when the menu opens, because what it does is a setting.
+    private let commandQItem = NSMenuItem(
+        title: "Quit Quill", action: #selector(commandQ), keyEquivalent: "q")
 
     /// Set by `quill sessions`, which has nothing to do once the window is
     /// gone. The daemon leaves this nil — closing the window there must not
     /// take the menu bar with it.
     var onClose: (() -> Void)?
+
+    /// How to stop Quill altogether. The daemon points this at its own
+    /// shutdown so a recording is finalized rather than cut off; without one,
+    /// terminating is all there is to do.
+    var onQuit: (() -> Void)?
 
     func windowWillClose(_ notification: Notification) {
         // Back to a menu-bar agent: a Dock tile for a recorder that has no
@@ -74,27 +82,32 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// The standard Edit menu, and nothing else.
+    /// The standard Edit menu, plus the two ways out.
     ///
-    /// Deliberately no Quit: ⌘Q here would take the recorder down with the
-    /// window, and quitting quill is what the menu bar item is for.
+    /// ⌘Q used to be bound to nothing at all, on the reasoning that quitting
+    /// from here would take the recorder down with the window. That is a real
+    /// hazard and a dead keystroke is not the answer to it: the shortcut does
+    /// what the setting says, and the menu item says which.
     private func installMainMenu() {
         guard NSApp.mainMenu == nil else { return }
         let main = NSMenu()
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        appMenu.delegate = self
         let settings = NSMenuItem(
             title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         appMenu.addItem(settings)
         appMenu.addItem(.separator())
         appMenu.addItem(
-            withTitle: "Hide quill", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+            withTitle: "Hide Quill", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)),
             keyEquivalent: "w")
+        commandQItem.target = self
+        appMenu.addItem(commandQItem)
         appItem.submenu = appMenu
         main.addItem(appItem)
 
@@ -117,6 +130,27 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func openSettings() { show(settings: true) }
+
+    /// ⌘Q. Quits, or closes the window and leaves Quill in the menu bar.
+    @objc private func commandQ() {
+        if Config.commandQQuits() {
+            if let onQuit { onQuit() } else { NSApp.terminate(nil) }
+        } else {
+            window?.performClose(nil)
+        }
+    }
+}
+
+extension SessionsWindowController: NSMenuDelegate {
+    /// Retitle ⌘Q as the menu opens.
+    ///
+    /// The setting can be changed in this very window, so the title is read
+    /// at the moment it is shown rather than when the menu was built — an
+    /// item that says "Quit" and closes a window is worse than no item.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        commandQItem.title = Config.commandQQuits()
+            ? "Quit Quill" : "Close Window, Keep Recording"
+    }
 }
 
 // MARK: - Root
@@ -700,7 +734,7 @@ private struct SessionDetail: View {
                 Button(action: onSpeakers) {
                     Label("Speakers", systemImage: "person.2")
                 }
-                .help("Every voice quill recognises")
+                .help("Every voice Quill recognises")
             }
             ToolbarItem {
                 Button(action: onSettings) {
@@ -1569,7 +1603,7 @@ private struct SpeakerManager: View {
             Text("Speakers")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
-            Text("Voices quill recognises, so it can label them without being asked again.")
+            Text("Voices Quill recognises, so it can label them without being asked again.")
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
