@@ -624,6 +624,9 @@ private struct SessionDetail: View {
     /// nil while the title is just a title. Non-nil is the text being typed.
     @State private var titleDraft: String?
     @FocusState private var titleFocused: Bool
+    /// Owned here rather than by the transcript pane: the audio belongs to
+    /// the session, and it should not stop because you switched to Summary.
+    @StateObject private var player = SessionPlayer()
 
     /// Document identity, once, in the content area. Date, duration and
     /// organizer sit beneath it as one readable metadata line — not uppercase
@@ -691,11 +694,14 @@ private struct SessionDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             documentHeader
+            PlayerBar(player: player)
             Divider().overlay(Studio.lineSubtle)
             Group {
                 switch pane {
                 case .transcript:
-                    TranscriptPane(session: session, query: query, onChanged: onChanged)
+                    TranscriptPane(
+                        session: session, query: query, onChanged: onChanged,
+                        onSeek: player.seek(toMs:))
                 case .summary: SummaryPane(session: session)
                 }
             }
@@ -716,6 +722,11 @@ private struct SessionDetail: View {
         // Both, because Rename on an already-selected session leaves this view
         // in place (onChange fires) while Rename on another rebuilds it
         // (onAppear fires and onChange never sees a transition).
+        // Keyed on the session rather than onAppear: switching sessions in a
+        // split view reuses this view, and without the key the second session
+        // would play the first one's audio.
+        .task(id: session.id) { player.load(session.dir) }
+        .onDisappear { player.stop() }
         .onAppear { if renameRequest { renameRequest = false; beginRename() } }
         .onChange(of: renameRequest) {
             if renameRequest { renameRequest = false; beginRename() }
@@ -776,6 +787,9 @@ private struct TranscriptPane: View {
     let session: Session
     var query: String = ""
     var onChanged: () -> Void = {}
+    /// Play from this point. The timestamps were always the right control for
+    /// it; until there was a player they had nothing to do.
+    var onSeek: (Int) -> Void = { _ in }
 
     /// Read once into state, never from `body`. A transcript is hundreds of
     /// kilobytes of JSON and SwiftUI re-evaluates `body` freely — reading the
@@ -829,7 +843,8 @@ private struct TranscriptPane: View {
                     block: block,
                     query: query,
                     isCurrentMatch: isCurrentMatch(block),
-                    onCorrect: { correct(block, to: $0) }
+                    onCorrect: { correct(block, to: $0) },
+                    onSeek: { onSeek(block.startMs) }
                 )
                 .id(block.id)
             }
@@ -1058,6 +1073,7 @@ private struct BlockView: View {
     var query: String = ""
     var isCurrentMatch = false
     var onCorrect: (String) -> Void = { _ in }
+    var onSeek: () -> Void = {}
 
     @State private var editing = false
     @State private var draft = ""
@@ -1068,12 +1084,17 @@ private struct BlockView: View {
         // forms one column, rather than every turn starting at its own
         // indent.
         HStack(alignment: .top, spacing: Studio.Space.m) {
-            Text(Format.clock(block.startMs))
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(Studio.textSecondary)
-                .frame(width: 44, alignment: .trailing)
-                .padding(.top, 3)
-                .accessibilityLabel("at \(Format.clock(block.startMs))")
+            Button(action: onSeek) {
+                Text(Format.clock(block.startMs))
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Studio.textSecondary)
+                    .frame(width: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 3)
+            .help("Play from here")
+            .accessibilityLabel("Play from \(Format.clock(block.startMs))")
 
             turn
         }
@@ -1812,7 +1833,9 @@ extension Empty where Actions == EmptyView {
     }
 }
 
-private enum Format {
+/// Internal rather than file-private: the player strip formats the same
+/// clock, and two copies of it would drift apart.
+enum Format {
     static func duration(_ seconds: TimeInterval) -> String {
         let total = Int(seconds)
         let h = total / 3600, m = (total % 3600) / 60

@@ -8,7 +8,9 @@
 
 **Proposed:** make that reading workspace feel like a private editorial studio through composition, typography, a proprietary feather identity, and restrained material contrast. Preserve its actual job: find a conversation, understand it, correct its record, name its voices, and inspect its summary.
 
-These concepts do not introduce live transcription, playback, a waveform, input meters, pause/resume, recording controls in the window, cloud collaboration, or task management. Timestamps remain transcript references, not seek controls. Action items remain readable text, not checkboxes or assignable tasks.
+These concepts do not introduce live transcription, a waveform, input meters, recording controls in the window, cloud collaboration, or task management.
+
+**Since implemented, beyond these concepts:** playback of the session's two tracks from a transport under the document title, with per-track muting; transcript timestamps are seek controls; action items are checkboxes that can be pushed to Apple Reminders.
 
 ## 2. Window, layout, and identity
 
