@@ -96,8 +96,24 @@ final class MicRecorder: @unchecked Sendable {
     /// once at start, and a second time (voiceProcessing: false) if the
     /// liveness check trips.
     private func attach(voiceProcessing: Bool) throws {
+        // Timed per step. "mic 48043ms" narrowed the stall to this function;
+        // which line owns it decides whether the fix is the input device, the
+        // output device AVAudioEngine insists on running, or the graph itself.
+        let began = Date()
+        var marks: [(String, TimeInterval)] = []
+        func mark(_ what: String) { marks.append((what, Date().timeIntervalSince(began))) }
+        defer {
+            var last: TimeInterval = 0
+            let breakdown = marks.map { name, at -> String in
+                defer { last = at }
+                return String(format: "%@ %.0fms", name, (at - last) * 1000)
+            }.joined(separator: " · ")
+            FileHandle.standardError.write(Data("  mic: \(breakdown)\n".utf8))
+        }
+
         engine = AVAudioEngine()
         let input = engine.inputNode
+        mark("engine+input")
 
         // Resolved here, at record start, rather than held as a device object:
         // a Bluetooth headset chosen last week may be off today, and a meeting
@@ -139,7 +155,9 @@ final class MicRecorder: @unchecked Sendable {
                 voice = false
             }
         }
+        mark("select device")
         let inputFormat = input.outputFormat(forBus: 0)
+        mark("input format")
 
         // One explicit mono client format. With voice processing this is the
         // Voice I/O boundary format on both sides of the duplex unit — never
@@ -178,6 +196,7 @@ final class MicRecorder: @unchecked Sendable {
         } catch {
             throw RecorderError.fileCreationFailed(error)
         }
+        mark("open file")
 
         if voice {
             // Complete the duplex graph: VoiceProcessingIO must render to an
@@ -193,7 +212,9 @@ final class MicRecorder: @unchecked Sendable {
             try installRawTap(on: input, inputFormat: inputFormat, monoFormat: monoFormat)
         }
 
+        mark("install tap")
         engine.prepare()
+        mark("prepare")
         do {
             try engine.start()
         } catch {
@@ -201,6 +222,11 @@ final class MicRecorder: @unchecked Sendable {
             file = nil
             throw RecorderError.engineStartFailed(error)
         }
+        // The one that matters: AVAudioEngine starts its output unit on the
+        // default output device even when nothing is connected to it, so a
+        // recorder that plays nothing can still end up waiting on a Bluetooth
+        // headset to negotiate a profile.
+        mark("engine.start")
 
         let report = "mic: voiceProcessing=\(input.isVoiceProcessingEnabled) "
             + "input=\(input.outputFormat(forBus: 0)) tap=\(monoFormat)\n"

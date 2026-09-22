@@ -57,15 +57,24 @@ final class RecordingSession: @unchecked Sendable {
         mic.preferredDeviceUID = Config.inputDeviceUID()
         system.scope = Config.systemAudioScope()
         mark("config")
-        try system.start(writingTo: dir.appendingPathComponent("system.caf"))
-        mark("system tap")
+        // Microphone first, then the system tap — the order is the whole
+        // difference between instant and unusable.
+        //
+        // Opening an input device while a process tap is already running makes
+        // CoreAudio take tens of seconds: measured 35.5s with the tap first
+        // against 144ms with the mic first, on the same machine, same devices,
+        // seconds apart. It stalls the audio stack system-wide while it
+        // happens, so the whole Mac appears to freeze. Reversed, the same two
+        // operations cost 171ms together.
+        try mic.start(writingTo: dir.appendingPathComponent("mic.caf"))
+        mark("mic")
         do {
-            try mic.start(writingTo: dir.appendingPathComponent("mic.caf"))
+            try system.start(writingTo: dir.appendingPathComponent("system.caf"))
         } catch {
-            system.stop()
+            mic.stop()
             throw error
         }
-        mark("mic")
+        mark("system tap")
 
         var last: TimeInterval = 0
         let breakdown = marks.map { name, at -> String in
