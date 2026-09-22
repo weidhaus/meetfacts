@@ -25,31 +25,50 @@ enum Summarizer {
         /// passed over. A silent fallback is indistinguishable from the
         /// choice being honoured — which is how someone ends up believing a
         /// model they never downloaded is writing their summaries.
-        case engine(SummaryEngine, skipped: [String])
+        case engine(SummaryEngine, skipped: [Skip])
         /// Every engine's reason, so the user is told what to fix rather than
         /// just that nothing worked.
         case none(reasons: String)
     }
 
+    /// An engine that was passed over, and why.
+    ///
+    /// The two are kept apart because the window shows only the reason — the
+    /// engine that did run is already named in the line above it — while the
+    /// command line has no such line and needs both.
+    struct Skip: Sendable, Equatable {
+        let engine: String
+        let reason: String
+
+        var line: String { "\(engine): \(reason)" }
+    }
+
     /// The first engine that can actually run, or every reason none could.
     static func resolveEngine() async -> Resolution {
-        var skipped: [String] = []
+        var skipped: [Skip] = []
         for engine in engines() {
             switch await engine.availability() {
             case .available: return .engine(engine, skipped: skipped)
-            case .unavailable(let why): skipped.append("\(engine.name): \(why)")
+            case .unavailable(let why):
+                skipped.append(Skip(engine: engine.name, reason: why))
             }
         }
-        return .none(reasons: skipped.map { "  " + $0 }.joined(separator: "\n"))
+        return .none(
+            reasons: skipped.map { "  " + $0.line }.joined(separator: "\n")
+                + "\n\nGet one from Models in the sessions window, "
+                + "or run `quill summarize --download`.")
     }
 
     /// What the window says above an unsummarized session: which engine will
-    /// run, and what it is standing in for.
+    /// write it, and what it is standing in for.
     static func plan() async -> String {
         switch await resolveEngine() {
         case .engine(let engine, let skipped):
-            let head = "Will use \(engine.name)."
-            return skipped.isEmpty ? head : head + " " + skipped.joined(separator: " ")
+            let head = "\(engine.name) will write it, here on this Mac."
+            // Only the first: a second skip means nothing could run, which is
+            // the other branch entirely.
+            guard let first = skipped.first else { return head }
+            return head + "\n" + first.reason + " — open Models to get it."
         case .none(let reasons):
             return "No summary engine is available.\n" + reasons
         }
@@ -58,7 +77,9 @@ enum Summarizer {
     /// Why a preferred engine was passed over, if one was. Shown beside a
     /// finished summary, where "why does this say Apple?" is the question.
     static func skippedEngines() async -> [String] {
-        if case .engine(_, let skipped) = await resolveEngine() { return skipped }
+        if case .engine(_, let skipped) = await resolveEngine() {
+            return skipped.map(\.reason)
+        }
         return []
     }
 
