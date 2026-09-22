@@ -1178,6 +1178,9 @@ private struct SummaryPane: View {
     @State private var skipped: [String] = []
     /// What would run if Generate were pressed now.
     @State private var plan: String?
+    /// Held until confirmed: a re-summary replaces what is on screen, and a
+    /// model reworded item loses its tick.
+    @State private var regenerating = false
 
     var body: some View {
         Group {
@@ -1222,6 +1225,18 @@ private struct SummaryPane: View {
             guard !loaded else { return }
             summary = SessionStore.summary(in: session.dir)
             loaded = true
+        }
+        .confirmationDialog(
+            "Summarize this meeting again?",
+            isPresented: $regenerating, titleVisibility: .visible
+        ) {
+            Button("Summarize Again") {
+                regenerating = false
+                generate()
+            }
+            Button("Cancel", role: .cancel) { regenerating = false }
+        } message: {
+            Text("The transcript is untouched. Action items you have ticked stay ticked if their wording survives; anything the model rewords starts fresh.")
         }
         .task {
             // Cheap: one loopback request to oMLX, or nothing at all when it
@@ -1282,10 +1297,18 @@ private struct SummaryPane: View {
             list("Notes", summary.keyPoints)
 
             Divider().overlay(Studio.lineSubtle)
-            Text("Summaries can be wrong. The transcript is the record — check anything that matters against it.")
-                .font(.system(size: 12))
-                .foregroundStyle(Studio.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
+                Text("Summaries can be wrong. The transcript is the record — check anything that matters against it.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if LicenceStore.allowsPro {
+                    Button("Summarize Again") { regenerating = true }
+                        .buttonStyle(.accessoryBar)
+                        .disabled(generating)
+                }
+            }
         }
         .padding(.horizontal, Studio.Space.xl)
         .padding(.vertical, Studio.Space.xl)

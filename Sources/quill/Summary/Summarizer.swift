@@ -119,7 +119,12 @@ enum Summarizer {
         }
 
         let meeting = loadMeeting(in: dir)
-        let summary = try await summarize(text: text, context: meeting, engine: engine)
+        var summary = try await summarize(text: text, context: meeting, engine: engine)
+        // Re-summarizing must not lose what was already ticked off, nor strand
+        // the reminders those ticks were linked to.
+        if let old = SessionStore.summary(in: dir) {
+            summary = summary.carryingProgress(from: old)
+        }
         // Before the write, so summary.md is headed with the name the session
         // is about to have rather than the date it is about to stop being.
         nameIfUnnamed(dir, from: summary)

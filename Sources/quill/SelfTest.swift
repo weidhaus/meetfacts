@@ -424,6 +424,31 @@ struct SelfTest: ParsableCommand {
         c.expect(markdown.contains("- [x] Send the deck"), true, "a done item renders ticked")
         c.expect(markdown.contains("- [ ] Book the room"), true, "an open one does not")
 
+        print("\nMeetingSummary.carryingProgress")
+        var before = MeetingSummary(overview: "First pass.")
+        before.actionItems = [
+            .init(task: "Send the deck", owner: "Kai", done: true, reminderID: "rem-1"),
+            .init(task: "Book the room", owner: nil, done: false),
+        ]
+        var after = MeetingSummary(overview: "Second pass, different words.")
+        after.actionItems = [
+            .init(task: "Send the deck", owner: "Kai"),
+            .init(task: "Reserve a meeting room", owner: nil),
+        ]
+        let merged = after.carryingProgress(from: before)
+        c.expect(
+            merged.actionItems[0].done, true,
+            "an item whose wording survived is the same commitment and keeps its tick")
+        c.expect(
+            merged.actionItems[0].reminderID, "rem-1",
+            "and keeps its reminder, so a re-summary does not orphan one and make a second")
+        c.expect(
+            merged.actionItems[1].done, false,
+            "a reworded item starts fresh — matching loosely would tick off something nobody did")
+        c.expect(
+            merged.overview, "Second pass, different words.",
+            "and the new summary is the one kept")
+
         print("\nSessionStore.setActionItem")
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("quill-actions-\(UUID().uuidString)", isDirectory: true)
