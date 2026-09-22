@@ -533,6 +533,9 @@ final class AppController {
     /// the notification it posts has a button and two copies would have drifted
     /// the moment one of them changed.
     private func watchForMeetings() {
+        // Pro. Free records what you tell it to; noticing a call has started
+        // is the work quill does without being asked.
+        guard LicenceStore.allowsPro else { return }
         meetingWatcher.isRecording = { [weak self] in self?.session != nil }
         meetingWatcher.onMeetingDetected = { context in
             let what = context?.title ?? context?.platform ?? "A meeting"

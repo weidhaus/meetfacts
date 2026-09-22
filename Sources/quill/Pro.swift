@@ -15,7 +15,7 @@ enum ProFeature: String, CaseIterable, Identifiable {
     case autoSummary
     case autoName
     case calendar
-    case autoRecord
+    case meetingAlerts
 
     var id: String { rawValue }
 
@@ -24,7 +24,7 @@ enum ProFeature: String, CaseIterable, Identifiable {
         case .autoSummary: return "Automatic summaries"
         case .autoName: return "Automatic naming"
         case .calendar: return "Calendar"
-        case .autoRecord: return "Automatic recording"
+        case .meetingAlerts: return "Meeting alerts"
         }
     }
 
@@ -36,8 +36,11 @@ enum ProFeature: String, CaseIterable, Identifiable {
             return "Sessions named after what was discussed, not the date."
         case .calendar:
             return "The meeting's title and the people in it, from your calendar."
-        case .autoRecord:
-            return "Recording starts when a call does, without being asked."
+        case .meetingAlerts:
+            // Deliberately not "recording starts on its own": it does not.
+            // quill notices and offers; the press is still yours. Saying
+            // otherwise would sell something that is not there.
+            return "Quill notices when a call starts and offers to record it."
         }
     }
 }

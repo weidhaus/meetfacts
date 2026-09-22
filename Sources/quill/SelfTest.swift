@@ -641,6 +641,27 @@ struct SelfTest: ParsableCommand {
         c.expect(
             LicenceStore.mayInstall(publishedOn: after, securityFix: false), true,
             "and with no licence at all the free tier tracks the newest build")
+
+        print("\nGates")
+        // Every Pro feature routes through one predicate. Checking it here is
+        // what makes "it is gated" a fact rather than a claim about call sites
+        // nobody re-reads. Runs last, because it leaves this Mac unlicensed.
+        c.expect(
+            LicenceStore.entitlement(now: start.addingTimeInterval(40 * 86_400)), .free,
+            "past the trial with no licence, this Mac is free")
+        // Through the entitlement, because allowsPro reads the real clock and
+        // this Mac is inside its trial right now — which is the correct
+        // answer today and the wrong one to assert against.
+        c.expect(
+            LicenceStore.entitlement(now: start.addingTimeInterval(40 * 86_400)).allowsPro,
+            false, "and Pro is refused there")
+        c.expect(
+            ProFeature.allCases.map(\.rawValue).sorted(),
+            ["autoName", "autoSummary", "calendar", "meetingAlerts"],
+            "the Pro list names the four things gated, as the app names them")
+        c.expect(
+            ProFeature.allCases.allSatisfy { !$0.label.isEmpty && !$0.blurb.isEmpty }, true,
+            "and each can say what it is, since the licence pane lists them")
     }
 
     /// Naming a session, and the initials on a speaker's disc.
