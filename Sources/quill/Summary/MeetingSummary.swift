@@ -12,11 +12,16 @@ struct MeetingSummary: Codable, Equatable {
         let owner: String?
         /// Ticked off.
         var done: Bool = false
+        /// The Reminders item this was pushed to, when it was. Recorded so a
+        /// second push cannot duplicate it, and so ticking here can tick
+        /// there.
+        var reminderID: String? = nil
 
-        init(task: String, owner: String?, done: Bool = false) {
+        init(task: String, owner: String?, done: Bool = false, reminderID: String? = nil) {
             self.task = task
             self.owner = owner
             self.done = done
+            self.reminderID = reminderID
         }
 
         /// Decoded leniently, because every summary written before this
@@ -27,6 +32,7 @@ struct MeetingSummary: Codable, Equatable {
             task = try c.decode(String.self, forKey: .task)
             owner = try c.decodeIfPresent(String.self, forKey: .owner)
             done = try c.decodeIfPresent(Bool.self, forKey: .done) ?? false
+            reminderID = try c.decodeIfPresent(String.self, forKey: .reminderID)
         }
     }
 

@@ -26,6 +26,8 @@ struct ModelList: View {
             explainer
             VStack(spacing: 0) {
                 automaticRow
+                Divider().overlay(Studio.lineSubtle)
+                appleRow
                 if serverRunning {
                     ForEach(served, id: \.self) { model in
                         Divider().overlay(Studio.lineSubtle)
@@ -123,6 +125,24 @@ struct ModelList: View {
             Spacer(minLength: 0)
             if chosen != nil {
                 Button("Use") { choose(nil) }
+            }
+        }
+        .padding(Studio.Space.m)
+    }
+
+    /// Apple's engine, chosen outright rather than merely preferred.
+    private var appleRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
+            VStack(alignment: .leading, spacing: 3) {
+                label("Apple Intelligence", chosen: chosen == Summarizer.appleChoice)
+                Text("Always the on-device model built into macOS, even when oMLX is running. Nothing to install.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if chosen != Summarizer.appleChoice {
+                Button("Use") { choose(Summarizer.appleChoice) }
             }
         }
         .padding(Studio.Space.m)

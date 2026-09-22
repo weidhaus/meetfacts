@@ -130,6 +130,15 @@ enum Config {
         load()?["meeting_reminders"] as? Bool ?? true
     }
 
+    /// Whether action items are pushed into Apple Reminders.
+    static func remindersEnabled() -> Bool { load()?["reminders_enabled"] as? Bool ?? false }
+
+    /// Which Reminders list, by title. nil means the system default.
+    static func remindersList() -> String? {
+        guard let name = load()?["reminders_list"] as? String, !name.isEmpty else { return nil }
+        return name
+    }
+
     /// Whether a summary is generated after each transcript. Off by default:
     /// it needs a model, and nothing should quietly start using one.
     static func summaryEnabled() -> Bool { load()?["summary_enabled"] as? Bool ?? false }
