@@ -1181,16 +1181,24 @@ private struct SummaryPane: View {
     /// Held until confirmed: a re-summary replaces what is on screen, and a
     /// model reworded item loses its tick.
     @State private var regenerating = false
+    @State private var stage: Summarizer.Stage = .starting
+    @State private var startedAt: Date?
 
     var body: some View {
         Group {
             if let summary, !summary.isEmpty {
                 ScrollView { page(summary) }
+                    // The old summary stays readable underneath, because it is
+                    // still the current one until the new one lands — and if
+                    // this fails, nothing was lost.
+                    .overlay(alignment: .top) { if generating { working } }
             } else if generating {
                 Empty(
                     title: "Summarizing…",
                     symbol: "sparkles",
-                    message: "Reading the transcript on this machine. This can take a minute.",
+                    // The live stage rather than a fixed sentence, so the
+                    // first-time case says as much as the re-summary does.
+                    message: stage.label + " On this machine, so a long meeting takes minutes.",
                     progress: true)
             } else {
                 Empty(
@@ -1244,6 +1252,40 @@ private struct SummaryPane: View {
             skipped = await Summarizer.skippedEngines()
             plan = await Summarizer.plan()
         }
+    }
+
+    /// What is happening, and for how long.
+    ///
+    /// The elapsed count is the part that matters. A stage label alone still
+    /// looks stuck after ninety seconds; a number that keeps moving is the
+    /// difference between waiting and pressing the button again.
+    private var working: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            HStack(spacing: Studio.Space.s) {
+                ProgressView().controlSize(.small)
+                Text(stage.label)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Studio.textPrimary)
+                if let startedAt {
+                    Text(elapsed(since: startedAt, now: context.date))
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Studio.textSecondary)
+                }
+            }
+            .padding(.horizontal, Studio.Space.m)
+            .padding(.vertical, Studio.Space.s)
+            .background(Studio.raised, in: Capsule())
+            .overlay(Capsule().stroke(Studio.lineSubtle, lineWidth: 1))
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+            .padding(.top, Studio.Space.m)
+        }
+    }
+
+    private func elapsed(since start: Date, now: Date) -> String {
+        let total = max(0, Int(now.timeIntervalSince(start)))
+        return total < 60
+            ? "\(total)s"
+            : String(format: "%d:%02d", total / 60, total % 60)
     }
 
     /// Tick an action item off, or back on.
@@ -1389,9 +1431,13 @@ private struct SummaryPane: View {
     private func generate() {
         generating = true
         failure = nil
+        stage = .starting
+        startedAt = Date()
         Task {
             do {
-                summary = try await Summarizer.summarize(session: session.dir)
+                summary = try await Summarizer.summarize(session: session.dir) { next in
+                    Task { @MainActor in stage = next }
+                }
             } catch {
                 // Engine unavailability is the common case (no oMLX model
                 // pulled, no Apple Intelligence) and its message already says
@@ -1399,6 +1445,7 @@ private struct SummaryPane: View {
                 failure = "\(error)"
             }
             generating = false
+            startedAt = nil
         }
     }
 
