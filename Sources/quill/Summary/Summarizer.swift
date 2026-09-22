@@ -12,12 +12,10 @@ enum Summarizer {
     ///
     /// Takes the choice rather than reading it, so the rule can be tested
     /// without a config file and on a Mac of either vintage.
-    static func engines(choice: OllamaEngine.Model? = Config.summaryModelChoice())
-        -> [SummaryEngine]
-    {
-        let ollama = OllamaEngine(model: choice ?? Config.summaryModel())
-        guard #available(macOS 26.0, *) else { return [ollama] }
-        return choice == nil ? [AppleSummaryEngine(), ollama] : [ollama, AppleSummaryEngine()]
+    static func engines(choice: String? = Config.summaryModelChoice()) -> [SummaryEngine] {
+        let omlx = OMLXEngine(model: choice ?? "")
+        guard #available(macOS 26.0, *) else { return [omlx] }
+        return choice == nil ? [AppleSummaryEngine(), omlx] : [omlx, AppleSummaryEngine()]
     }
 
     enum Resolution {
@@ -139,14 +137,14 @@ enum Summarizer {
         // An hour of conversation does not fit in a 7B model's window.
         // Condensing each part first loses far less than truncating, which is
         // the obvious alternative and silently discards the end of the meeting.
-        guard let ollama = engine as? OllamaEngine else {
+        guard let omlx = engine as? OMLXEngine else {
             // Engines without a condense pass get as much as they can hold.
             return try await engine.summarize(
                 String(text.prefix(engine.contextBudget)), context: context)
         }
         var notes: [String] = []
         for chunk in chunks(of: text, size: engine.contextBudget) {
-            notes.append(try await ollama.condense(chunk))
+            notes.append(try await omlx.condense(chunk))
         }
         return try await engine.summarize(notes.joined(separator: "\n\n"), context: context)
     }

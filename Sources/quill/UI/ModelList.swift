@@ -1,52 +1,42 @@
 import AppKit
 import SwiftUI
 
-/// The summary models on this Mac: which is in use, what is downloaded, what
-/// is arriving, and what can go.
+/// Which model writes the summaries.
 ///
-/// Weights are the largest thing quill ever puts on a disk — eighteen
-/// gigabytes for the big one — and until now the only way to see them was
-/// `ollama list`. Downloads stay an explicit press: nothing here starts on
-/// its own, because several gigabytes should never be a side effect of
-/// opening a window.
+/// There is no catalogue here any more. oMLX serves whatever is in its model
+/// directory, under whatever name it was given, and it has no API for adding
+/// one — that happens in its own dashboard. So this lists what the server
+/// reports and gets out of the way, rather than shipping a list of models
+/// Quill would then have to keep in step with somebody else's.
 struct ModelList: View {
-    /// Name → size on disk, as Ollama reports it.
-    @State private var installed: [String: Int64] = [:]
-    /// Model id → progress line, while a pull is running.
-    @State private var pulling: [String: String] = [:]
-    /// nil when nothing is named in the config, which means Apple's engine
-    /// leads and Ollama is the fallback.
-    @State private var chosen: String? = Config.summaryModelChoice()?.id
-    @State private var removing: OllamaEngine.Model?
+    @State private var served: [String] = []
+    @State private var chosen: String? = Config.summaryModelChoice()
     @State private var serverRunning = true
+    @State private var loaded = false
     @State private var failure: String?
-    /// Expanded until there is a model on the disk, then collapsed.
     @State private var showingSetup = false
+
+    private let dashboard = URL(string: "http://localhost:8000/admin")!
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.m) {
             header
             explainer
-            if serverRunning {
-                VStack(spacing: 0) {
-                    automaticRow
-                    Divider().overlay(Studio.lineSubtle)
-                    ForEach(OllamaEngine.Model.all, id: \.id) { model in
+            VStack(spacing: 0) {
+                automaticRow
+                if serverRunning {
+                    ForEach(served, id: \.self) { model in
+                        Divider().overlay(Studio.lineSubtle)
                         row(model)
-                        // Not after the last one: a divider on the card's
-                        // bottom edge reads as a line under the card.
-                        if model.id != OllamaEngine.Model.all.last?.id {
-                            Divider().overlay(Studio.lineSubtle)
-                        }
                     }
                 }
-                .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
-                if !strays.isEmpty { straySection }
-            } else {
-                Text("Ollama is not running on this Mac, so these cannot be managed from here. Apple's on-device model needs nothing installed and keeps working without it.")
+            }
+            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
+
+            if serverRunning && served.isEmpty && loaded {
+                Text("oMLX is running but serving no models. Add one from its dashboard.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
@@ -58,20 +48,6 @@ struct ModelList: View {
                 .foregroundStyle(Studio.textSecondary)
         }
         .task { await refresh() }
-        .confirmationDialog(
-            removing.map { "Remove \($0.label)?" } ?? "",
-            isPresented: Binding(
-                get: { removing != nil }, set: { if !$0 { removing = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Remove", role: .destructive) {
-                if let model = removing { remove(model) }
-                removing = nil
-            }
-            Button("Cancel", role: .cancel) { removing = nil }
-        } message: {
-            Text("It comes back only by downloading it again.")
-        }
     }
 
     private var header: some View {
@@ -79,44 +55,38 @@ struct ModelList: View {
             Text("Model")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Studio.textSecondary)
-            Text("Every one of these runs on this Mac. Nothing is sent anywhere, and none of it needs an account or an internet connection once the weights are here. This machine has \(Hardware.ramLabel).")
+            Text("Summaries are written on this Mac. Nothing is sent anywhere, and none of it needs an account or an internet connection once the weights are here. This machine has \(Hardware.ramLabel).")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    /// How to get a downloaded model working, in the place where someone
-    /// discovers they need one.
-    ///
-    /// Collapsed once Ollama is running and holding something, because at
-    /// that point the instructions are answering a question nobody is asking
-    /// any more.
+    /// Collapsed once oMLX is running with something loaded, because at that
+    /// point the instructions answer a question nobody is asking any more.
     @ViewBuilder
     private var explainer: some View {
-        let ready = serverRunning && !installed.isEmpty
+        let ready = serverRunning && !served.isEmpty
         DisclosureGroup(isExpanded: $showingSetup) {
             VStack(alignment: .leading, spacing: Studio.Space.s) {
                 step(1, "Apple's on-device model is built into macOS. It needs nothing installed, and it is what Quill uses unless you choose otherwise.")
-                step(2, "A larger model reads more of a long meeting at once. Those run under Ollama, a small program that keeps model weights on your disk and answers Quill over loopback — it is not a service and it has no account.")
-                step(3, "Install Ollama and leave it running, then pick a model below and press Download. The weights are fetched once, and after that summarizing works with the Wi-Fi off.")
+                step(2, "A larger model reads more of a long meeting at once. Those run under oMLX, an inference server for Apple Silicon that keeps model weights on your disk and answers Quill over loopback — it is not a service and it has no account.")
+                step(3, "Install oMLX, start it, and add a model from its dashboard. Quill lists whatever it is serving. After that summarizing works with the Wi-Fi off.")
                 HStack(spacing: Studio.Space.s) {
-                    Button("Get Ollama") {
-                        if let url = URL(string: "https://ollama.com/download") {
+                    Button("Get oMLX") {
+                        if let url = URL(string: "https://github.com/jundot/omlx") {
                             NSWorkspace.shared.open(url)
                         }
                     }
-                    Text("or `brew install ollama`")
-                        .font(.system(size: 12).monospaced())
-                        .foregroundStyle(Studio.textSecondary)
-                        .textSelection(.enabled)
+                    Button("Open oMLX Dashboard") { NSWorkspace.shared.open(dashboard) }
+                        .disabled(!serverRunning)
                 }
                 .padding(.top, Studio.Space.xs)
             }
             .padding(.top, Studio.Space.s)
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            Text(ready ? "How local models work" : "How to use a downloaded model")
+            Text(ready ? "How local models work" : "How to use a larger model")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Studio.textSecondary)
         }
@@ -135,16 +105,13 @@ struct ModelList: View {
         }
     }
 
-    /// No model named at all.
-    ///
-    /// Not a model in the list, because it is not one: it is the absence of a
-    /// choice, which is what lets Apple's engine lead. Naming this explicitly
-    /// is the only way back from a choice once one is made.
+    /// No model named at all — the absence of a choice, which is what lets
+    /// Apple's engine lead. Naming it is the only way back from a choice.
     private var automaticRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
             VStack(alignment: .leading, spacing: 3) {
                 label("Automatic", chosen: chosen == nil)
-                Text("Apple's on-device model when it is available, otherwise the largest downloaded model.")
+                Text("Apple's on-device model when it is available, otherwise whatever oMLX is serving.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -157,11 +124,24 @@ struct ModelList: View {
         .padding(Studio.Space.m)
     }
 
+    private func row(_ model: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
+            label(model, chosen: model == chosen)
+            Spacer(minLength: 0)
+            if model != chosen {
+                Button("Use") { choose(model) }
+            }
+        }
+        .padding(Studio.Space.m)
+    }
+
     private func label(_ text: String, chosen isChosen: Bool) -> some View {
         HStack(spacing: Studio.Space.s) {
             Text(text)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(Studio.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
             if isChosen {
                 Text("In use")
                     .font(.system(size: 10, weight: .medium))
@@ -173,99 +153,16 @@ struct ModelList: View {
         }
     }
 
-    private func row(_ model: OllamaEngine.Model) -> some View {
-        let onDisk = installedBytes(model)
-        let status = pulling[model.id]
-        return HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
-            VStack(alignment: .leading, spacing: 3) {
-                label(model.label, chosen: model.id == chosen)
-                Text(detail(model, onDisk: onDisk, status: status))
-                    .font(.system(size: 12))
-                    .foregroundStyle(
-                        Hardware.ramGB < model.minimumRAMGB && onDisk == nil
-                            ? Studio.errorInk : Studio.textSecondary)
-            }
-            Spacer(minLength: 0)
-            if status != nil {
-                ProgressView().controlSize(.small)
-            } else {
-                // Choosing a model quill cannot run yet is allowed: it is how
-                // you say what you want before the download finishes, and the
-                // summary window says plainly what ran instead meanwhile.
-                if model.id != chosen {
-                    Button("Use") { choose(model.id) }
-                }
-                if onDisk != nil {
-                    Button("Remove", role: .destructive) { removing = model }
-                } else {
-                    Button("Download") { download(model) }
-                }
-            }
-        }
-        .padding(Studio.Space.m)
-    }
-
-    private func detail(_ model: OllamaEngine.Model, onDisk: Int64?, status: String?) -> String {
-        if let status { return status }
-        if let onDisk { return "Downloaded · \(size(onDisk))" }
-        // The memory bar matters most before the download, not after: this is
-        // the moment to say eighteen gigabytes will not run well here.
-        if Hardware.ramGB < model.minimumRAMGB {
-            return String(
-                format: "~%.0f GB · needs %.0f GB of memory", model.approximateGB,
-                model.minimumRAMGB)
-        }
-        return String(format: "Not downloaded · ~%.0f GB", model.approximateGB)
-    }
-
-    /// Models on disk that quill does not offer — pulled by hand, or left
-    /// over from another tool. Listed so the space they take is visible, and
-    /// removable for the same reason.
-    private var strays: [String] {
-        installed.keys
-            .filter { name in !OllamaEngine.Model.all.contains { $0.matches(tag: name) } }
-            .sorted()
-    }
-
-    private var straySection: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.s) {
-            Text("Also on this Mac")
-                .font(.system(size: 11, weight: .medium))
-                .tracking(0.6)
-                .foregroundStyle(Studio.textSecondary)
-            ForEach(strays, id: \.self) { name in
-                HStack(spacing: Studio.Space.m) {
-                    Text(name)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Studio.textPrimary)
-                    Text(size(installed[name] ?? 0))
-                        .font(.system(size: 12))
-                        .foregroundStyle(Studio.textSecondary)
-                    Spacer(minLength: 0)
-                    Button("Remove", role: .destructive) { removeByName(name) }
-                }
-            }
-        }
-    }
-
     // MARK: -
 
-    private func installedBytes(_ model: OllamaEngine.Model) -> Int64? {
-        installed.first { model.matches(tag: $0.key) }?.value
-    }
-
-    private func size(_ bytes: Int64) -> String {
-        String(format: "%.1f GB", Double(bytes) / 1_073_741_824)
-    }
-
-    private func choose(_ id: String?) {
+    private func choose(_ model: String?) {
         do {
-            if let id {
-                try Config.set("summary_model", to: id)
+            if let model {
+                try Config.set("summary_model", to: model)
             } else {
                 try Config.remove("summary_model")
             }
-            chosen = id
+            chosen = model
             failure = nil
         } catch {
             failure = "\(error.localizedDescription)"
@@ -273,42 +170,9 @@ struct ModelList: View {
     }
 
     private func refresh() async {
-        let engine = OllamaEngine()
+        let engine = OMLXEngine(model: "")
+        served = (try? await engine.models()) ?? []
         serverRunning = await engine.serverRunning()
-        installed = Dictionary(
-            uniqueKeysWithValues: await engine.installed().map { ($0.name, $0.bytes) })
-    }
-
-    private func download(_ model: OllamaEngine.Model) {
-        pulling[model.id] = "starting…"
-        failure = nil
-        Task {
-            do {
-                try await OllamaEngine(model: model).download { line in
-                    Task { @MainActor in pulling[model.id] = line }
-                }
-            } catch {
-                failure = "\(error)"
-            }
-            pulling[model.id] = nil
-            await refresh()
-        }
-    }
-
-    private func remove(_ model: OllamaEngine.Model) {
-        guard let name = installed.keys.first(where: { model.matches(tag: $0) }) else { return }
-        removeByName(name)
-    }
-
-    private func removeByName(_ name: String) {
-        failure = nil
-        Task {
-            do {
-                try await OllamaEngine().delete(name)
-            } catch {
-                failure = "\(error)"
-            }
-            await refresh()
-        }
+        loaded = true
     }
 }

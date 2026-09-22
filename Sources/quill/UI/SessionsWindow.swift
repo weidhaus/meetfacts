@@ -1224,8 +1224,8 @@ private struct SummaryPane: View {
             loaded = true
         }
         .task {
-            // Cheap: one loopback request to Ollama, or nothing at all when
-            // it is not running.
+            // Cheap: one loopback request to oMLX, or nothing at all when it
+            // is not running.
             skipped = await Summarizer.skippedEngines()
             plan = await Summarizer.plan()
         }
@@ -1370,7 +1370,7 @@ private struct SummaryPane: View {
             do {
                 summary = try await Summarizer.summarize(session: session.dir)
             } catch {
-                // Engine unavailability is the common case (no Ollama model
+                // Engine unavailability is the common case (no oMLX model
                 // pulled, no Apple Intelligence) and its message already says
                 // what to do, so it is shown verbatim rather than flattened.
                 failure = "\(error)"

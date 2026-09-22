@@ -57,8 +57,9 @@ enum Notices {
           Inference. https://creativecommons.org/licenses/by/4.0/
           https://huggingface.co/FluidInference/speaker-diarization-coreml
 
-        Summarization models are supplied by your local Ollama installation
-        and carry their own licences.
+        Summarization models are supplied by your local oMLX installation and
+        carry their own licences. oMLX itself is Apache-2.0, is not bundled
+        here, and is not modified. https://github.com/jundot/omlx
         """
 
     /// Written beside the app's other files so it can be opened, quoted in a

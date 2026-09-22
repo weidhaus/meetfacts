@@ -134,14 +134,6 @@ enum Config {
     /// it needs a model, and nothing should quietly start using one.
     static func summaryEnabled() -> Bool { load()?["summary_enabled"] as? Bool ?? false }
 
-    /// Which Ollama model to use. Both defaults are Apache-2.0.
-    static func summaryModel() -> OllamaEngine.Model {
-        guard let id = load()?["summary_model"] as? String,
-            let model = OllamaEngine.Model.named(id)
-        else { return .qwen25 }
-        return model
-    }
-
     /// What ⌘Q does while the window is open.
     ///
     /// Defaults to closing the window, because Quill is a recorder: the
@@ -158,12 +150,13 @@ enum Config {
 
     /// The model the user actually named, or nil when nothing is set.
     ///
-    /// Distinct from `summaryModel()`, which always answers with something.
-    /// Choosing a model is an instruction about which engine to run; falling
-    /// back to a default is not, and the two must not look alike.
-    static func summaryModelChoice() -> OllamaEngine.Model? {
-        guard let id = load()?["summary_model"] as? String else { return nil }
-        return OllamaEngine.Model.named(id)
+    /// A bare string now: oMLX identifies models by whatever the server calls
+    /// them — a directory name, or an alias set in its dashboard — so there is
+    /// no catalogue to validate against. An unknown name is reported by the
+    /// engine's availability check rather than silently swapped for a default.
+    static func summaryModelChoice() -> String? {
+        guard let id = load()?["summary_model"] as? String, !id.isEmpty else { return nil }
+        return id
     }
 
     /// Transcript characters per summary request, overriding the model's own

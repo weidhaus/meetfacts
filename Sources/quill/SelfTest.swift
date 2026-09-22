@@ -303,26 +303,6 @@ struct SelfTest: ParsableCommand {
     /// small and both decide something a user sees: which label gets renamed,
     /// and whether a speaker still needs naming at all.
     private func speakerNaming(_ c: Checks) {
-        print("\nOllamaEngine.Model.recommended")
-        c.expect(
-            OllamaEngine.Model.recommended(forRAMGB: 8).id, "mistral:7b",
-            "8 GB gets a 7B model")
-        c.expect(
-            OllamaEngine.Model.recommended(forRAMGB: 16).id, "qwen3:8b",
-            "16 GB steps up one")
-        c.expect(
-            OllamaEngine.Model.recommended(forRAMGB: 24).id, "qwen3:14b",
-            "24 GB reaches 14B")
-        c.expect(
-            OllamaEngine.Model.recommended(forRAMGB: 36).id, "qwen3.8:27b-mtp-q4_K_M",
-            "36 GB takes the fastest build of the largest model")
-        c.expect(
-            OllamaEngine.Model.recommended(forRAMGB: 4).id, "qwen2.5:7b",
-            "below every bar it still recommends something rather than nothing")
-        c.expect(
-            OllamaEngine.Model.all.allSatisfy { $0.contextChars > 0 && $0.approximateGB > 0 }, true,
-            "every model carries a size and a context budget")
-
         print("\nInstall.usesTimestamp")
         c.expect(
             Install.usesTimestamp(identity: "Developer ID Application: Someone (TEAMID)"), true,
@@ -505,28 +485,16 @@ struct SelfTest: ParsableCommand {
         let untitled = try SummaryPrompt.parse(#"{"overview":"Talked it through."}"#)
         c.expect(untitled.title, nil, "a reply without one still parses")
 
-        print("\nOllamaEngine.Model.matches")
-        let big = OllamaEngine.Model.qwen38
-        c.expect(big.matches(tag: "qwen3.8:27b"), true, "the exact tag matches")
-        c.expect(big.matches(tag: "qwen3.8:27b:latest"), true, "so does the one a bare pull writes")
-        c.expect(
-            big.matches(tag: "qwen3.8:27b-mtp-q4_K_M"), false,
-            "a different build is a different model, not this one downloaded")
-        c.expect(
-            OllamaEngine.Model.qwen38mtp.matches(tag: "qwen3.8:27b"), false,
-            "and the relation does not hold the other way either")
-        c.expect(OllamaEngine.Model.qwen3.matches(tag: "qwen3:14b"), false, "nor across sizes")
-
         print("\nSummarizer.engines")
         c.expect(
-            Summarizer.engines(choice: .qwen25).first?.name.hasPrefix("Ollama"), true,
-            "a model named in the config leads")
+            Summarizer.engines(choice: "mlx-community/Qwen3-8B").first?.name.hasPrefix("oMLX"),
+            true, "a model named in the config leads")
         if #available(macOS 26.0, *) {
             c.expect(
                 Summarizer.engines(choice: nil).first?.name, AppleSummaryEngine().name,
                 "with nothing chosen, the engine that needs no download leads")
             c.expect(
-                Summarizer.engines(choice: .qwen25).count, 2,
+                Summarizer.engines(choice: "mlx-community/Qwen3-8B").count, 2,
                 "and the other is still a fallback rather than being dropped")
         }
     }
