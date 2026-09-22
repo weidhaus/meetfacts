@@ -30,6 +30,10 @@ struct MeetingSummary: Codable, Equatable {
         }
     }
 
+    /// A short name the model suggested for this meeting. Used to name the
+    /// session when nothing better exists — never to overwrite a calendar
+    /// title or a name someone typed.
+    var title: String? = nil
     var overview: String
     var keyPoints: [String] = []
     var decisions: [String] = []
@@ -39,6 +43,8 @@ struct MeetingSummary: Codable, Equatable {
     var engine: String = ""
     var generatedAt: Date = Date()
 
+    /// A title alone is not a summary: it is one line a model guessed, and
+    /// showing a page for it would be showing nothing.
     var isEmpty: Bool {
         overview.isEmpty && keyPoints.isEmpty && decisions.isEmpty && actionItems.isEmpty
     }

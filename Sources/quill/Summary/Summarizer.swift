@@ -98,8 +98,23 @@ enum Summarizer {
 
         let meeting = loadMeeting(in: dir)
         let summary = try await summarize(text: text, context: meeting, engine: engine)
+        // Before the write, so summary.md is headed with the name the session
+        // is about to have rather than the date it is about to stop being.
+        nameIfUnnamed(dir, from: summary)
         try summary.write(to: dir, title: SessionStore.summaryTitle(in: dir))
         return summary
+    }
+
+    /// Give an unnamed session the name the model suggested.
+    ///
+    /// Only where there is nothing better. A calendar title, or a name someone
+    /// typed, always wins: a model's guess is a good label for "Sep 11, 2026
+    /// at 14:03" and a poor replacement for anything a person chose.
+    static func nameIfUnnamed(_ dir: URL, from summary: MeetingSummary) {
+        guard Config.autoNameSessions(), let suggested = summary.title else { return }
+        let session = SessionStore.load(dir: dir)
+        guard session.name == nil, session.meetingName == nil else { return }
+        try? SessionStore.rename(session, to: suggested)
     }
 
     /// Summarize text, condensing first when it cannot fit in one request.

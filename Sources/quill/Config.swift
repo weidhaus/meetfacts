@@ -113,6 +113,13 @@ enum Config {
         return model
     }
 
+    /// Whether a generated summary may name an otherwise unnamed session.
+    ///
+    /// On by default, which is only safe because of how narrow it is: it
+    /// replaces a date and nothing else. A calendar title or a name someone
+    /// typed is never overwritten.
+    static func autoNameSessions() -> Bool { load()?["auto_name"] as? Bool ?? true }
+
     /// The model the user actually named, or nil when nothing is set.
     ///
     /// Distinct from `summaryModel()`, which always answers with something.

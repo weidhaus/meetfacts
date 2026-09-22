@@ -12,8 +12,6 @@ final class MenuBarController: NSObject {
     private let toggleItem: NSMenuItem
     private let micMenu = NSMenu()
     private let systemAudioMenu = NSMenu()
-    private let summaryMenu = NSMenu()
-    private let contextMenu = NSMenu()
     /// Only shown while access is missing. Asking from here matters: a request
     /// made by a binary run from a terminal is attributed to the terminal, not
     /// to quill, so `quill meeting --enable-calendar` can be refused on behalf
@@ -27,7 +25,6 @@ final class MenuBarController: NSObject {
     /// anything to say.
     private let notificationsItem: NSMenuItem
     private let problemItem: NSMenuItem
-    private let loginItem: NSMenuItem
     private let updateItem: NSMenuItem
 
     var onToggle: (() -> Void)?
@@ -40,7 +37,6 @@ final class MenuBarController: NSObject {
     /// from red back to plain template white — the state was still in the
     /// menu, but the glance the animation was added for said nothing.
     private var iconTint: NSColor?
-    var onOpenFolder: (() -> Void)?
     var onQuit: (() -> Void)?
     /// Re-run the startup checks; a permission can be granted while quill runs.
     var onMenuOpen: (() -> Void)?
@@ -90,12 +86,6 @@ final class MenuBarController: NSObject {
         )
         problemItem.isHidden = true
 
-        loginItem = NSMenuItem(
-            title: "Open at Login",
-            action: #selector(loginItemToggled),
-            keyEquivalent: ""
-        )
-
         updateItem = NSMenuItem(
             title: "",
             action: #selector(checkForUpdatesClicked),
@@ -117,46 +107,32 @@ final class MenuBarController: NSObject {
         systemItem.submenu = systemAudioMenu
         menu.addItem(systemItem)
 
-        let summaryItem = NSMenuItem(title: "Summary", action: nil, keyEquivalent: "")
-        summaryItem.submenu = summaryMenu
-        menu.addItem(summaryItem)
-
         menu.addItem(calendarItem)
         menu.addItem(notificationsItem)
         menu.addItem(problemItem)
 
         menu.addItem(.separator())
 
+        // Everything below this line is "open the app" or "leave". What sits
+        // above it is what someone reaches for with a meeting already
+        // starting, which is the one moment this menu has to be fast to read.
         let sessions = NSMenuItem(
-            title: "Sessions…",
+            title: "Open Quill…",
             action: #selector(sessionsClicked),
-            keyEquivalent: "s"
+            keyEquivalent: "o"
         )
         menu.addItem(sessions)
 
+        // Still here rather than only in Settings: an available update is
+        // news, and news belongs where it will be seen.
         menu.addItem(updateItem)
-        menu.addItem(loginItem)
 
-        let updates = NSMenuItem(
-            title: "Check for Updates…",
-            action: #selector(checkForUpdatesClicked),
-            keyEquivalent: ""
+        let settings = NSMenuItem(
+            title: "Settings…",
+            action: #selector(settingsClicked),
+            keyEquivalent: ","
         )
-        menu.addItem(updates)
-
-        let notices = NSMenuItem(
-            title: "Acknowledgements…",
-            action: #selector(showNoticesClicked),
-            keyEquivalent: ""
-        )
-        menu.addItem(notices)
-
-        let openFolder = NSMenuItem(
-            title: "Open recordings folder",
-            action: #selector(openFolderClicked),
-            keyEquivalent: "o"
-        )
-        menu.addItem(openFolder)
+        menu.addItem(settings)
 
         menu.addItem(.separator())
 
@@ -167,7 +143,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, calendarItem, notificationsItem, problemItem, loginItem, updateItem, notices, sessions, updates, openFolder, quit] {
+        for item in [toggleItem, calendarItem, notificationsItem, problemItem, updateItem, sessions, settings, quit] {
             item.target = self
         }
 
@@ -326,38 +302,9 @@ final class MenuBarController: NSObject {
 
     /// Attribution has to reach the user — Apache-2.0 and CC-BY-4.0 both
     /// require it — so it is a menu item, not a file in the repository.
-    @objc private func showNoticesClicked() {
-        let dir = FileManager.default.temporaryDirectory
-        guard let url = try? Notices.write(to: dir) else { return }
-        NSWorkspace.shared.open(url)
-    }
-
     @objc private func openProblemSettings() {
         guard let string = problemSettingsURL, let url = URL(string: string) else { return }
         NSWorkspace.shared.open(url)
-    }
-
-    /// Start at login, as a checkbox rather than a command-line flag.
-    ///
-    /// Writing the plist is the whole operation — see LoginItem for why this
-    /// deliberately does not load or unload the running agent.
-    @objc private func loginItemToggled() {
-        do {
-            if LoginItem.isEnabled {
-                try LoginItem.remove()
-            } else {
-                guard let executable = Bundle.main.executablePath else { return }
-                try LoginItem.write(executable: executable)
-            }
-        } catch {
-            FileHandle.standardError.write(Data(
-                "could not change the login item: \(error)\n".utf8))
-        }
-        refreshLoginItem()
-    }
-
-    private func refreshLoginItem() {
-        loginItem.state = LoginItem.isEnabled ? .on : .off
     }
 
     /// Force the frames to exist, and to have been drawn once.
@@ -394,29 +341,6 @@ final class MenuBarController: NSObject {
         }
     }
 
-    @objc private func summaryAutoToggled() {
-        try? Config.set("summary_enabled", to: !Config.summaryEnabled())
-        rebuildSummaryMenu()
-    }
-
-    @objc private func summaryModelPicked(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        try? Config.set("summary_model", to: id)
-        rebuildSummaryMenu()
-    }
-
-    @objc private func contextPicked(_ sender: NSMenuItem) {
-        guard let size = sender.representedObject as? Int else { return }
-        // Zero means "follow the model", which is a removal rather than a
-        // value — otherwise switching models would keep an old model's number.
-        if size == 0 {
-            try? Config.remove("summary_context")
-        } else {
-            try? Config.set("summary_context", to: size)
-        }
-        rebuildSummaryMenu()
-    }
-
     @objc private func toggleClicked() { onToggle?() }
     /// Opened here rather than behind a callback: the window reads the
     /// recordings directory itself and needs nothing from the daemon, so
@@ -429,7 +353,10 @@ final class MenuBarController: NSObject {
         SessionsWindowController.shared.show()
     }
 
-    @objc private func openFolderClicked() { onOpenFolder?() }
+    @objc private func settingsClicked() {
+        SessionsWindowController.shared.show(settings: true)
+    }
+
     @objc private func quitClicked() { onQuit?() }
 }
 
@@ -440,9 +367,7 @@ extension MenuBarController: NSMenuDelegate {
     /// and the list of apps playing audio changes second to second.
     func menuWillOpen(_ menu: NSMenu) {
         onMenuOpen?()
-        refreshLoginItem()
         rebuildAudioMenus()
-        rebuildSummaryMenu()
         // Access can be granted or revoked in System Settings while quill is
         // running, so this is only true at the moment the menu opens.
         calendarItem.isHidden = CalendarLookup.authorization == .fullAccess
@@ -452,107 +377,6 @@ extension MenuBarController: NSMenuDelegate {
         // blocking the menu on a round trip.
         notificationsItem.isHidden = !Notifications.isBundled || Notifications.isAuthorized
         Notifications.refresh()
-    }
-
-    /// Which model writes the summaries, and whether they happen on their own.
-    ///
-    /// The choice existed in the config file and nowhere else, so the only way
-    /// to change models was to know the key name. Both models are Apache-2.0;
-    /// the size is shown because picking one is really a decision about a
-    /// multi-gigabyte download.
-    func rebuildSummaryMenu() {
-        summaryMenu.removeAllItems()
-
-        let auto = NSMenuItem(
-            title: "Summarize automatically",
-            action: #selector(summaryAutoToggled),
-            keyEquivalent: "")
-        auto.target = self
-        auto.state = Config.summaryEnabled() ? .on : .off
-        summaryMenu.addItem(auto)
-
-        summaryMenu.addItem(.separator())
-
-        let heading = NSMenuItem(title: "Model", action: nil, keyEquivalent: "")
-        heading.isEnabled = false
-        summaryMenu.addItem(heading)
-
-        let current = Config.summaryModel()
-        let suggested = OllamaEngine.Model.recommended(forRAMGB: Hardware.ramGB)
-        for model in OllamaEngine.Model.all {
-            // Size always, because every one of these is a download decision.
-            var title = "\(model.label)  ·  \(String(format: "%.1f", model.approximateGB)) GB"
-            if model == suggested { title += "  ·  recommended" }
-            let item = NSMenuItem(
-                title: title, action: #selector(summaryModelPicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = model.id
-            item.state = model.id == current.id ? .on : .off
-            // Not disabled, just marked: someone with 16 GB may still want to
-            // try the big one, and refusing to let them is not our call.
-            if Hardware.ramGB < model.minimumRAMGB {
-                item.toolTip = "Wants \(Int(model.minimumRAMGB)) GB; this Mac has \(Hardware.ramLabel)"
-            }
-            summaryMenu.addItem(item)
-        }
-
-        let note = NSMenuItem(
-            title: "Recommended for this Mac (\(Hardware.ramLabel)): \(suggested.label)",
-            action: nil, keyEquivalent: "")
-        note.isEnabled = false
-        summaryMenu.addItem(note)
-
-        summaryMenu.addItem(.separator())
-
-        let contextItem = NSMenuItem(title: "Context size", action: nil, keyEquivalent: "")
-        contextItem.submenu = contextMenu
-        summaryMenu.addItem(contextItem)
-        rebuildContextMenu(model: current)
-
-        summaryMenu.addItem(.separator())
-        // Downloading several gigabytes stays an explicit decision, so this
-        // says where to do it rather than offering to start.
-        let download = NSMenuItem(
-            title: "Download with `quill summarize --download`", action: nil, keyEquivalent: "")
-        download.isEnabled = false
-        summaryMenu.addItem(download)
-    }
-
-    /// How much transcript goes into one request. Above the model's own figure
-    /// it will be truncated by Ollama; below it, a long meeting is summarized
-    /// in pieces and stitched. Adjustable because the right answer depends on
-    /// how long you are willing to wait.
-    private func rebuildContextMenu(model: OllamaEngine.Model) {
-        contextMenu.removeAllItems()
-
-        let override = Config.summaryContext()
-        let auto = NSMenuItem(
-            title: "Model default (\(Self.thousands(model.contextChars)) characters)",
-            action: #selector(contextPicked(_:)), keyEquivalent: "")
-        auto.target = self
-        auto.representedObject = 0
-        auto.state = override == nil ? .on : .off
-        contextMenu.addItem(auto)
-        contextMenu.addItem(.separator())
-
-        for size in [18_000, 40_000, 80_000, 200_000] {
-            let item = NSMenuItem(
-                title: "\(Self.thousands(size)) characters",
-                action: #selector(contextPicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = size
-            item.state = override == size ? .on : .off
-            if size > model.contextChars {
-                item.toolTip = "Larger than \(model.label) is configured for"
-            }
-            contextMenu.addItem(item)
-        }
-    }
-
-    private static func thousands(_ value: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     func rebuildAudioMenus() {
