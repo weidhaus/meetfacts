@@ -80,6 +80,11 @@ struct Run: ParsableCommand {
         // the first one, so nothing reaches the network unannounced.
         Updater.shared.start()
 
+        // Rasterise the recording animation now, not on the first press of
+        // record. As a lazy static it cost ~60ms of main-thread work at the
+        // exact moment the app has to feel instant.
+        MenuBarController.warmWritingFrames()
+
         let controller = AppController(root: root)
 
         let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
@@ -473,6 +478,8 @@ final class AppController {
     /// discovered to have gone unrecorded only after it ends.
     private let meetingWatcher = MeetingWatcher()
     private var ticker: Timer?
+    /// A start is in flight: not recording yet, and not idle either.
+    private var starting = false
 
     init(root: URL) {
         self.root = root
@@ -556,6 +563,9 @@ final class AppController {
     }
 
     private func toggle() {
+        // A start in flight is neither "recording" nor "idle"; pressing again
+        // during it must not open a second tap on the same devices.
+        guard !starting else { return }
         if session == nil {
             startSession()
         } else {
@@ -563,21 +573,68 @@ final class AppController {
         }
     }
 
+    /// Begin a recording without blocking the main thread.
+    ///
+    /// Opening the microphone and creating the system-audio tap are
+    /// synchronous CoreAudio work, and how long they take is not ours to
+    /// decide: a Bluetooth headset, a busy HAL or another audio plug-in can
+    /// stall them for seconds. Run on the main thread, that stall is the whole
+    /// app — menu bar included — and quill was observed wedged with both track
+    /// files open, no audio flowing, and even SIGTERM ignored, because the
+    /// signal handler runs on the main queue too.
+    ///
+    /// So the work happens off the main actor and the menu stays alive. It
+    /// still cannot make a wedged HAL return, but the app is no longer part of
+    /// the casualty.
     private func startSession() {
-        do {
-            let newSession = try RecordingSession(root: root)
-            try newSession.start()
-            session = newSession
-            FileHandle.standardError.write(Data("● recording → \(newSession.dir.path)\n".utf8))
-        } catch {
-            FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
-            notifyUser(title: "quill — recording failed", body: "\(error)")
-            return
-        }
+        starting = true
+        menuBar.updateStarting(true)
+        let root = self.root
 
-        menuBar.update(recording: true, elapsed: "0:00")
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+        // Opening the devices should take milliseconds. When it does not, it
+        // has historically taken the whole app with it and left nothing in the
+        // log to say why — the completion line never runs, because the thing
+        // that would print it is what is stuck. So the waiting is reported by
+        // something that is not waiting.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, self.starting else { return }
+            FileHandle.standardError.write(Data(
+                "still opening the audio devices after 5s — the microphone or the system-audio tap has not returned\n"
+                    .utf8))
+            notifyUser(
+                title: "quill — still starting",
+                body: "The audio devices have not opened yet.")
+        }
+        Task { [weak self] in
+            let outcome: Result<RecordingSession, Error> = await Task.detached {
+                do {
+                    let session = try RecordingSession(root: root)
+                    try session.start()
+                    return .success(session)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            guard let self else { return }
+            self.starting = false
+            self.menuBar.updateStarting(false)
+            switch outcome {
+            case .success(let newSession):
+                self.session = newSession
+                FileHandle.standardError.write(Data(
+                    "● recording → \(newSession.dir.path)\n".utf8))
+                self.menuBar.update(recording: true, elapsed: "0:00")
+                self.ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
+                    [weak self] _ in
+                    MainActor.assumeIsolated { self?.tick() }
+                }
+            case .failure(let error):
+                FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
+                notifyUser(title: "quill — recording failed", body: "\(error)")
+                self.menuBar.update(recording: false, elapsed: nil)
+            }
         }
     }
 

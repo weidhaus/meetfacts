@@ -4,7 +4,11 @@ import Foundation
 /// (mic = you, system = them) plus a meta.json written on clean stop. Tracks
 /// are separate on purpose — whisper does better on clean single-source audio,
 /// and two tracks give free two-party diarization.
-final class RecordingSession {
+/// Handed to a background task to start, then back to the main actor once it
+/// has. Only one of the two ever holds it: the starting task owns it until it
+/// returns, and `AppController.starting` stops a second start being attempted
+/// in the meantime.
+final class RecordingSession: @unchecked Sendable {
     let dir: URL
     let startedAt = Date()
 
@@ -37,18 +41,40 @@ final class RecordingSession {
     /// Start both tracks. If the mic fails after the system tap started, the
     /// tap is torn down so we never run half a session silently.
     func start() throws {
+        // Timed because "press record" has to feel instant and did not: every
+        // line here is synchronous on the main thread, and without numbers the
+        // blame lands on whichever one is easiest to suspect.
+        let began = Date()
+        var marks: [(String, TimeInterval)] = []
+        func mark(_ what: String) {
+            marks.append((what, Date().timeIntervalSince(began)))
+        }
+
         // Captured at start: a calendar event can end mid-recording, and the
         // attendee list at the moment you joined is the one that matters.
         meeting = MeetingDetector.currentContext()
+        mark("meeting")
         mic.preferredDeviceUID = Config.inputDeviceUID()
         system.scope = Config.systemAudioScope()
+        mark("config")
         try system.start(writingTo: dir.appendingPathComponent("system.caf"))
+        mark("system tap")
         do {
             try mic.start(writingTo: dir.appendingPathComponent("mic.caf"))
         } catch {
             system.stop()
             throw error
         }
+        mark("mic")
+
+        var last: TimeInterval = 0
+        let breakdown = marks.map { name, at -> String in
+            defer { last = at }
+            return String(format: "%@ %.0fms", name, (at - last) * 1000)
+        }.joined(separator: " · ")
+        FileHandle.standardError.write(Data(
+            String(format: "start took %.0fms — %@\n", (marks.last?.1 ?? 0) * 1000, breakdown)
+                .utf8))
     }
 
     /// Stop both tracks and write meta.json.
