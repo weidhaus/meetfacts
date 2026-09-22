@@ -41,7 +41,30 @@ final class Updater: NSObject, SPUUpdaterDelegate {
 
     var canCheck: Bool { controller != nil }
 
+    /// Called with the new version when a check finds one. The daily check was
+    /// already running; nothing told anyone about it. Sparkle's own prompt is
+    /// suppressed entirely once "automatically install" is ticked, and these
+    /// apps are LSUIElement with no window, so an update could sit staged
+    /// indefinitely with no sign of it anywhere.
+    var onUpdateFound: ((String) -> Void)?
+
+    /// The same version arrives on every check until it is installed. Announce
+    /// it once rather than nagging daily.
+    private var announced: String?
+
+    private func announce(_ version: String) {
+        guard announced != version else { return }
+        announced = version
+        onUpdateFound?(version)
+    }
+
+
     // MARK: - SPUUpdaterDelegate
+
+    nonisolated func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        let version = item.displayVersionString
+        Task { @MainActor in Updater.shared.announce(version) }
+    }
 
     /// True when launchd started this process from our LaunchAgent.
     ///

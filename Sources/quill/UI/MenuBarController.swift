@@ -28,6 +28,7 @@ final class MenuBarController: NSObject {
     private let notificationsItem: NSMenuItem
     private let problemItem: NSMenuItem
     private let loginItem: NSMenuItem
+    private let updateItem: NSMenuItem
 
     var onToggle: (() -> Void)?
     private var problemSettingsURL: String?
@@ -87,6 +88,13 @@ final class MenuBarController: NSObject {
             keyEquivalent: ""
         )
 
+        updateItem = NSMenuItem(
+            title: "",
+            action: #selector(checkForUpdatesClicked),
+            keyEquivalent: ""
+        )
+        updateItem.isHidden = true
+
         // Every stored property is set; the items below take `self` as their
         // target and delegate, which is only legal after super.init.
         super.init()
@@ -118,6 +126,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(sessions)
 
+        menu.addItem(updateItem)
         menu.addItem(loginItem)
 
         let updates = NSMenuItem(
@@ -143,7 +152,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, calendarItem, notificationsItem, problemItem, loginItem, sessions, updates, openFolder, quit] {
+        for item in [toggleItem, calendarItem, notificationsItem, problemItem, loginItem, updateItem, sessions, updates, openFolder, quit] {
             item.target = self
         }
 
@@ -249,6 +258,13 @@ final class MenuBarController: NSObject {
 
     private func refreshLoginItem() {
         loginItem.state = LoginItem.isEnabled ? .on : .off
+    }
+
+    /// Show that an update is waiting. The menu is where it stays visible —
+    /// a notification is a moment, this is a state.
+    func setUpdateAvailable(_ version: String) {
+        updateItem.title = "Update to \(version) — Install…"
+        updateItem.isHidden = false
     }
 
     @objc private func enableCalendarClicked() {

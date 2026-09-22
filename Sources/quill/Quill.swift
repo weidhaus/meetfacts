@@ -442,6 +442,14 @@ final class AppController {
         menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
         menuBar.onQuit = { [weak self] in self?.shutdown() }
         menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
+        // Two surfaces on purpose: the menu item persists until the update is
+        // installed, the notification is the one moment it gets noticed.
+        Updater.shared.onUpdateFound = { [weak self] version in
+            self?.menuBar.setUpdateAvailable(version)
+            notifyUser(
+                title: "quill \(version) is available",
+                body: "Choose “Update to \(version)” from the quill menu to install it.")
+        }
         menuBar.update(recording: false, elapsed: nil)
         refreshProblem()
 
