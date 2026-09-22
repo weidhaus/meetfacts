@@ -123,7 +123,7 @@ struct NotifyCommand: ParsableCommand {
             meeting
             ? (
                 "quill — a meeting looks live",
-                "Not recording. Start Recording, or click the feather in the menu bar.",
+                "Not recording yet.",
                 Notifications.Meeting.category
             )
             : ("quill — test", "If this shows a feather, the icon is right.", nil as String?)
@@ -501,10 +501,10 @@ final class AppController {
             let what = context?.title ?? context?.platform ?? "A meeting"
             notifyUser(
                 title: "quill — \(what) looks live",
-                // The button is on the notification, but the AppleScript
-                // fallback cannot carry one — so the body still says what to
-                // do without it.
-                body: "Not recording. Start Recording, or click the feather in the menu bar.",
+                // Short on purpose: a banner truncates mid-sentence, and the
+                // button already says what to do. The menu bar remains the
+                // route when the AppleScript fallback drops the button.
+                body: "Not recording yet.",
                 category: Notifications.Meeting.category)
         }
         meetingWatcher.start()
