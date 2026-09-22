@@ -78,7 +78,7 @@ enum MeetingDetector {
     /// Live check against the current machine state.
     static func currentSignal() -> Signal? {
         let audible = Set(AudioProcesses.all().compactMap(\.bundleID))
-        let meeting = Config.calendarEnabled() ? CalendarLookup.meeting() : nil
+        let meeting = Config.calendarActive() ? CalendarLookup.meeting() : nil
         return signal(
             audibleBundleIDs: audible, calendarMeeting: meeting,
             capturingBundleIDs: AudioProcesses.capturingBundleIDs())
@@ -87,7 +87,7 @@ enum MeetingDetector {
     /// Everything quill can say about the meeting happening now.
     static func currentContext() -> MeetingContext? {
         let audible = Set(AudioProcesses.all().compactMap(\.bundleID))
-        var context = Config.calendarEnabled() ? CalendarLookup.meeting() : nil
+        var context = Config.calendarActive() ? CalendarLookup.meeting() : nil
 
         // Name the app even when the calendar knows nothing, so a transcript
         // from an ad-hoc call still records what it was.

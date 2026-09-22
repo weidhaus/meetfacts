@@ -130,7 +130,10 @@ actor TranscriptionCoordinator {
     /// missing model or a model that answers badly is logged and moved past,
     /// because the transcript is the thing that matters.
     private func summarizeIfEnabled(_ dir: URL) async {
-        guard Config.summaryEnabled() else { return }
+        // Pro. Checked here rather than inside Summarizer, because a summary
+        // asked for by hand from the window is free and goes through the same
+        // call — only the automatic one is gated.
+        guard Config.summaryEnabled(), LicenceStore.allowsPro else { return }
         do {
             let summary = try await Summarizer.summarize(session: dir)
             log(dir, "summarized with \(summary.engine)")

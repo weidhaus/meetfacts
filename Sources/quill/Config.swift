@@ -94,7 +94,13 @@ enum Config {
     /// Whether quill may read the calendar for meeting titles and attendees.
     /// Off by default — a calendar is a lot to ask for, and quill records
     /// perfectly well without one.
+    /// The stored preference, whatever the licence says. Read by the settings
+    /// UI, so a choice made during a trial is still there afterwards.
     static func calendarEnabled() -> Bool { load()?["calendar_enabled"] as? Bool ?? false }
+
+    /// Whether calendar lookup actually runs. Pro, and gated in one place so
+    /// no caller has to remember to ask.
+    static func calendarActive() -> Bool { calendarEnabled() && LicenceStore.allowsPro }
 
     /// Whether to notice a meeting has started and offer to record it.
     static func meetingRemindersEnabled() -> Bool {

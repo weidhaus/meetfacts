@@ -116,7 +116,9 @@ enum Summarizer {
     /// typed, always wins: a model's guess is a good label for "Sep 11, 2026
     /// at 14:03" and a poor replacement for anything a person chose.
     static func nameIfUnnamed(_ dir: URL, from summary: MeetingSummary) {
-        guard Config.autoNameSessions(), let suggested = summary.title else { return }
+        guard Config.autoNameSessions(), LicenceStore.allowsPro,
+            let suggested = summary.title
+        else { return }
         let session = SessionStore.load(dir: dir)
         guard session.name == nil, session.meetingName == nil else { return }
         try? SessionStore.rename(session, to: suggested)
