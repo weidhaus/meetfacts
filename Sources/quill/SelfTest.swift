@@ -477,6 +477,18 @@ struct SelfTest: ParsableCommand {
             SessionStore.actionItems(in: [session]).first?.index, 0,
             "each item carries its position, since the text is not unique")
 
+        print("\nOllamaEngine.Model.matches")
+        let big = OllamaEngine.Model.qwen38
+        c.expect(big.matches(tag: "qwen3.8:27b"), true, "the exact tag matches")
+        c.expect(big.matches(tag: "qwen3.8:27b:latest"), true, "so does the one a bare pull writes")
+        c.expect(
+            big.matches(tag: "qwen3.8:27b-mtp-q4_K_M"), false,
+            "a different build is a different model, not this one downloaded")
+        c.expect(
+            OllamaEngine.Model.qwen38mtp.matches(tag: "qwen3.8:27b"), false,
+            "and the relation does not hold the other way either")
+        c.expect(OllamaEngine.Model.qwen3.matches(tag: "qwen3:14b"), false, "nor across sizes")
+
         print("\nSummarizer.engines")
         c.expect(
             Summarizer.engines(choice: .qwen25).first?.name.hasPrefix("Ollama"), true,
