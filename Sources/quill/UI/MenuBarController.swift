@@ -178,7 +178,17 @@ final class MenuBarController: NSObject {
     /// menu bar shows only the feather (red while recording); the elapsed
     /// counter lives in the menu's state label. Call once a second while
     /// recording.
+    /// Opening the devices can take a moment, and a menu that still says
+    /// "Start recording" after you pressed it reads as a press that was lost.
+    func updateStarting(_ starting: Bool) {
+        guard starting else { return }
+        stateLabel.title = "starting…"
+        toggleItem.title = "Starting…"
+        toggleItem.isEnabled = false
+    }
+
     func update(recording: Bool, elapsed: String?) {
+        toggleItem.isEnabled = true
         stateLabel.title = recording ? "● recording · \(elapsed ?? "0:00")" : "idle"
         toggleItem.title = recording ? "Stop recording" : "Start recording"
         iconTint = recording ? .systemRed : nil
@@ -333,6 +343,16 @@ final class MenuBarController: NSObject {
 
     private func refreshLoginItem() {
         loginItem.state = LoginItem.isEnabled ? .on : .off
+    }
+
+    /// Force the frames to exist, and to have been drawn once.
+    ///
+    /// Building the NSImages is cheap; rasterising them is not, and NSImage
+    /// defers that until first draw — so touching the array is not enough.
+    static func warmWritingFrames() {
+        for frame in writingFrames {
+            _ = frame.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
     }
 
     /// Show that an update is waiting. The menu is where it stays visible —
