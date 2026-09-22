@@ -56,6 +56,7 @@ struct SelfTest: ParsableCommand {
         try speakerMigration(c)
         try sessionNaming(c)
         try speakerRegistryEditing(c)
+        try actionItems(c)
 
         print()
         if c.failures > 0 {
@@ -416,6 +417,78 @@ struct SelfTest: ParsableCommand {
         c.expect(
             SessionStore.date(fromFolderName: "not-a-session"), nil,
             "anything else is undated rather than wrong")
+    }
+
+    /// Ticking action items off, and which summary engine leads.
+    private func actionItems(_ c: Checks) throws {
+        print("\nMeetingSummary.ActionItem decoding")
+        let decoder = JSONDecoder()
+        let legacy = Data(#"{"task":"Send the deck","owner":"Kai"}"#.utf8)
+        let old = try decoder.decode(MeetingSummary.ActionItem.self, from: legacy)
+        c.expect(old.done, false, "a summary written before ticks existed still reads")
+        c.expect(old.task, "Send the deck", "and keeps its task")
+        let ticked = try decoder.decode(
+            MeetingSummary.ActionItem.self,
+            from: Data(#"{"task":"Send the deck","owner":null,"done":true}"#.utf8))
+        c.expect(ticked.done, true, "a tick round-trips")
+        c.expect(ticked.owner, nil, "an absent owner is absent, not empty")
+
+        print("\nMeetingSummary.rendered")
+        var summary = MeetingSummary(overview: "Short one.")
+        summary.actionItems = [
+            .init(task: "Send the deck", owner: "Kai", done: true),
+            .init(task: "Book the room", owner: nil),
+        ]
+        let markdown = summary.rendered(title: "Jour-Fixe")
+        c.expect(markdown.contains("- [x] Send the deck"), true, "a done item renders ticked")
+        c.expect(markdown.contains("- [ ] Book the room"), true, "an open one does not")
+
+        print("\nSessionStore.setActionItem")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quill-actions-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try summary.write(to: dir, title: "Jour-Fixe")
+
+        try SessionStore.setActionItem(at: 1, done: true, in: dir)
+        c.expect(
+            SessionStore.summary(in: dir)?.actionItems.map(\.done), [true, true],
+            "ticking one leaves the other alone")
+        try SessionStore.setActionItem(at: 0, done: false, in: dir)
+        c.expect(
+            SessionStore.summary(in: dir)?.actionItems.map(\.done), [false, true],
+            "and a tick can be taken back")
+        // An index past the end is what a stale list hands you; it must not
+        // throw or rewrite the file.
+        try SessionStore.setActionItem(at: 9, done: true, in: dir)
+        c.expect(
+            SessionStore.summary(in: dir)?.actionItems.count, 2,
+            "an index that no longer exists changes nothing")
+
+        print("\nSessionStore.actionItems")
+        let session = SessionStore.load(dir: dir)
+        c.expect(
+            SessionStore.actionItems(in: [session]).map(\.item.task), ["Send the deck"],
+            "the open list leaves out what is done")
+        c.expect(
+            SessionStore.actionItems(in: [session], includingDone: true).count, 2,
+            "and shows everything when asked")
+        c.expect(
+            SessionStore.actionItems(in: [session]).first?.index, 0,
+            "each item carries its position, since the text is not unique")
+
+        print("\nSummarizer.engines")
+        c.expect(
+            Summarizer.engines(choice: .qwen25).first?.name.hasPrefix("Ollama"), true,
+            "a model named in the config leads")
+        if #available(macOS 26.0, *) {
+            c.expect(
+                Summarizer.engines(choice: nil).first?.name, AppleSummaryEngine().name,
+                "with nothing chosen, the engine that needs no download leads")
+            c.expect(
+                Summarizer.engines(choice: .qwen25).count, 2,
+                "and the other is still a fallback rather than being dropped")
+        }
     }
 
     /// Naming a session, and the initials on a speaker's disc.
