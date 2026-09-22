@@ -96,11 +96,11 @@ struct OllamaEngine: SummaryEngine {
 
     func availability() async -> SummaryAvailability {
         guard let tags = try? await get("/api/tags") else {
-            return .unavailable("Ollama is not running")
+            return .unavailable("Ollama is not running on this Mac")
         }
         let models = (tags["models"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
         guard models.contains(where: { model.matches(tag: $0) }) else {
-            return .unavailable("\(model.label) is not downloaded")
+            return .unavailable("\(model.label) is not on this Mac yet")
         }
         return .available
     }
