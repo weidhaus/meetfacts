@@ -141,6 +141,7 @@ private struct SessionsView: View {
     /// to put the cursor in the title and clears it.
     @State private var renameRequest = false
     @State private var showingSpeakers = false
+    @State private var showingActions = false
 
     @State private var query = ""
     /// The session the user asked to delete, held until they confirm.
@@ -274,6 +275,13 @@ private struct SessionsView: View {
         .sheet(isPresented: $showingSpeakers) {
             SpeakerManager { reload() }
         }
+        .sheet(isPresented: $showingActions) {
+            ActionItems(sessions: ordered) { id in
+                showingActions = false
+                selection = [id]
+                pane = .summary
+            }
+        }
         .onAppear {
             if selection.isEmpty, let first = ordered.first?.id { selection = [first] }
         }
@@ -284,16 +292,26 @@ private struct SessionsView: View {
     /// conversation text — this is the one place identity appears.
     private var libraryHeader: some View {
         HStack(spacing: Studio.Space.s) {
-            Image(systemName: "feather")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Studio.accentInk)
+            // The same feather the menu bar draws and the app icon is built
+            // from — one mark, drawn from the inline SVG rather than looked up
+            // in a bundle, so it renders whether this runs as quill.app or
+            // straight out of .build. The SF Symbol that used to be here was
+            // named "feather", which is not a symbol that exists: it drew
+            // nothing at all, silently, for as long as it had been there.
+            if let feather = MenuBarController.featherImage() {
+                Image(nsImage: feather)
+                    .renderingMode(.template)
+                    .resizable()
+                    .frame(width: 22, height: 22)
+                    .foregroundStyle(Studio.accentInk)
+            }
             Text("Quill")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
         }
         .padding(.horizontal, Studio.Space.m)
         .padding(.top, Studio.Space.s)
-        .padding(.bottom, Studio.Space.xs)
+        .padding(.bottom, Studio.Space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -419,7 +437,8 @@ private struct SessionsView: View {
                 appearance: appearance, onAppearance: persist(appearance:),
                 renameRequest: $renameRequest,
                 onRename: { rename(session, to: $0) },
-                onSpeakers: { showingSpeakers = true }
+                onSpeakers: { showingSpeakers = true },
+                onActions: { showingActions = true }
             )
             .id(session.id)
         } else if selection.count > 1 {
@@ -512,6 +531,7 @@ private struct SessionDetail: View {
     @Binding var renameRequest: Bool
     let onRename: @MainActor (String) -> Void
     let onSpeakers: @MainActor () -> Void
+    let onActions: @MainActor () -> Void
 
     /// nil while the title is just a title. Non-nil is the text being typed.
     @State private var titleDraft: String?
@@ -643,6 +663,12 @@ private struct SessionDetail: View {
                     Label("View Options", systemImage: "slider.horizontal.3")
                 }
                 .help("Sort order and appearance")
+            }
+            ToolbarItem {
+                Button(action: onActions) {
+                    Label("Action Items", systemImage: "checklist")
+                }
+                .help("Everything still open, across every recording")
             }
             ToolbarItem {
                 Button(action: onSpeakers) {
@@ -1130,6 +1156,23 @@ private struct SummaryPane: View {
         }
     }
 
+    /// Tick an action item off, or back on.
+    ///
+    /// Writes through to summary.json immediately rather than batching: this
+    /// is a checkbox, and a checkbox that needs saving is a checkbox people
+    /// lose work to.
+    private func toggle(_ index: Int) {
+        guard var current = summary, current.actionItems.indices.contains(index) else { return }
+        let now = !current.actionItems[index].done
+        do {
+            try SessionStore.setActionItem(at: index, done: now, in: session.dir)
+            current.actionItems[index].done = now
+            summary = current
+        } catch {
+            failure = "Could not save that: \(error.localizedDescription)"
+        }
+    }
+
     /// The summary as a page rather than a form.
     ///
     /// Prose first at reading size, then the parts people act on. The pill and
@@ -1153,9 +1196,10 @@ private struct SummaryPane: View {
             list("Notes", summary.keyPoints)
 
             Divider().overlay(Studio.lineSubtle)
-            Text("A summary is a guess. Check it against the transcript before sharing it.")
+            Text("Summaries can be wrong. The transcript is the record — check anything that matters against it.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, Studio.Space.xl)
         .padding(.vertical, Studio.Space.xl)
@@ -1209,26 +1253,13 @@ private struct SummaryPane: View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: Studio.Space.s) {
                 heading("Action Items")
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
-                        Image(systemName: "square")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Studio.textSecondary)
-                        Text(item.task)
-                            .font(.system(size: 15))
-                            .lineSpacing(23 - 15)
-                            .foregroundStyle(Studio.textPrimary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                        // The owner as the person, not as a tag: an action
-                        // item with a name on it is the only kind that moves.
-                        if let owner = item.owner, !owner.isEmpty {
-                            SpeakerAvatar(name: owner, size: 18)
-                            Text(owner)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Studio.textSecondary)
-                        }
-                    }
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    ActionRow(item: item) { toggle(index) }
+                }
+                if let failure {
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Studio.errorInk)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1260,6 +1291,172 @@ private struct SummaryPane: View {
         }
     }
 
+}
+
+// MARK: - Action items
+
+/// One action item with its checkbox.
+///
+/// Shared by the summary page and the cross-session list so a tick looks and
+/// behaves the same in both — two drawings of one control is how they drift.
+private struct ActionRow: View {
+    let item: MeetingSummary.ActionItem
+    let onToggle: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
+            Button(action: onToggle) {
+                Image(systemName: item.done ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 14))
+                    .foregroundStyle(item.done ? Studio.accentInk : Studio.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .help(item.done ? "Mark as still open" : "Mark as done")
+
+            Text(item.task)
+                .font(.system(size: 15))
+                .lineSpacing(23 - 15)
+                .strikethrough(item.done)
+                .foregroundStyle(item.done ? Studio.textSecondary : Studio.textPrimary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // The owner as the person, not as a tag: an action item with a
+            // name on it is the only kind that moves.
+            if let owner = item.owner, !owner.isEmpty {
+                SpeakerAvatar(name: owner, size: 18)
+                Text(owner)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+            }
+        }
+    }
+}
+
+/// Everything still open, across every recording.
+///
+/// A meeting's decisions are only worth writing down if they can be found
+/// again afterwards, and they are spread across one summary per session. This
+/// is the one place that reads like a list of things to do — ticking an item
+/// writes through to the session it came from, and it leaves this list.
+private struct ActionItems: View {
+    let sessions: [Session]
+    /// Open the recording an item came out of, so the line can be read in
+    /// the context that produced it.
+    let onOpen: (Session.ID) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [SessionStore.TrackedAction] = []
+    @State private var showingDone = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider().overlay(Studio.lineSubtle)
+            content
+            Divider().overlay(Studio.lineSubtle)
+            footer
+        }
+        .frame(width: 560, height: 520)
+        .background(Studio.surface)
+        .onAppear(perform: load)
+        .onChange(of: showingDone) { load() }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xs) {
+            Text("Action Items")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Studio.textPrimary)
+            Text("Everything still open, across every recording.")
+                .font(.system(size: 13))
+                .foregroundStyle(Studio.textSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Studio.Space.l)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if items.isEmpty {
+            Empty(
+                title: showingDone ? "Nothing Yet" : "Nothing Open",
+                symbol: "checkmark.circle",
+                message: showingDone
+                    ? "Summaries have not turned up any action items."
+                    : "Everything from your summaries is ticked off.")
+                .frame(maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { tracked in
+                        row(tracked)
+                        if tracked.id != items.last?.id {
+                            Divider().overlay(Studio.lineSubtle)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ tracked: SessionStore.TrackedAction) -> some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xs) {
+            ActionRow(item: tracked.item) { toggle(tracked) }
+            // Which meeting said so. A task with no provenance is a task
+            // nobody can check, so this is a link rather than a caption.
+            Button {
+                onOpen(tracked.session.id)
+            } label: {
+                Text(tracked.session.title + subtitle(tracked.session))
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.accentInk)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 26)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Studio.Space.l)
+        .padding(.vertical, Studio.Space.m)
+    }
+
+    private func subtitle(_ session: Session) -> String {
+        guard let date = session.date else { return "" }
+        return " · " + date.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    private var footer: some View {
+        HStack {
+            Toggle("Show completed", isOn: $showingDone)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 12))
+            if let failure {
+                Text(failure)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.errorInk)
+            }
+            Spacer(minLength: Studio.Space.m)
+            Button("Done") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(Studio.Space.l)
+    }
+
+    private func load() {
+        items = SessionStore.actionItems(in: sessions, includingDone: showingDone)
+    }
+
+    private func toggle(_ tracked: SessionStore.TrackedAction) {
+        do {
+            try SessionStore.setActionItem(
+                at: tracked.index, done: !tracked.item.done, in: tracked.session.dir)
+            failure = nil
+            load()
+        } catch {
+            failure = "Could not save that: \(error.localizedDescription)"
+        }
+    }
 }
 
 // MARK: - Speakers

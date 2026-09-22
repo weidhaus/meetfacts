@@ -113,6 +113,16 @@ enum Config {
         return model
     }
 
+    /// The model the user actually named, or nil when nothing is set.
+    ///
+    /// Distinct from `summaryModel()`, which always answers with something.
+    /// Choosing a model is an instruction about which engine to run; falling
+    /// back to a default is not, and the two must not look alike.
+    static func summaryModelChoice() -> OllamaEngine.Model? {
+        guard let id = load()?["summary_model"] as? String else { return nil }
+        return OllamaEngine.Model.named(id)
+    }
+
     /// Transcript characters per summary request, overriding the model's own
     /// figure. Set when someone wants a bigger window than the default, or a
     /// smaller one because a long request is taking too long on their machine.

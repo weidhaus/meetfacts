@@ -3,13 +3,21 @@ import Foundation
 /// Turns a session's transcript into a summary, picking an engine and dealing
 /// with transcripts too long to summarize in one request.
 enum Summarizer {
-    /// Engines in preference order. Apple's costs nothing to run and needs no
-    /// download, so it goes first when it is actually available.
-    static func engines() -> [SummaryEngine] {
-        var engines: [SummaryEngine] = []
-        if #available(macOS 26.0, *) { engines.append(AppleSummaryEngine()) }
-        engines.append(OllamaEngine(model: Config.summaryModel()))
-        return engines
+    /// Engines in preference order.
+    ///
+    /// Apple's costs nothing to run and needs no download, so it leads when
+    /// nothing has been chosen. A model named in the config is a decision
+    /// someone made — and often a multi-gigabyte download they went and
+    /// fetched — so it takes the lead instead, with Apple's as the fallback.
+    ///
+    /// Takes the choice rather than reading it, so the rule can be tested
+    /// without a config file and on a Mac of either vintage.
+    static func engines(choice: OllamaEngine.Model? = Config.summaryModelChoice())
+        -> [SummaryEngine]
+    {
+        let ollama = OllamaEngine(model: choice ?? Config.summaryModel())
+        guard #available(macOS 26.0, *) else { return [ollama] }
+        return choice == nil ? [AppleSummaryEngine(), ollama] : [ollama, AppleSummaryEngine()]
     }
 
     enum Resolution {
@@ -46,18 +54,7 @@ enum Summarizer {
 
         let meeting = loadMeeting(in: dir)
         let summary = try await summarize(text: text, context: meeting, engine: engine)
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        // Markdown first, JSON second — the same ordering as the transcript, so
-        // a crash between the two never leaves the canonical file without its
-        // readable twin.
-        let title = meeting?.title ?? dir.lastPathComponent
-        try Data(summary.rendered(title: title).utf8)
-            .write(to: dir.appendingPathComponent("summary.md"), options: .atomic)
-        try encoder.encode(summary)
-            .write(to: dir.appendingPathComponent("summary.json"), options: .atomic)
+        try summary.write(to: dir, title: SessionStore.summaryTitle(in: dir))
         return summary
     }
 

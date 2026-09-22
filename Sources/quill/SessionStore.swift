@@ -240,6 +240,51 @@ enum SessionStore {
         }
     }
 
+    /// The heading for summary.md, which is what the window calls the session
+    /// — so renaming a session renames its summary too rather than leaving a
+    /// document titled after a folder.
+    static func summaryTitle(in dir: URL) -> String { load(dir: dir).title }
+
+    /// Tick an action item off, or back on.
+    ///
+    /// Written into the session's own summary.json rather than a central
+    /// list. The item came out of that meeting and belongs with it: a tracker
+    /// kept somewhere else outlives the recording it refers to, and then
+    /// nobody can tell what the line meant.
+    static func setActionItem(at index: Int, done: Bool, in dir: URL) throws {
+        guard var summary = summary(in: dir), summary.actionItems.indices.contains(index)
+        else { return }
+        summary.actionItems[index].done = done
+        try summary.write(to: dir, title: summaryTitle(in: dir))
+    }
+
+    /// One action item, and the recording it came out of.
+    struct TrackedAction: Identifiable {
+        let session: Session
+        /// Position in that summary's list, which is what identifies it —
+        /// the text is not unique and can be the same in two meetings.
+        let index: Int
+        let item: MeetingSummary.ActionItem
+
+        var id: String { "\(session.id)#\(index)" }
+    }
+
+    /// Every action item across the given sessions, newest recording first.
+    ///
+    /// Reads summary.json per session, which is small; transcripts are not
+    /// touched. Sessions without a summary simply contribute nothing.
+    static func actionItems(in sessions: [Session], includingDone: Bool = false)
+        -> [TrackedAction]
+    {
+        sessions.flatMap { session -> [TrackedAction] in
+            guard session.hasSummary, let summary = summary(in: session.dir) else { return [] }
+            return summary.actionItems.enumerated().compactMap { index, item in
+                guard includingDone || !item.done else { return nil }
+                return TrackedAction(session: session, index: index, item: item)
+            }
+        }
+    }
+
     /// Merge each speaker's consecutive segments into one block.
     static func blocks(from segments: [Transcript.Segment]) -> [TranscriptBlock] {
         var out: [TranscriptBlock] = []
