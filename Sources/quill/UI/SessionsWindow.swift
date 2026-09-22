@@ -1153,14 +1153,6 @@ private struct SummaryPane: View {
                     message: loaded ? summaryMessage : nil
                 ) {
                     if loaded && session.hasTranscript {
-                        if let plan {
-                            Text(plan)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Studio.textSecondary)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: 460)
-                                .textSelection(.enabled)
-                        }
                         Button {
                             generate()
                         } label: {
@@ -1314,9 +1306,11 @@ private struct SummaryPane: View {
     }
 
     private var summaryMessage: String {
-        session.hasTranscript
-            ? "Summarized on this machine — nothing is sent anywhere."
-            : "There is no transcript to summarize yet."
+        guard session.hasTranscript else { return "There is no transcript to summarize yet." }
+        // Which engine, and what it is standing in for, in the description —
+        // a paragraph placed among the actions is laid out beside the button
+        // rather than above it.
+        return plan ?? "Summarized on this machine — nothing is sent anywhere."
     }
 
     /// Runs the same path `quill summarize` runs, which also writes summary.md
