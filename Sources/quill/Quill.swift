@@ -25,6 +25,10 @@ struct Run: ParsableCommand {
         // Synchronous entry on purpose — see RunBlocking.swift. Awaiting
         // runMain instead would put NSApplication.run() inside a Task, which
         // leaves the main dispatch queue undrained for the life of the daemon.
+        // The trial begins because the app opened — no account, no email, no
+        // sign-up. Idempotent, so this is also what puts the keychain record
+        // back after a delete-and-reinstall.
+        Trial.startIfNeeded()
         try MainActor.assumeIsolated { try runMain() }
     }
 

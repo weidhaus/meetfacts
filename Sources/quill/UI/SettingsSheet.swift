@@ -14,6 +14,7 @@ struct SettingsSheet: View {
     enum Tab: String, CaseIterable, Identifiable {
         case general = "General"
         case summaries = "Summaries"
+        case licence = "Licence"
         case about = "About"
 
         var id: String { rawValue }
@@ -22,6 +23,7 @@ struct SettingsSheet: View {
             switch self {
             case .general: return "gearshape"
             case .summaries: return "sparkles"
+            case .licence: return "key"
             case .about: return "info.circle"
             }
         }
@@ -104,6 +106,7 @@ struct SettingsSheet: View {
                 switch tab {
                 case .general: GeneralSettings(appearance: $appearance)
                 case .summaries: SummarySettings()
+                case .licence: LicencePane()
                 case .about: AboutPane()
                 }
             }
@@ -128,7 +131,7 @@ struct SettingsSheet: View {
 
 /// An explanation of the control above it, indented to sit under its label.
 @ViewBuilder
-private func note(_ text: String) -> some View {
+func note(_ text: String) -> some View {
     Text(text)
         .font(.system(size: 12))
         .foregroundStyle(Studio.textSecondary)
@@ -138,7 +141,7 @@ private func note(_ text: String) -> some View {
 }
 
 /// A labelled block, so every settings pane has the same rhythm.
-private struct Section<Content: View>: View {
+struct SettingsSection<Content: View>: View {
     let title: String
     var note: String?
     @ViewBuilder var content: Content
@@ -176,7 +179,7 @@ private struct GeneralSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
-                Section(
+                SettingsSection(
                     title: "Startup",
                     note: "Quill lives in the menu bar. Without this it only runs when you open it."
                 ) {
@@ -184,7 +187,7 @@ private struct GeneralSettings: View {
                         .onChange(of: launchAtLogin) { setLoginItem() }
                 }
 
-                Section(title: "Appearance") {
+                SettingsSection(title: "Appearance") {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(AppearanceMode.allCases) { mode in
                             Label(mode.label, systemImage: mode.symbol).tag(mode)
@@ -197,7 +200,7 @@ private struct GeneralSettings: View {
                     }
                 }
 
-                Section(title: "Closing") {
+                SettingsSection(title: "Closing") {
                     Picker("⌘Q", selection: $commandQQuits) {
                         Text("Closes this window, Quill keeps running").tag(false)
                         Text("Quits Quill").tag(true)
@@ -210,7 +213,7 @@ private struct GeneralSettings: View {
                     note("Quitting stops the recorder too. ⌘W always just closes the window.")
                 }
 
-                Section(
+                SettingsSection(
                     title: "Recordings",
                     note: "Audio, transcripts and summaries, one folder per session. Nothing is sent anywhere."
                 ) {
@@ -260,7 +263,7 @@ private struct SummarySettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
-                Section(title: "After a recording") {
+                SettingsSection(title: "After a recording") {
                     Toggle("Summarize automatically", isOn: $automatic)
                         .onChange(of: automatic) {
                             try? Config.set("summary_enabled", to: automatic)
@@ -278,7 +281,7 @@ private struct SummarySettings: View {
 
                 ModelList()
 
-                Section(
+                SettingsSection(
                     title: "Context size",
                     note: "How much transcript goes into one request. Below the model's own figure a long meeting is summarized in pieces and stitched back together — slower, but it loses far less than cutting the end off."
                 ) {
@@ -341,7 +344,7 @@ private struct AboutPane: View {
                     }
                 }
 
-                Section(title: "Updates") {
+                SettingsSection(title: "Updates") {
                     Button {
                         checking = true
                         Updater.shared.checkForUpdates()
@@ -352,7 +355,7 @@ private struct AboutPane: View {
                     .disabled(checking)
                 }
 
-                Section(
+                SettingsSection(
                     title: "Acknowledgements",
                     note: "What Quill is built from, and the obligations that come with it — including your own, when you record other people."
                 ) {
