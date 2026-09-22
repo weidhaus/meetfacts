@@ -92,6 +92,11 @@ enum Summarizer {
     /// summary.json beside the transcript.
     @discardableResult
     static func summarize(session dir: URL) async throws -> MeetingSummary {
+        // Pro, however it was asked for. Summarizing is the whole of what
+        // Quill adds on top of a recorder, so gating only the automatic half
+        // would have been a gate anyone could walk around by pressing a
+        // button. Recording, transcripts, speakers and search stay free.
+        guard LicenceStore.allowsPro else { throw SummaryError.needsPro }
         let transcript = try Transcript.read(from: dir)
         let text = transcript.rendered(title: dir.lastPathComponent)
 

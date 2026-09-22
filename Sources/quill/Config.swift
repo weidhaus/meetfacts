@@ -75,14 +75,37 @@ enum Config {
         return uid
     }
 
+    /// Apps whose audio is never what you meant to record.
+    ///
+    /// Music, not voices. A meeting recording with someone's playlist mixed
+    /// into it is worse than useless — it is a transcript full of song lyrics
+    /// attributed to whoever was talking over them.
+    ///
+    /// Excluded by default, and removable: the list is written into the config
+    /// the first time the menu is used, so it is a starting position rather
+    /// than a rule. YouTube is deliberately absent — it is a browser tab, and
+    /// a process tap captures a process; there is no way to take the tab's
+    /// audio out without taking the whole browser's, which would cost you
+    /// every call made in one.
+    static let defaultMuted = [
+        "com.spotify.client",
+        "com.apple.Music",
+        "com.apple.TV",
+        "tv.plex.desktop",
+        "com.soundcloud.desktop",
+    ]
+
     /// Which system audio to capture.
     ///
     ///     "system_audio": { "mode": "exclude", "apps": ["com.spotify.client"] }
     ///
-    /// mode is "all" (default), "only", or "exclude"; apps are bundle ids as
-    /// listed by `quill devices`.
+    /// mode is "all", "only", or "exclude"; apps are bundle ids as listed by
+    /// `quill devices`. With nothing stored the default is *not* everything:
+    /// it is everything except the players above.
     static func systemAudioScope() -> SystemAudioRecorder.Scope {
-        guard let section = load()?["system_audio"] as? [String: Any] else { return .everything }
+        guard let section = load()?["system_audio"] as? [String: Any] else {
+            return .excluding(defaultMuted)
+        }
         let apps = (section["apps"] as? [String])?.filter { !$0.isEmpty } ?? []
         switch (section["mode"] as? String)?.lowercased() {
         case "only" where !apps.isEmpty: return .only(apps)

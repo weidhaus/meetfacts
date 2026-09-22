@@ -1188,7 +1188,11 @@ private struct SummaryPane: View {
                     symbol: "doc.text",
                     message: loaded ? summaryMessage : nil
                 ) {
-                    if loaded && session.hasTranscript {
+                    if loaded, session.hasTranscript, !LicenceStore.allowsPro {
+                        ProLocked(
+                            feature: .autoSummary,
+                            note: "The recording, its transcript and the speakers stay yours either way.")
+                    } else if loaded && session.hasTranscript {
                         Button {
                             generate()
                         } label: {

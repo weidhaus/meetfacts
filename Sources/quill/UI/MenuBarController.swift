@@ -415,18 +415,6 @@ extension MenuBarController: NSMenuDelegate {
         everything.state = scope == .everything ? .on : .off
         systemAudioMenu.addItem(everything)
 
-        let apps = AudioProcesses.all()
-        if apps.isEmpty {
-            systemAudioMenu.addItem(.separator())
-            let none = NSMenuItem(
-                title: "no apps are playing audio right now", action: nil, keyEquivalent: "")
-            none.isEnabled = false
-            systemAudioMenu.addItem(none)
-            return
-        }
-
-        systemAudioMenu.addItem(.separator())
-
         // Both modes are reachable here. Excluding is the better default for
         // "keep Spotify out", because a scoped tap only captures apps that
         // were already playing when recording started.
@@ -438,18 +426,42 @@ extension MenuBarController: NSMenuDelegate {
         case .everything: excluding = false; selected = []
         }
 
+        // Anything playing now, plus anything already chosen. Without the
+        // second half the default exclusions would be invisible until Spotify
+        // happened to be running — a setting you cannot see is one nobody
+        // knows is there.
+        var rows: [(id: String, name: String)] = []
+        var seen = Set<String>()
+        for app in AudioProcesses.all() {
+            guard let bundleID = app.bundleID, seen.insert(bundleID).inserted else { continue }
+            rows.append((bundleID, app.name))
+        }
+        for bundleID in selected.sorted() where seen.insert(bundleID).inserted {
+            rows.append((bundleID, Self.appName(for: bundleID)))
+        }
+
+        if rows.isEmpty {
+            systemAudioMenu.addItem(.separator())
+            let none = NSMenuItem(
+                title: "no apps are playing audio right now", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            systemAudioMenu.addItem(none)
+            return
+        }
+
+        systemAudioMenu.addItem(.separator())
+
         let heading = NSMenuItem(
             title: excluding ? "Everything except:" : "Only these:", action: nil, keyEquivalent: "")
         heading.isEnabled = false
         systemAudioMenu.addItem(heading)
 
-        for app in apps {
-            guard let bundleID = app.bundleID else { continue }
+        for row in rows {
             let item = NSMenuItem(
-                title: app.name, action: #selector(systemAudioPicked(_:)), keyEquivalent: "")
+                title: row.name, action: #selector(systemAudioPicked(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = bundleID
-            item.state = selected.contains(bundleID) ? .on : .off
+            item.representedObject = row.id
+            item.state = selected.contains(row.id) ? .on : .off
             systemAudioMenu.addItem(item)
         }
 
@@ -461,6 +473,17 @@ extension MenuBarController: NSMenuDelegate {
         // Nothing chosen means nothing to invert.
         flip.isEnabled = !selected.isEmpty
         systemAudioMenu.addItem(flip)
+    }
+
+    /// A readable name for an app that is not currently playing anything.
+    ///
+    /// Falls back to the bundle id, which is ugly but true — better than
+    /// hiding an exclusion because the app happens to be closed.
+    private static func appName(for bundleID: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        else { return bundleID }
+        return FileManager.default.displayName(atPath: url.path)
+            .replacingOccurrences(of: ".app", with: "")
     }
 
     /// Keep the chosen apps, invert what they mean.
