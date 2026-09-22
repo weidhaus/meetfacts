@@ -58,6 +58,17 @@ struct OllamaEngine: SummaryEngine {
         /// Smallest first, so the menu reads as a ladder.
         static let all = [qwen25, mistral, qwen3, qwen3_14b, mistralSmall, qwen38, qwen38mtp]
 
+        /// Whether an Ollama tag refers to this model.
+        ///
+        /// Ollama writes a bare pull as `name:latest`, so the tag on disk is
+        /// not always the id that asked for it. Deliberately exact otherwise:
+        /// `qwen3.8:27b` and `qwen3.8:27b-mtp-q4_K_M` are separate entries in
+        /// the catalogue because the tag *is* the identity, and a prefix
+        /// match would show one as downloaded because the other is.
+        func matches(tag: String) -> Bool {
+            tag == id || tag == id + ":latest"
+        }
+
         static func named(_ id: String) -> Model? {
             all.first { $0.id == id || $0.id.hasPrefix(id + ":") }
         }
@@ -88,7 +99,7 @@ struct OllamaEngine: SummaryEngine {
             return .unavailable("Ollama is not running — start it, or `brew install ollama`")
         }
         let models = (tags["models"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
-        guard models.contains(where: { $0 == model.id || $0.hasPrefix(model.id) }) else {
+        guard models.contains(where: { model.matches(tag: $0) }) else {
             return .unavailable("\(model.label) is not downloaded — `quill summarize --download`")
         }
         return .available
@@ -100,8 +111,40 @@ struct OllamaEngine: SummaryEngine {
     }
 
     func installedModels() async -> [String] {
+        await installed().map(\.name)
+    }
+
+    /// One model on disk, as Ollama reports it.
+    struct Installed: Equatable, Sendable {
+        let name: String
+        let bytes: Int64
+    }
+
+    func installed() async -> [Installed] {
         guard let tags = try? await get("/api/tags") else { return [] }
-        return (tags["models"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        return (tags["models"] as? [[String: Any]] ?? []).compactMap { entry in
+            guard let name = entry["name"] as? String else { return nil }
+            // Ollama sends this as a JSON number; which Swift type it lands in
+            // depends on its magnitude, so both are read rather than guessed.
+            let bytes = (entry["size"] as? Int64) ?? Int64((entry["size"] as? Double) ?? 0)
+            return Installed(name: name, bytes: bytes)
+        }
+    }
+
+    /// Delete a model from disk.
+    ///
+    /// Several gigabytes that only come back by downloading them again, so
+    /// the caller confirms before this is reached.
+    func delete(_ name: String) async throws {
+        var request = URLRequest(url: host.appending(path: "/api/delete"))
+        request.httpMethod = "DELETE"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": name])
+        request.timeoutInterval = 30
+        let (_, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw SummaryError.unavailable("Ollama would not remove \(name)")
+        }
     }
 
     /// Pull the model, reporting progress. Never called without consent —

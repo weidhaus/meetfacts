@@ -21,7 +21,11 @@ enum Summarizer {
     }
 
     enum Resolution {
-        case engine(SummaryEngine)
+        /// The engine that will run, and why anything preferred to it was
+        /// passed over. A silent fallback is indistinguishable from the
+        /// choice being honoured — which is how someone ends up believing a
+        /// model they never downloaded is writing their summaries.
+        case engine(SummaryEngine, skipped: [String])
         /// Every engine's reason, so the user is told what to fix rather than
         /// just that nothing worked.
         case none(reasons: String)
@@ -29,14 +33,33 @@ enum Summarizer {
 
     /// The first engine that can actually run, or every reason none could.
     static func resolveEngine() async -> Resolution {
-        var reasons: [String] = []
+        var skipped: [String] = []
         for engine in engines() {
             switch await engine.availability() {
-            case .available: return .engine(engine)
-            case .unavailable(let why): reasons.append("  \(engine.name): \(why)")
+            case .available: return .engine(engine, skipped: skipped)
+            case .unavailable(let why): skipped.append("\(engine.name): \(why)")
             }
         }
-        return .none(reasons: reasons.joined(separator: "\n"))
+        return .none(reasons: skipped.map { "  " + $0 }.joined(separator: "\n"))
+    }
+
+    /// What the window says above an unsummarized session: which engine will
+    /// run, and what it is standing in for.
+    static func plan() async -> String {
+        switch await resolveEngine() {
+        case .engine(let engine, let skipped):
+            let head = "Will use \(engine.name)."
+            return skipped.isEmpty ? head : head + " " + skipped.joined(separator: " ")
+        case .none(let reasons):
+            return "No summary engine is available.\n" + reasons
+        }
+    }
+
+    /// Why a preferred engine was passed over, if one was. Shown beside a
+    /// finished summary, where "why does this say Apple?" is the question.
+    static func skippedEngines() async -> [String] {
+        if case .engine(_, let skipped) = await resolveEngine() { return skipped }
+        return []
     }
 
     /// Summarize a finished session in place, writing summary.md and
@@ -48,7 +71,7 @@ enum Summarizer {
 
         let engine: SummaryEngine
         switch await resolveEngine() {
-        case .engine(let resolved): engine = resolved
+        case .engine(let resolved, _): engine = resolved
         case .none(let reasons): throw SummaryError.unavailable("\n" + reasons)
         }
 
