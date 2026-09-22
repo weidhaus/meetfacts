@@ -484,7 +484,6 @@ final class AppController {
     init(root: URL) {
         self.root = root
         menuBar.onToggle = { [weak self] in self?.toggle() }
-        menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
         menuBar.onQuit = { [weak self] in self?.shutdown() }
         menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
         // Two surfaces on purpose: the menu item persists until the update is
@@ -678,11 +677,6 @@ final class AppController {
             recording: true,
             elapsed: Self.format(Date().timeIntervalSince(session.startedAt))
         )
-    }
-
-    private func openFolder() {
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(root)
     }
 
     private static func format(_ interval: TimeInterval) -> String {

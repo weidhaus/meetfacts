@@ -61,6 +61,20 @@ enum LoginItem {
         try data.write(to: url, options: .atomic)
     }
 
+    /// Switch it on or off. One implementation, because the menu bar and the
+    /// settings window both offer this and a toggle that disagrees with
+    /// itself is worse than one that does not exist.
+    static func set(enabled: Bool) throws {
+        if enabled {
+            guard let executable = Bundle.main.executablePath else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            try write(executable: executable)
+        } else {
+            try remove()
+        }
+    }
+
     static func remove() throws {
         let url = plistURL
         guard FileManager.default.fileExists(atPath: url.path) else { return }

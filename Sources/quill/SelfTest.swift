@@ -477,6 +477,33 @@ struct SelfTest: ParsableCommand {
             SessionStore.actionItems(in: [session]).first?.index, 0,
             "each item carries its position, since the text is not unique")
 
+        print("\nSummaryPrompt.title")
+        c.expect(SummaryPrompt.title("Budget review"), "Budget review", "a clean title passes through")
+        c.expect(
+            SummaryPrompt.title("\"Q4 planning\""), "Q4 planning",
+            "models quote it however firmly they are asked not to")
+        c.expect(
+            SummaryPrompt.title("Meeting: Pipeline security"), "Pipeline security",
+            "and prefix it with the word they were told to leave out")
+        c.expect(
+            SummaryPrompt.title("Recorder integration."), "Recorder integration",
+            "a trailing full stop is not part of a name")
+        c.expect(SummaryPrompt.title("   "), nil, "whitespace is not a title")
+        c.expect(SummaryPrompt.title(nil), nil, "neither is a missing field")
+        c.expect(
+            SummaryPrompt.title(String(repeating: "long ", count: 20)), nil,
+            "a paragraph means the model answered the wrong question — better a date")
+        c.expect(
+            SummaryPrompt.title("Two\nlines"), nil,
+            "and a name does not have a second line")
+
+        print("\nSummaryPrompt.parse carries the title")
+        let parsed = try SummaryPrompt.parse(
+            #"{"title":"Pipeline security","overview":"Talked it through.","keyPoints":[]}"#)
+        c.expect(parsed.title, "Pipeline security", "the title comes back with the summary")
+        let untitled = try SummaryPrompt.parse(#"{"overview":"Talked it through."}"#)
+        c.expect(untitled.title, nil, "a reply without one still parses")
+
         print("\nOllamaEngine.Model.matches")
         let big = OllamaEngine.Model.qwen38
         c.expect(big.matches(tag: "qwen3.8:27b"), true, "the exact tag matches")

@@ -59,7 +59,10 @@ struct Session: Identifiable, Equatable {
             + ", " + date.formatted(date: .omitted, time: .shortened)
     }
 
-    private var meetingName: String? {
+    /// The name that came from the calendar or the app that was running.
+    /// Internal rather than private: auto-naming has to know whether there is
+    /// already something better than a date.
+    var meetingName: String? {
         if let t = meeting?.title, !t.isEmpty { return t }
         if let p = meeting?.platform, !p.isEmpty { return "\(p) call" }
         return nil

@@ -28,6 +28,7 @@ enum SummaryPrompt {
 
             Reply with JSON only, in exactly this shape:
             {
+              "title": "a short name for this meeting, three to six words, no date",
               "overview": "two or three sentences on what the meeting was about and what came of it",
               "keyPoints": ["the points worth remembering"],
               "decisions": ["decisions actually made, not topics discussed"],
@@ -40,6 +41,8 @@ enum SummaryPrompt {
             - An action item is a commitment someone made, not a suggestion.
             - Attribute an owner only when the transcript makes it clear; otherwise null.
             - Any list may be empty. An empty list is a better answer than a guess.
+            - The title names the subject, the way a person would label the meeting
+              afterwards. Not a sentence, no trailing full stop, no "Meeting about".
             """
     }
 
@@ -82,6 +85,7 @@ enum SummaryPrompt {
         }
 
         var summary = MeetingSummary(overview: overview)
+        summary.title = title(object["title"])
         summary.keyPoints = strings(object["keyPoints"])
         summary.decisions = strings(object["decisions"])
         summary.actionItems = items
@@ -89,6 +93,30 @@ enum SummaryPrompt {
             throw SummaryError.badResponse("the reply contained no summary content")
         }
         return summary
+    }
+
+    /// A model's suggested name, cleaned up enough to use as one.
+    ///
+    /// Models answer this field with a sentence, or wrap it in quotes, or
+    /// prefix it with "Meeting:" however plainly they are asked not to. A
+    /// title is going in a sidebar next to six others, so it is trimmed to
+    /// something that fits rather than trusted verbatim — and dropped
+    /// entirely when what came back is a paragraph.
+    static func title(_ value: Any?) -> String? {
+        guard var text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !text.isEmpty
+        else { return nil }
+        for prefix in ["meeting:", "meeting about", "title:", "subject:"] {
+            if text.lowercased().hasPrefix(prefix) {
+                text = String(text.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespaces)
+            }
+        }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”.·-–— "))
+        // A name, not a summary: anything this long is the model answering the
+        // wrong question, and a date is a better label than a paragraph.
+        guard !text.isEmpty, text.count <= 60, !text.contains("\n") else { return nil }
+        return text
     }
 
     private static func strings(_ value: Any?) -> [String] {

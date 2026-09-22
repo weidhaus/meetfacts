@@ -31,11 +31,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         onClose?()
     }
 
-    func show() {
+    /// Open the window, optionally straight into Settings.
+    func show(settings: Bool = false) {
         if let window {
             // Rebuilt on every open: sessions are written by the daemon while
             // this window sits closed, and a stale list is worse than none.
-            window.contentView = NSHostingView(rootView: SessionsView())
+            window.contentView = NSHostingView(rootView: SessionsView(openSettings: settings))
             present(window)
             return
         }
@@ -45,11 +46,11 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
-        window.title = "Sessions"
+        window.title = "Quill"
         // The sidebar runs under the title bar, as it does in Mail and Notes.
         window.titlebarAppearsTransparent = false
         window.titleVisibility = .visible
-        window.contentView = NSHostingView(rootView: SessionsView())
+        window.contentView = NSHostingView(rootView: SessionsView(openSettings: settings))
         window.setFrameAutosaveName("quill.sessions")
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 460)
@@ -83,6 +84,11 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        let settings = NSMenuItem(
+            title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(settings)
+        appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Hide quill", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
@@ -109,6 +115,8 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
 
         NSApp.mainMenu = main
     }
+
+    @objc private func openSettings() { show(settings: true) }
 }
 
 // MARK: - Root
@@ -128,6 +136,9 @@ private enum Pane: String, CaseIterable, Identifiable {
 }
 
 private struct SessionsView: View {
+    /// Set when the window was opened by "Settings…" rather than by name.
+    var openSettings = false
+
     @State private var sessions: [Session] = SessionStore.list()
     /// A set, not one id: the list supports shift- and command-click so a
     /// run of old sessions can be cleared in one go.
@@ -142,7 +153,10 @@ private struct SessionsView: View {
     @State private var renameRequest = false
     @State private var showingSpeakers = false
     @State private var showingActions = false
-    @State private var showingModels = false
+    @State private var showingSettings = false
+    /// Which tab to open on. The menu bar can ask for a specific one, so
+    /// "Settings…" and a future "Models…" both land where they should.
+    @State private var settingsTab: SettingsSheet.Tab = .general
 
     @State private var query = ""
     /// The session the user asked to delete, held until they confirm.
@@ -276,8 +290,8 @@ private struct SessionsView: View {
         .sheet(isPresented: $showingSpeakers) {
             SpeakerManager { reload() }
         }
-        .sheet(isPresented: $showingModels) {
-            ModelManager()
+        .sheet(isPresented: $showingSettings) {
+            SettingsSheet(tab: settingsTab)
         }
         .sheet(isPresented: $showingActions) {
             ActionItems(sessions: ordered) { id in
@@ -288,6 +302,7 @@ private struct SessionsView: View {
         }
         .onAppear {
             if selection.isEmpty, let first = ordered.first?.id { selection = [first] }
+            if openSettings { showingSettings = true }
         }
     }
 
@@ -443,7 +458,7 @@ private struct SessionsView: View {
                 onRename: { rename(session, to: $0) },
                 onSpeakers: { showingSpeakers = true },
                 onActions: { showingActions = true },
-                onModels: { showingModels = true }
+                onSettings: { showingSettings = true }
             )
             .id(session.id)
         } else if selection.count > 1 {
@@ -537,7 +552,7 @@ private struct SessionDetail: View {
     let onRename: @MainActor (String) -> Void
     let onSpeakers: @MainActor () -> Void
     let onActions: @MainActor () -> Void
-    let onModels: @MainActor () -> Void
+    let onSettings: @MainActor () -> Void
 
     /// nil while the title is just a title. Non-nil is the text being typed.
     @State private var titleDraft: String?
@@ -688,10 +703,10 @@ private struct SessionDetail: View {
                 .help("Every voice quill recognises")
             }
             ToolbarItem {
-                Button(action: onModels) {
-                    Label("Models", systemImage: "shippingbox")
+                Button(action: onSettings) {
+                    Label("Settings", systemImage: "gearshape")
                 }
-                .help("Summary models on this Mac")
+                .help("Summaries, models, startup and updates")
             }
             ToolbarItem {
                 Button {
@@ -1332,248 +1347,6 @@ private struct SummaryPane: View {
         }
     }
 
-}
-
-// MARK: - Models
-
-/// The summary models on this Mac: what is downloaded, what is arriving, and
-/// what can go.
-///
-/// Weights are the largest thing quill ever puts on a disk — eighteen
-/// gigabytes for the big one — and until now the only way to see them was
-/// `ollama list`. Downloads stay an explicit press: nothing here starts on
-/// its own, because several gigabytes should never be a side effect of
-/// opening a window.
-private struct ModelManager: View {
-    @Environment(\.dismiss) private var dismiss
-
-    /// Name → size on disk, as Ollama reports it.
-    @State private var installed: [String: Int64] = [:]
-    /// Model id → progress line, while a pull is running.
-    @State private var pulling: [String: String] = [:]
-    @State private var removing: OllamaEngine.Model?
-    @State private var serverRunning = true
-    @State private var failure: String?
-
-    private var chosen: String? { Config.summaryModelChoice()?.id }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            Divider().overlay(Studio.lineSubtle)
-            content
-            Divider().overlay(Studio.lineSubtle)
-            footer
-        }
-        .frame(width: 560, height: 540)
-        .background(Studio.surface)
-        .task { await refresh() }
-        .confirmationDialog(
-            removing.map { "Remove \($0.label)?" } ?? "",
-            isPresented: Binding(
-                get: { removing != nil }, set: { if !$0 { removing = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Remove", role: .destructive) {
-                if let model = removing { remove(model) }
-                removing = nil
-            }
-            Button("Cancel", role: .cancel) { removing = nil }
-        } message: {
-            Text("It comes back only by downloading it again.")
-        }
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.xs) {
-            Text("Summary Models")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(Studio.textPrimary)
-            Text("Downloaded once, then run entirely on this Mac. This machine has \(Hardware.ramLabel).")
-                .font(.system(size: 13))
-                .foregroundStyle(Studio.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Studio.Space.l)
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if !serverRunning {
-            Empty(
-                title: "Ollama Is Not Running",
-                symbol: "bolt.horizontal.circle",
-                message: "Start Ollama to manage models. Apple's on-device model needs nothing installed and keeps working without it.")
-                .frame(maxHeight: .infinity)
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(OllamaEngine.Model.all, id: \.id) { model in
-                        row(model)
-                        Divider().overlay(Studio.lineSubtle)
-                    }
-                    if !strays.isEmpty { straySection }
-                }
-            }
-        }
-    }
-
-    /// Models on disk that quill does not offer — pulled by hand, or left
-    /// over from another tool. Listed so the space they take is visible, and
-    /// removable for the same reason.
-    private var strays: [String] {
-        installed.keys
-            .filter { name in !OllamaEngine.Model.all.contains { $0.matches(tag: name) } }
-            .sorted()
-    }
-
-    private var straySection: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.s) {
-            Text("Also on this Mac")
-                .font(.system(size: 11, weight: .medium))
-                .tracking(0.6)
-                .foregroundStyle(Studio.textSecondary)
-                .padding(.top, Studio.Space.m)
-            ForEach(strays, id: \.self) { name in
-                HStack(spacing: Studio.Space.m) {
-                    Text(name)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Studio.textPrimary)
-                    Text(size(installed[name] ?? 0))
-                        .font(.system(size: 12))
-                        .foregroundStyle(Studio.textSecondary)
-                    Spacer(minLength: 0)
-                    Button("Remove", role: .destructive) { removeByName(name) }
-                        .buttonStyle(.accessoryBar)
-                }
-            }
-        }
-        .padding(.horizontal, Studio.Space.l)
-        .padding(.bottom, Studio.Space.m)
-    }
-
-    private func row(_ model: OllamaEngine.Model) -> some View {
-        let onDisk = installedBytes(model)
-        let status = pulling[model.id]
-        return HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: Studio.Space.s) {
-                    Text(model.label)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Studio.textPrimary)
-                    if model.id == chosen {
-                        Text("Chosen")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Studio.accentInk)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Studio.accentInk.opacity(0.12), in: Capsule())
-                    }
-                }
-                Text(detail(model, onDisk: onDisk, status: status))
-                    .font(.system(size: 12))
-                    .foregroundStyle(
-                        Hardware.ramGB < model.minimumRAMGB && onDisk == nil
-                            ? Studio.errorInk : Studio.textSecondary)
-            }
-            Spacer(minLength: 0)
-            if status != nil {
-                ProgressView().controlSize(.small)
-            } else if onDisk != nil {
-                Button("Remove", role: .destructive) { removing = model }
-                    .buttonStyle(.accessoryBar)
-            } else {
-                Button("Download") { download(model) }
-                    .buttonStyle(.accessoryBar)
-            }
-        }
-        .padding(.horizontal, Studio.Space.l)
-        .padding(.vertical, Studio.Space.m)
-    }
-
-    private func detail(_ model: OllamaEngine.Model, onDisk: Int64?, status: String?) -> String {
-        if let status { return status }
-        if let onDisk { return "Downloaded · \(size(onDisk))" }
-        // The memory bar matters most before the download, not after: this is
-        // the moment to say eighteen gigabytes will not run well here.
-        if Hardware.ramGB < model.minimumRAMGB {
-            return String(
-                format: "~%.0f GB · needs %.0f GB of memory", model.approximateGB,
-                model.minimumRAMGB)
-        }
-        return String(format: "Not downloaded · ~%.0f GB", model.approximateGB)
-    }
-
-    private var footer: some View {
-        HStack {
-            Group {
-                if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(Studio.errorInk)
-                } else {
-                    Text("Nothing downloads on its own.")
-                        .foregroundStyle(Studio.textSecondary)
-                }
-            }
-            .font(.system(size: 12))
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Studio.Space.m)
-            Button("Done") { dismiss() }
-                .keyboardShortcut(.cancelAction)
-        }
-        .padding(Studio.Space.l)
-    }
-
-    // MARK: -
-
-    private func installedBytes(_ model: OllamaEngine.Model) -> Int64? {
-        installed.first { model.matches(tag: $0.key) }?.value
-    }
-
-    private func size(_ bytes: Int64) -> String {
-        String(format: "%.1f GB", Double(bytes) / 1_073_741_824)
-    }
-
-    private func refresh() async {
-        let engine = OllamaEngine()
-        serverRunning = await engine.serverRunning()
-        installed = Dictionary(
-            uniqueKeysWithValues: await engine.installed().map { ($0.name, $0.bytes) })
-    }
-
-    private func download(_ model: OllamaEngine.Model) {
-        pulling[model.id] = "starting…"
-        failure = nil
-        Task {
-            do {
-                try await OllamaEngine(model: model).download { line in
-                    Task { @MainActor in pulling[model.id] = line }
-                }
-            } catch {
-                failure = "\(error)"
-            }
-            pulling[model.id] = nil
-            await refresh()
-        }
-    }
-
-    private func remove(_ model: OllamaEngine.Model) {
-        guard let name = installed.keys.first(where: { model.matches(tag: $0) }) else { return }
-        removeByName(name)
-    }
-
-    private func removeByName(_ name: String) {
-        failure = nil
-        Task {
-            do {
-                try await OllamaEngine().delete(name)
-            } catch {
-                failure = "\(error)"
-            }
-            await refresh()
-        }
-    }
 }
 
 // MARK: - Action items
