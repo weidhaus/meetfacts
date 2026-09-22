@@ -49,6 +49,7 @@ struct SelfTest: ParsableCommand {
         responsibleProcess(c)
         installerOutput(c)
         loginItemPlist(c)
+        featherFrames(c)
         updaterRelaunchOwnership(c)
         try speakerMigration(c)
 
@@ -111,6 +112,45 @@ struct SelfTest: ParsableCommand {
         c.expect(Updater.ownsPID("Could not find service", pid: 4242), false,
                  "no job at all — a drag install, Sparkle must relaunch it")
         c.expect(Updater.ownsPID("", pid: 4242), false, "empty output")
+    }
+
+    private func featherFrames(_ c: Checks) {
+        print("\nMenuBar.writingFrames")
+        // The failure this guards against is silent: a malformed SVG makes
+        // NSImage(data:) return nil, the frame list comes out empty, and the
+        // recording animation simply never happens with nothing logged.
+        //
+        // Only Sendable answers cross back out of the main actor — Checks is a
+        // plain class and stays on this side of the hop.
+        struct Frames: Sendable {
+            var still: Bool
+            var rotated: Bool
+            var count: Int
+            var allValid: Bool
+            var allTemplate: Bool
+            var stillHasTransform: Bool
+            var pivotsAtNib: Bool
+        }
+        let f = MainActor.assumeIsolated {
+            Frames(
+                still: MenuBarController.featherImage() != nil,
+                rotated: MenuBarController.featherImage(rotation: 7) != nil,
+                count: MenuBarController.writingFrames.count,
+                allValid: MenuBarController.writingFrames.allSatisfy { $0.isValid },
+                allTemplate: MenuBarController.writingFrames.allSatisfy { $0.isTemplate },
+                stillHasTransform: MenuBarController.featherSVG(rotation: 0).contains("rotate"),
+                pivotsAtNib: MenuBarController.featherSVG(rotation: 7)
+                    .contains("rotate(7.00 3 21)"))
+        }
+        c.expect(f.still, true, "static feather renders")
+        c.expect(f.rotated, true, "rotated feather renders")
+        c.expect(f.count, 12, "a full stroke of frames")
+        c.expect(f.allValid, true, "all valid")
+        c.expect(f.allTemplate, true, "template, so the menu bar tints them light and dark")
+        c.expect(f.stillHasTransform, false, "no transform when still")
+        // Pivot at the nib, not the centre — a quill turning about its middle
+        // reads as waving rather than writing.
+        c.expect(f.pivotsAtNib, true, "rotates about the nib")
     }
 
     private func loginItemPlist(_ c: Checks) {

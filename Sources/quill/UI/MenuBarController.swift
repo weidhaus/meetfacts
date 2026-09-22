@@ -32,6 +32,9 @@ final class MenuBarController: NSObject {
 
     var onToggle: (() -> Void)?
     private var problemSettingsURL: String?
+    /// Drives the feather while recording; nil when still.
+    private var writeTimer: Timer?
+    private var writeFrame = 0
     var onOpenFolder: (() -> Void)?
     var onQuit: (() -> Void)?
     /// Re-run the startup checks; a permission can be granted while quill runs.
@@ -161,9 +164,7 @@ final class MenuBarController: NSObject {
         rebuildAudioMenus()
 
         if let button = statusItem.button {
-            let image = Self.featherImage()
-            image?.isTemplate = true
-            button.image = image
+            button.image = Self.featherImage()
             button.imagePosition = .imageLeft
         }
     }
@@ -176,6 +177,43 @@ final class MenuBarController: NSObject {
         stateLabel.title = recording ? "● recording · \(elapsed ?? "0:00")" : "idle"
         toggleItem.title = recording ? "Stop recording" : "Start recording"
         statusItem.button?.contentTintColor = recording ? .systemRed : nil
+        setWriting(recording)
+    }
+
+    /// Animate the feather while recording, so the state is readable from the
+    /// menu bar at a glance rather than only after opening the menu.
+    ///
+    /// Called once a second by the elapsed-time ticker, so it must be cheap
+    /// and idempotent — starting a second timer every tick would animate at
+    /// increasing speed and never stop.
+    private func setWriting(_ writing: Bool) {
+        guard writing else {
+            writeTimer?.invalidate()
+            writeTimer = nil
+            writeFrame = 0
+            statusItem.button?.image = Self.featherImage()
+            return
+        }
+        guard writeTimer == nil else { return }
+
+        // Reduce Motion is a real preference, not a suggestion: the red tint
+        // already says "recording", so honouring it costs no information.
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            !Self.writingFrames.isEmpty
+        else { return }
+
+        // .common, not the default mode: a status-item menu puts the run loop
+        // into event tracking, and a default-mode timer stops dead the moment
+        // the menu opens — exactly when someone is looking at it.
+        let timer = Timer(timeInterval: 0.09, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.writeFrame = (self.writeFrame + 1) % Self.writingFrames.count
+                self.statusItem.button?.image = Self.writingFrames[self.writeFrame]
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        writeTimer = timer
     }
 
     /// Show transcription progress/failure as a second status line in the
@@ -189,24 +227,53 @@ final class MenuBarController: NSObject {
     // Inlined Lucide feather SVG. Keeping it in source means the executable
     // has no separate resource bundle to install alongside it — true
     // single-binary.
-    private static let featherSVG = """
-    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" \
-    viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" \
-    stroke-linecap="round" stroke-linejoin="round">\
+    private static let featherPaths = """
     <path d="M12.67 19a2 2 0 0 0 1.416-.588l6.154-6.172a6 6 0 0 0-8.49-8.49L5.586 9.914A2 2 0 0 0 5 11.328V18a1 1 0 0 0 1 1z"/>\
     <path d="M16 8 2 22"/>\
-    <path d="M17.5 15H9"/>\
-    </svg>
+    <path d="M17.5 15H9"/>
     """
 
-    private static func featherImage() -> NSImage? {
-        guard let data = featherSVG.data(using: .utf8),
+    /// The feather, optionally tipped a few degrees about its nib.
+    ///
+    /// The pivot is the writing tip rather than the centre: a quill rotating
+    /// around its middle looks like it is being waved, one rotating about the
+    /// nib looks like it is being written with.
+    static func featherSVG(rotation: Double = 0) -> String {
+        let body =
+            rotation == 0
+            ? featherPaths
+            : "<g transform=\"rotate(\(String(format: "%.2f", rotation)) 3 21)\">"
+                + featherPaths + "</g>"
+        return """
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" \
+            viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" \
+            stroke-linecap="round" stroke-linejoin="round">\(body)</svg>
+            """
+    }
+
+    static func featherImage(rotation: Double = 0) -> NSImage? {
+        guard let data = featherSVG(rotation: rotation).data(using: .utf8),
               let image = NSImage(data: data)
         else { return nil }
         // Menu-bar status icons are nominally 18pt tall; size the SVG to match.
         image.size = NSSize(width: 16, height: 16)
+        image.isTemplate = true
         return image
     }
+
+    /// One writing stroke, as frames.
+    ///
+    /// Rasterised once and reused: swapping a prepared NSImage costs nothing,
+    /// while re-rendering the SVG several times a second would not be free for
+    /// something that runs for the length of a meeting. A sine gives the sweep
+    /// an ease at both ends, so it reads as a stroke rather than a twitch.
+    static let writingFrames: [NSImage] = {
+        let count = 12
+        return (0..<count).compactMap { i in
+            let phase = Double(i) / Double(count) * 2 * .pi
+            return featherImage(rotation: sin(phase) * 7)
+        }
+    }()
 
     /// Ask for calendar access as quill itself, then remember it.
     /// macOS will not re-prompt once notifications are denied, so this opens
