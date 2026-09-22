@@ -325,7 +325,7 @@ private struct SessionsView: View {
             SpeakerManager { reload() }
         }
         .sheet(isPresented: $showingSettings) {
-            SettingsSheet(tab: settingsTab)
+            SettingsSheet(tab: settingsTab, appearance: $appearance)
         }
         .sheet(isPresented: $showingActions) {
             ActionItems(sessions: ordered) { id in
@@ -368,15 +368,54 @@ private struct SessionsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Where the files are, and nothing more. Deliberately not a claim about
-    /// encryption, certification, or the network.
+    /// What acts on the list, under the list — and where the files are.
+    ///
+    /// Sort lived in the toolbar on the right, three feet from the sidebar it
+    /// reorders, next to controls that act on the open session. A control
+    /// belongs beside the thing it changes. Settings came down with it: it is
+    /// the app's own drawer, not something you do to a transcript.
+    ///
+    /// The line about storage is deliberately not a claim about encryption,
+    /// certification, or the network.
     private var libraryFooter: some View {
-        Text("Stored on this Mac")
-            .font(.system(size: 12))
-            .foregroundStyle(Studio.textSecondary)
-            .padding(.horizontal, Studio.Space.m)
-            .padding(.vertical, Studio.Space.s)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 2) {
+            Menu {
+                Picker("Sort", selection: sortBinding) {
+                    ForEach(SessionSort.allCases) { order in
+                        Label(order.label, systemImage: order.symbol).tag(order)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Sort the list")
+
+            Button {
+                showingSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(.borderless)
+            .help("Settings")
+
+            Spacer(minLength: Studio.Space.s)
+
+            Text("Stored on this Mac")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+        }
+        .foregroundStyle(Studio.textSecondary)
+        .padding(.horizontal, Studio.Space.m)
+        .padding(.vertical, Studio.Space.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var sortBinding: Binding<SessionSort> {
+        Binding(get: { sort }, set: persist(sort:))
     }
 
     private var sidebar: some View {
@@ -476,23 +515,15 @@ private struct SessionsView: View {
         try? Config.set("session_sort", to: newSort.rawValue)
     }
 
-    private func persist(appearance newAppearance: AppearanceMode) {
-        appearance = newAppearance
-        try? Config.set("appearance", to: newAppearance.rawValue)
-    }
-
     @ViewBuilder
     private var detail: some View {
         if let session = selected {
             SessionDetail(
                 session: session, pane: $pane, onChanged: reload, query: query,
-                sort: sort, onSort: persist(sort:),
-                appearance: appearance, onAppearance: persist(appearance:),
                 renameRequest: $renameRequest,
                 onRename: { rename(session, to: $0) },
                 onSpeakers: { showingSpeakers = true },
-                onActions: { showingActions = true },
-                onSettings: { showingSettings = true }
+                onActions: { showingActions = true }
             )
             .id(session.id)
         } else if selection.count > 1 {
@@ -578,15 +609,10 @@ private struct SessionDetail: View {
     @Binding var pane: Pane
     let onChanged: () -> Void
     let query: String
-    let sort: SessionSort
-    let onSort: @MainActor (SessionSort) -> Void
-    let appearance: AppearanceMode
-    let onAppearance: @MainActor (AppearanceMode) -> Void
     @Binding var renameRequest: Bool
     let onRename: @MainActor (String) -> Void
     let onSpeakers: @MainActor () -> Void
     let onActions: @MainActor () -> Void
-    let onSettings: @MainActor () -> Void
 
     /// nil while the title is just a title. Non-nil is the text being typed.
     @State private var titleDraft: String?
@@ -702,29 +728,6 @@ private struct SessionDetail: View {
                 .fixedSize()
             }
             ToolbarItem {
-                Menu {
-                    Picker("Sort", selection: sortBinding) {
-                        ForEach(SessionSort.allCases) { order in
-                            Label(order.label, systemImage: order.symbol).tag(order)
-                        }
-                    }
-                    .pickerStyle(.inline)
-
-                    Divider()
-
-                    Picker("Appearance", selection: appearanceBinding) {
-                        ForEach(AppearanceMode.allCases) { mode in
-                            Label(mode.label, systemImage: mode.symbol).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.inline)
-
-                } label: {
-                    Label("View Options", systemImage: "slider.horizontal.3")
-                }
-                .help("Sort order and appearance")
-            }
-            ToolbarItem {
                 Button(action: onActions) {
                     Label("Action Items", systemImage: "checklist")
                 }
@@ -737,12 +740,6 @@ private struct SessionDetail: View {
                 .help("Every voice Quill recognises")
             }
             ToolbarItem {
-                Button(action: onSettings) {
-                    Label("Settings", systemImage: "gearshape")
-                }
-                .help("Summaries, models, startup and updates")
-            }
-            ToolbarItem {
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([session.dir])
                 } label: {
@@ -751,16 +748,6 @@ private struct SessionDetail: View {
                 .help("Show this recording in Finder")
             }
         }
-    }
-
-    /// Menu pickers need a Binding; the state lives a level up so the choice
-    /// can be written to the config file in one place.
-    private var sortBinding: Binding<SessionSort> {
-        Binding(get: { sort }, set: onSort)
-    }
-
-    private var appearanceBinding: Binding<AppearanceMode> {
-        Binding(get: { appearance }, set: onAppearance)
     }
 
     private var subtitle: String {

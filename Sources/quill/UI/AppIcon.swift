@@ -15,9 +15,14 @@ enum AppIcon {
     /// rounded square behind it rather than a bare glyph — and a heavier stroke
     /// than the menu bar uses, because the 1.6 hairline all but vanished once
     /// the glyph was scaled down into a notification badge.
+    ///
+    /// The mark is the brand amber on graphite, the same pair `Studio` defines
+    /// for a fill and the ink over it. It used to be white on slate, which
+    /// made the icon in a Sparkle dialog look like a different product from
+    /// the feather in the sidebar — same drawing, two liveries.
     private static let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" \
-        stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">\
+        stroke="#E6BA85" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">\
         <path d="M12.67 19a2 2 0 0 0 1.416-.588l6.154-6.172a6 6 0 0 0-8.49-8.49L5.586 9.914A2 2 0 0 0 5 11.328V18a1 1 0 0 0 1 1z"/>\
         <path d="M16 8 2 22"/>\
         <path d="M17.5 15H9"/>\
@@ -83,7 +88,9 @@ enum AppIcon {
         let inset = size * 0.08
         let box = NSRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
         let corner = box.width * 0.22
-        NSColor(calibratedRed: 0.22, green: 0.25, blue: 0.32, alpha: 1).setFill()
+        // Studio.surface's dark value: a graphite tile the amber reads on in
+        // both appearances and against any Dock wallpaper.
+        NSColor(hex: 0x1D2326).setFill()
         NSBezierPath(roundedRect: box, xRadius: corner, yRadius: corner).fill()
 
         let glyph = box.insetBy(dx: box.width * 0.18, dy: box.height * 0.18)
