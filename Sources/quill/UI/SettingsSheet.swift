@@ -300,6 +300,10 @@ private struct GeneralSettings: View {
 private struct MeetingSettings: View {
     @State private var calendar = Config.calendarEnabled()
     @State private var alerts = Config.meetingRemindersEnabled()
+    /// Kept beside the toggle because the two can disagree: the preference
+    /// lives in Quill's config and the permission lives with macOS, and
+    /// removing the app takes the second away without touching the first.
+    @State private var access = CalendarLookup.authorization
     @State private var problem: String?
 
     var body: some View {
@@ -309,7 +313,25 @@ private struct MeetingSettings: View {
                     Toggle("Read the calendar for meeting titles and attendees", isOn: $calendar)
                         .onChange(of: calendar) { setCalendar() }
                     note("Checked when a recording starts, and nothing is read at any other time. Attendee names come from nowhere else — not from the audio, not from a window title — so this is what lets Quill suggest who a voice belongs to.")
-                    if !calendar && CalendarLookup.authorization == .fullAccess {
+                    if calendar && access != .fullAccess {
+                        // On in config, not granted by macOS: Quill reads
+                        // nothing and, without this, says nothing either — a
+                        // switch in the on position is a claim that it works.
+                        Label(
+                            "Switched on, but macOS has not granted access — Quill is reading nothing.",
+                            systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Studio.errorInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(canAsk ? "Grant Access…" : "Open System Settings") {
+                            if canAsk {
+                                requestCalendar()
+                            } else {
+                                openPrivacySettings()
+                            }
+                        }
+                    }
+                    if !calendar && access == .fullAccess {
                         note("macOS still lists Quill under Calendars. Turning this off stops Quill looking; taking the permission back is System Settings → Privacy & Security → Calendars.")
                     }
                     if let problem {
@@ -352,9 +374,20 @@ private struct MeetingSettings: View {
             problem = nil
             return
         }
+        requestCalendar()
+    }
+
+    /// Whether macOS would still show a prompt. Once a refusal is on record it
+    /// returns immediately without asking, so offering "Grant Access…" then
+    /// would be a button that does nothing.
+    private var canAsk: Bool { access != .denied && access != .restricted }
+
+    private func requestCalendar() {
         Task {
             let granted = await CalendarLookup.requestAccess()
+            access = CalendarLookup.authorization
             if granted {
+                calendar = true
                 try? Config.set("calendar_enabled", to: true)
                 problem = nil
             } else {
@@ -366,6 +399,13 @@ private struct MeetingSettings: View {
                     "Quill does not have access to your calendar. System Settings → Privacy & Security → Calendars."
             }
         }
+    }
+
+    private func openPrivacySettings() {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
+        else { return }
+        NSWorkspace.shared.open(url)
     }
 }
 
