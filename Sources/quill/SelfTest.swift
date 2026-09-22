@@ -1,5 +1,6 @@
 import AVFoundation
 import ArgumentParser
+import CryptoKit
 import Foundation
 
 /// Tiny assertion accumulator: prints one line per check and remembers how
@@ -49,6 +50,7 @@ struct SelfTest: ParsableCommand {
         responsibleProcess(c)
         installerOutput(c)
         loginItemPlist(c)
+        licenceVerification(c)
         featherFrames(c)
         updaterRelaunchOwnership(c)
         try speakerMigration(c)
@@ -151,6 +153,102 @@ struct SelfTest: ParsableCommand {
         // Pivot at the nib, not the centre — a quill turning about its middle
         // reads as waving rather than writing.
         c.expect(f.pivotsAtNib, true, "rotates about the nib")
+    }
+
+    private func licenceVerification(_ c: Checks) {
+        print("\nLicence.verify")
+        // Signed here with a throwaway key: a verifier only ever run against
+        // valid input has not been tested. Every case below is one a real
+        // licence file can arrive in.
+        let key = Curve25519.Signing.PrivateKey()
+        let other = Curve25519.Signing.PrivateKey()
+
+        func armour(_ json: String, signedBy signer: Curve25519.Signing.PrivateKey) -> String {
+            let payload = Data(json.utf8)
+            let signature = try! signer.signature(for: payload)
+            func b64(_ d: Data) -> String {
+                d.base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+            }
+            return "----- BEGIN PATRONUM LICENCE -----\n\(b64(payload))\n.\n\(b64(signature))\n----- END PATRONUM LICENCE -----"
+        }
+
+        let json = """
+            {"v":1,"id":"PQ-TEST","name":"A Tester","email":"a@example.com",\
+            "products":["quill","parrot"],"edition":"pro","issued":"2026-09-22",\
+            "updatesUntil":"2027-09-22","majorVersion":1}
+            """
+        let good = armour(json, signedBy: key)
+
+        let licence = try? Licence.verify(good, publicKey: key.publicKey)
+        c.expect(licence?.id, "PQ-TEST", "a good licence verifies")
+        c.expect(licence?.covers("quill"), true, "covers the product it names")
+        c.expect(licence?.covers("parrot"), true, "one bundle licence covers both apps")
+        c.expect(licence?.covers("something-else"), false, "and nothing it does not name")
+
+        // Tamper with one character of the payload.
+        var flipped = Array(good)
+        if let i = flipped.firstIndex(of: "\n").map({ flipped.index(after: $0) }) {
+            flipped[i] = flipped[i] == "A" ? "B" : "A"
+        }
+        c.expect(
+            (try? Licence.verify(String(flipped), publicKey: key.publicKey)) == nil, true,
+            "a payload edited by one character is refused")
+
+        c.expect(
+            (try? Licence.verify(armour(json, signedBy: other), publicKey: key.publicKey)) == nil,
+            true, "a licence signed with the wrong key is refused")
+
+        for junk in ["", "not a licence", "aaaa.bbbb", "-----BEGIN-----\n.\n-----END-----"] {
+            c.expect(
+                (try? Licence.verify(junk, publicKey: key.publicKey)) == nil, true,
+                "refuses junk without crashing: \"\(junk.prefix(16))\"")
+        }
+
+        // A licence from a future format must not be parsed on a guess.
+        let future = json.replacingOccurrences(of: "\"v\":1", with: "\"v\":99")
+        do {
+            _ = try Licence.verify(armour(future, signedBy: key), publicKey: key.publicKey)
+            c.expect("parsed", "refused", "a newer format version is refused")
+        } catch LicenceError.unsupportedVersion(let v) {
+            c.expect(v, 99, "a newer format version is named, not guessed at")
+        } catch {
+            c.expect("\(error)", "unsupportedVersion(99)", "a newer format version is named")
+        }
+
+        // Update entitlement, and the security-fix exemption.
+        guard let licence else { return }
+        let inYear = Licence.day("2027-01-01")!
+        let afterYear = Licence.day("2028-01-01")!
+        c.expect(licence.mayInstall(publishedOn: inYear), true, "updates inside the year")
+        c.expect(licence.mayInstall(publishedOn: afterYear), false, "not after it")
+        c.expect(
+            licence.mayInstall(publishedOn: afterYear, securityFix: true), true,
+            "a security fix always installs — support does not end with the update year")
+
+        // Entitlement resolution.
+        let now = Licence.day("2026-10-01")!
+        c.expect(
+            Licence.entitlement(licence: licence, product: "quill", trialStarted: nil, now: now),
+            .pro, "a current licence is pro")
+        c.expect(
+            Licence.entitlement(licence: licence, product: "quill", trialStarted: nil, now: afterYear),
+            .lapsed, "past the update year it lapses, it does not revert to free")
+        c.expect(
+            Licence.entitlement(
+                licence: nil, product: "quill",
+                trialStarted: Licence.day("2026-09-20"), now: now),
+            .trial(daysLeft: 19), "a running trial counts down")
+        c.expect(
+            Licence.entitlement(
+                licence: nil, product: "quill",
+                trialStarted: Licence.day("2026-01-01"), now: now),
+            .free, "an expired trial falls back to free, never to nothing")
+        c.expect(
+            Licence.entitlement(licence: nil, product: "quill", trialStarted: nil, now: now),
+            .free, "no licence and no trial is free, not blocked")
     }
 
     private func loginItemPlist(_ c: Checks) {
