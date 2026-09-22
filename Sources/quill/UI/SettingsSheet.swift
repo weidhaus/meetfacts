@@ -28,6 +28,11 @@ struct SettingsSheet: View {
     }
 
     @State var tab: Tab = .general
+    /// Light or dark for the window behind this sheet. A binding rather than
+    /// a config read, so the change is visible while the sheet is still open
+    /// — an appearance you cannot see until you close the dialog is one you
+    /// end up setting twice.
+    @Binding var appearance: AppearanceMode
 
     var body: some View {
         VStack(spacing: 0) {
@@ -97,7 +102,7 @@ struct SettingsSheet: View {
                         .foregroundStyle(Studio.textPrimary)
                 }
                 switch tab {
-                case .general: GeneralSettings()
+                case .general: GeneralSettings(appearance: $appearance)
                 case .summaries: SummarySettings()
                 case .about: AboutPane()
                 }
@@ -163,6 +168,8 @@ private struct Section<Content: View>: View {
 // MARK: - General
 
 private struct GeneralSettings: View {
+    @Binding var appearance: AppearanceMode
+
     @State private var launchAtLogin = LoginItem.isEnabled
     @State private var commandQQuits = Config.commandQQuits()
     @State private var failure: String?
@@ -175,6 +182,19 @@ private struct GeneralSettings: View {
                 ) {
                     Toggle("Open Quill at login", isOn: $launchAtLogin)
                         .onChange(of: launchAtLogin) { setLoginItem() }
+                }
+
+                Section(title: "Appearance") {
+                    Picker("Appearance", selection: $appearance) {
+                        ForEach(AppearanceMode.allCases) { mode in
+                            Label(mode.label, systemImage: mode.symbol).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    .onChange(of: appearance) {
+                        try? Config.set("appearance", to: appearance.rawValue)
+                    }
                 }
 
                 Section(title: "Closing") {
