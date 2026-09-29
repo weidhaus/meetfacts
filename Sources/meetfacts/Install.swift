@@ -81,7 +81,7 @@ struct Install: ParsableCommand {
         // notifications carried the blank osascript badge.
         let bundled = try installAppBundle(binary: binary)
         if retireFormerAgents() {
-            print("✓ retired the previous com.digimata.quill agent")
+            print("✓ retired an agent running under a previous label")
         }
 
         // Settings go in the config file rather than the plist, so changing
