@@ -170,9 +170,7 @@ extension Licence {
             return now <= licence.updatesUntil ? .pro : .lapsed
         }
         guard let trialStarted else { return .free }
-        let elapsed = Calendar(identifier: .gregorian)
-            .dateComponents([.day], from: trialStarted, to: now).day ?? 0
-        let left = trialDays - elapsed
+        let left = trialDays - Trial.elapsedDays(from: trialStarted, to: now)
         return left > 0 ? .trial(daysLeft: left) : .free
     }
 }
