@@ -21,7 +21,7 @@ jobs:
         run: |
           set -u
           swift build -c release
-          BIN="$(swift build -c release --show-bin-path)/quill"
+          BIN="$(swift build -c release --show-bin-path)/meetfacts"
           "$BIN" run > smoke.log 2>&1 &
           PID=$!
           sleep 10
@@ -44,8 +44,8 @@ jobs:
           # startup (wrong actor isolation, bad force-unwrap) lands here, and
           # a crash-looping LaunchAgent is invisible until a user reports it.
           if [ "$CODE" -eq 133 ]; then
-            echo "::error::quill SIGTRAPped at startup"
+            echo "::error::meetfacts SIGTRAPped at startup"
             exit 1
           fi
-          grep -q "quill up" smoke.log || { echo "::error::daemon never reached its run loop"; exit 1; }
+          grep -q "meetfacts up" smoke.log || { echo "::error::daemon never reached its run loop"; exit 1; }
           echo "startup ok (exit $CODE)"

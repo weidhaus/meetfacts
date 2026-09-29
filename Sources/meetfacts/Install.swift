@@ -1,0 +1,487 @@
+import ArgumentParser
+import Foundation
+
+/// Manage meetfacts's LaunchAgent so the daemon starts at login.
+///
+/// Logs go to ~/Library/Logs, never /tmp: /tmp is world-readable and
+/// world-writable, so a predictable path there leaks whatever the daemon
+/// prints and lets anyone pre-create the file as a symlink before first run.
+///
+/// We deliberately do NOT use SMAppService.mainApp here — that requires a full
+/// .app bundle. Since meetfacts ships as a single binary in /usr/local/bin, a
+/// plain LaunchAgent plist is the simpler, more honest mechanism.
+struct Install: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Install or remove the launch-at-login LaunchAgent."
+    )
+
+    @Option(name: .long, help: "Where recordings are saved. Written to the config file, not baked into the agent.")
+    var out: String?
+
+    @Flag(name: .long, help: "Register meetfacts to start at login.")
+    var launchAtLogin: Bool = false
+
+    @Flag(name: .long, help: "Remove the launch-at-login agent.")
+    var uninstall: Bool = false
+
+    func run() throws {
+        if launchAtLogin == uninstall {
+            FileHandle.standardError.write(Data(
+                "specify exactly one of --launch-at-login or --uninstall\n".utf8
+            ))
+            throw ExitCode(64)
+        }
+
+        if uninstall {
+            try removeAgent()
+        } else {
+            try writeAgent()
+        }
+    }
+
+    // MARK: -
+
+    private static let label = "com.meetfacts.Meetfacts"
+    /// Earlier installs used this label. Boot it out so the old job cannot
+    /// keep a stale binary alive next to the new one.
+    private static let formerLabels = ["com.digimata.quill", "com.patronum.quill"]
+
+    private var plistURL: URL { agentPlist(for: Self.label) }
+
+    private func agentPlist(for label: String) -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+            .appendingPathComponent("\(label).plist")
+    }
+
+    /// Remove agents installed under a previous label, so an old job cannot
+    /// keep a stale binary running alongside the new one.
+    @discardableResult
+    private func retireFormerAgents() -> Bool {
+        var retired = false
+        for former in Self.formerLabels {
+            let url = agentPlist(for: former)
+            if FileManager.default.fileExists(atPath: url.path) {
+                _ = runLaunchctl(["bootout", "gui/\(uid())", url.path])
+                try? FileManager.default.removeItem(at: url)
+                retired = true
+            } else if runLaunchctl(["print", "gui/\(uid())/\(former)"]).status == 0 {
+                _ = runLaunchctl(["bootout", "gui/\(uid())/\(former)"])
+                retired = true
+            }
+        }
+        return retired
+    }
+
+    private func writeAgent() throws {
+        let binary = try resolveBinaryPath()
+        // The agent runs out of the .app wrapper, not the bare binary: Launch
+        // Services will not give a loose executable a bundle identifier, and
+        // without one UserNotifications refuses to post — which is why meetfacts's
+        // notifications carried the blank osascript badge.
+        let bundled = try installAppBundle(binary: binary)
+        if retireFormerAgents() {
+            print("✓ retired the previous com.digimata.quill agent")
+        }
+
+        // Settings go in the config file rather than the plist, so changing
+        // one means editing a file and restarting — not reinstalling.
+        if let out {
+            let url = URL(
+                fileURLWithPath: (out as NSString).expandingTildeInPath, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Config.set("recordings_dir", to: out)
+        }
+
+        let logs = try LoginItem.logPaths()
+        let (outLog, errLog) = (logs.out, logs.err)
+        let plist = LoginItem.plist(executable: bundled, outLog: outLog, errLog: errLog)
+
+        let url = plistURL
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: plist,
+            format: .xml,
+            options: 0
+        )
+        try data.write(to: url, options: .atomic)
+
+        // Best-effort bootstrap; ignore failure if already loaded.
+        _ = runLaunchctl(["bootout", "gui/\(uid())", url.path])
+        let result = runLaunchctl(["bootstrap", "gui/\(uid())", url.path])
+        if result.status != 0 {
+            FileHandle.standardError.write(Data(
+                "warning: launchctl bootstrap exited \(result.status):\n\(result.stderr)\n".utf8
+            ))
+        }
+
+        print("✓ launch-at-login installed")
+        print("  plist:  \(url.path)")
+        print("  binary: \(bundled)")
+        print("  logs:   \(outLog), \(errLog)")
+        print("  config: \(Config.path.path)")
+        print("  saves:  \(Config.recordingsDir()?.path ?? Config.defaultRoot.path)")
+    }
+
+    private func removeAgent() throws {
+        let url = plistURL
+        if FileManager.default.fileExists(atPath: url.path) {
+            _ = runLaunchctl(["bootout", "gui/\(uid())", url.path])
+            try FileManager.default.removeItem(at: url)
+            print("✓ launch-at-login removed")
+        } else {
+            print("nothing to remove (no agent at \(url.path))")
+        }
+
+        // holdfn's uninstall removed its bundle and meetfacts's did not, which
+        // left /Applications/meetfacts.app behind with nothing to remove it and
+        // no menu item to notice. Same ownership guard as holdfn: only ever
+        // delete a bundle this installer made.
+        if FileManager.default.fileExists(atPath: appBundleURL.path) {
+            let id = Bundle(url: appBundleURL)?.bundleIdentifier
+            if id == Self.label || Self.formerLabels.contains(id ?? "") {
+                try FileManager.default.removeItem(at: appBundleURL)
+                print("✓ removed \(appBundleURL.path)")
+            } else {
+                print("left \(appBundleURL.path) alone (not ours)")
+            }
+        }
+
+        // The symlink scripts/install-local.sh creates points into the bundle
+        // just deleted. Say so rather than leaving a broken link on $PATH —
+        // removing it needs a privilege this process does not have.
+        let cli = URL(fileURLWithPath: "/usr/local/bin/meetfacts")
+        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: cli.path),
+            target.hasPrefix(appBundleURL.path)
+        {
+            print("  /usr/local/bin/meetfacts now dangles — remove it with:")
+            print("    sudo rm /usr/local/bin/meetfacts")
+        }
+    }
+
+    private func resolveBinaryPath() throws -> String {
+        // /usr/local/bin/meetfacts is the canonical install path. Honor a real
+        // location if running from elsewhere (e.g. dev).
+        let candidate = "/usr/local/bin/meetfacts"
+        if FileManager.default.isExecutableFile(atPath: candidate) {
+            return candidate
+        }
+        // Fall back to the running executable's resolved path.
+        let argv0 = CommandLine.arguments.first ?? "meetfacts"
+        if argv0.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: argv0) {
+            FileHandle.standardError.write(Data(
+                "note: /usr/local/bin/meetfacts not found; using \(argv0)\n".utf8
+            ))
+            return argv0
+        }
+        FileHandle.standardError.write(Data(
+            "couldn't locate the meetfacts binary. install it to /usr/local/bin/meetfacts first.\n".utf8
+        ))
+        throw ExitCode(1)
+    }
+
+    private func uid() -> uid_t { getuid() }
+
+    private func runLaunchctl(_ args: [String]) -> (status: Int32, stderr: String) {
+        run("/bin/launchctl", args)
+    }
+
+    /// Run a tool and collect its exit status and stderr.
+    func run(_ path: String, _ args: [String]) -> (status: Int32, stderr: String) {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = args
+        let errPipe = Pipe()
+        task.standardError = errPipe
+        task.standardOutput = FileHandle.nullDevice
+        do {
+            try task.run()
+        } catch {
+            return (-1, "\(error)")
+        }
+        // Drain while the child runs so a full pipe cannot block its exit.
+        let err = String(
+            data: errPipe.fileHandleForReading.readDataToEndOfFile(),
+            encoding: .utf8
+        ) ?? ""
+        task.waitUntilExit()
+        return (task.terminationStatus, err)
+    }
+}
+
+// MARK: - App bundle
+
+extension Install {
+    /// Where the LSUIElement wrapper lives.
+    var appBundleURL: URL {
+        URL(fileURLWithPath: "/Applications/meetfacts.app", isDirectory: true)
+    }
+
+    /// Where the bundle used to live. /Applications is group-writable by admin
+    /// users, so putting it there costs no privilege the installer did not
+    /// already need for /usr/local/bin — and it is where an install dragged
+    /// from a disk image would land, which is where this is headed.
+    private var legacyAppBundleURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications", isDirectory: true)
+            .appendingPathComponent("meetfacts.app", isDirectory: true)
+    }
+
+    /// Wrap the binary in a minimal .app and return the path to run.
+    ///
+    /// Two reasons, both about identity. Launch Services ignores the embedded
+    /// __TEXT,__info_plist and reports CFBundleIdentifier=NULL for a bare
+    /// executable, so UserNotifications refuses to post and meetfacts's alerts come
+    /// out wearing the blank osascript badge. And an identifier-pinned
+    /// signature gives the running process a code identity that survives
+    /// reinstalls, rather than one keyed to the code itself.
+    /// Whether this identity can be timestamped. Ad-hoc ("-") cannot, and a
+    /// self-signed development certificate should not — only a real one needs
+    /// the countersignature that notarization checks for.
+    static func usesTimestamp(identity: String) -> Bool {
+        identity != "-" && !identity.hasSuffix("-dev")
+    }
+
+    /// Install the wrapper the LaunchAgent runs, signed for this machine.
+    func installAppBundle(binary: String) throws -> String {
+        let exe = appBundleURL.appendingPathComponent("Contents/MacOS/meetfacts")
+        guard URL(fileURLWithPath: binary).standardizedFileURL != exe.standardizedFileURL else {
+            return exe.path
+        }
+        try makeAppBundle(binary: binary, destination: appBundleURL, identity: signingIdentity())
+        return exe.path
+    }
+
+    /// Put Sparkle.framework in Contents/Frameworks and add the rpath that
+    /// finds it.
+    ///
+    /// The framework is taken from beside the built executable, where SwiftPM
+    /// leaves it, falling back to the framework already inside the installed
+    /// wrapper when this copy has none beside it.
+    private func embedFrameworks(into staging: URL, identity: String) throws {
+        let fm = FileManager.default
+        let built = URL(fileURLWithPath: CommandLine.arguments[0])
+            .resolvingSymlinksInPath()
+            .deletingLastPathComponent()
+        // Beside the built executable first, where SwiftPM leaves it, so a
+        // bundle normally carries the framework it was built against. The
+        // installed wrapper is the fallback: a copy in /usr/local/bin has no
+        // framework beside it, and running `install` from there by hand is a
+        // path this command documents and must keep working.
+        let candidates = [
+            built.appendingPathComponent("Sparkle.framework", isDirectory: true),
+            appBundleURL.appendingPathComponent(
+                "Contents/Frameworks/Sparkle.framework", isDirectory: true),
+        ]
+        guard let source = candidates.first(where: { fm.fileExists(atPath: $0.path) }) else {
+            // Nowhere to take it from. Say so rather than producing a bundle
+            // that only fails at launch.
+            let where_ = "beside \(built.path) or in \(appBundleURL.path)"
+            FileHandle.standardError.write(Data(
+                "Sparkle.framework not found \(where_)\n".utf8))
+            throw ExitCode(1)
+        }
+
+        let frameworks = staging.appendingPathComponent("Contents/Frameworks", isDirectory: true)
+        try fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
+        let destination = frameworks.appendingPathComponent("Sparkle.framework", isDirectory: true)
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        try fm.copyItem(at: source, to: destination)
+
+        // @executable_path rather than @loader_path: the executable is what
+        // moves into Contents/MacOS, and Frameworks is its sibling.
+        let exe = staging.appendingPathComponent("Contents/MacOS/meetfacts")
+        let added = run(
+            "/usr/bin/install_name_tool",
+            ["-add_rpath", "@executable_path/../Frameworks", exe.path])
+        if added.status != 0, !added.stderr.contains("would duplicate path") {
+            FileHandle.standardError.write(Data(
+                "install_name_tool failed:\n\(added.stderr)\n".utf8))
+            throw ExitCode(1)
+        }
+
+        // Re-sign the framework with our identity. It arrives carrying
+        // Sparkle's own signature, and under the hardened runtime a process
+        // will not map a library whose Team ID differs from its own — dyld
+        // refuses it with "different Team IDs" and the app dies at launch.
+        //
+        // Inside out, and explicitly rather than with --deep: Sparkle ships
+        // helper executables of its own, and each is code that has to be
+        // signed before the bundle enclosing it.
+        //
+        // The XPC services are discovered rather than named. A hardcoded list
+        // of Updater.app and Autoupdate missed Downloader.xpc and
+        // Installer.xpc entirely, and Apple rejected the notarization for it
+        // — "not signed with a valid Developer ID certificate". Anything
+        // Sparkle adds later is now covered without this list being edited.
+        let versioned = destination.appendingPathComponent("Versions/B", isDirectory: true)
+        let xpc = (try? fm.contentsOfDirectory(
+            at: versioned.appendingPathComponent("XPCServices", isDirectory: true),
+            includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension == "xpc" } ?? []
+        let nested =
+            xpc + [
+                versioned.appendingPathComponent("Updater.app"),
+                versioned.appendingPathComponent("Autoupdate"),
+                versioned,
+            ]
+        for item in nested where fm.fileExists(atPath: item.path) {
+            try sign(item, identity: identity, label: item.lastPathComponent)
+        }
+    }
+
+    /// One signing call, with the arguments every piece of this bundle needs:
+    /// hardened runtime always, a timestamp only where the identity supports
+    /// one.
+    private func sign(_ url: URL, identity: String, label: String) throws {
+        var arguments = ["--force", "--options", "runtime", "--sign", identity]
+        arguments.append(Self.usesTimestamp(identity: identity) ? "--timestamp" : "--timestamp=none")
+        arguments.append(url.path)
+        let result = run("/usr/bin/codesign", arguments)
+        guard result.status == 0 else {
+            FileHandle.standardError.write(Data(
+                "codesign failed for \(label):\n\(result.stderr)\n".utf8))
+            throw ExitCode(1)
+        }
+    }
+
+    /// Build a signed .app at `destination`.
+    ///
+    /// Split out of the installer so `meetfacts bundle` can produce the same
+    /// wrapper somewhere else, signed with a Developer ID, for a disk image.
+    /// A release artifact has to be the bundle the daemon actually runs —
+    /// rebuilding it in a shell script is how the two drift apart.
+    @discardableResult
+    func makeAppBundle(binary: String, destination: URL, identity: String) throws -> URL {
+
+        let fm = FileManager.default
+        let staging = destination
+            .deletingLastPathComponent()
+            .appendingPathComponent(".meetfacts.app.staging", isDirectory: true)
+        if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
+        try fm.createDirectory(
+            at: staging.appendingPathComponent("Contents/MacOS", isDirectory: true),
+            withIntermediateDirectories: true)
+        let resources = staging.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        try fm.copyItem(
+            at: URL(fileURLWithPath: binary),
+            to: staging.appendingPathComponent("Contents/MacOS/meetfacts"))
+
+        // Sparkle is a dynamic framework, so the executable carries an
+        // @rpath reference to it. A loose binary has nothing to resolve that
+        // against and dies with "Library not loaded" before main() — which is
+        // exactly what shipping it without this did. Copy the framework in and
+        // point the executable at it.
+        try embedFrameworks(into: staging, identity: identity)
+
+        var info = Bundle.main.infoDictionary ?? [:]
+        info["CFBundleIdentifier"] = Self.label
+        info["CFBundleExecutable"] = "meetfacts"
+        info["CFBundlePackageType"] = "APPL"
+        info["LSUIElement"] = true
+        // Generated from the same feather as the menu bar, so there is still no
+        // resource to ship alongside the binary.
+        if let icon = AppIcon.write(into: resources) {
+            info["CFBundleIconFile"] = icon
+        }
+
+        let plist = try PropertyListSerialization.data(
+            fromPropertyList: info, format: .xml, options: 0)
+        try plist.write(to: staging.appendingPathComponent("Contents/Info.plist"), options: .atomic)
+
+        // Prefer the same certificate the installer signs with; fall back to
+        // ad-hoc. Either way the designated requirement is pinned to the
+        // identifier, so a reinstall is not "new code" to TCC.
+        // --options runtime is not optional here. Notarization rejects a
+        // bundle without the hardened runtime, and this one had flags=0x0
+        // while the bare binary the installer signs had 0x10000 — so the
+        // .app was quietly the one artifact that could never be notarized.
+        //
+        // --timestamp needs Apple's timestamp authority. A self-signed
+        // identity has no business contacting it and would just stall; a real
+        // Developer ID needs it, because notarization requires a secure
+        // timestamp.
+        var arguments = [
+            "--force",
+            "--options", "runtime",
+            "--sign", identity,
+            "--identifier", Self.label,
+            "--requirements", "=designated => identifier \"\(Self.label)\"",
+        ]
+        arguments.append(Self.usesTimestamp(identity: identity) ? "--timestamp" : "--timestamp=none")
+        arguments.append(staging.path)
+        let signed = run("/usr/bin/codesign", arguments)
+        guard signed.status == 0 else {
+            FileHandle.standardError.write(Data(
+                "codesign exited \(signed.status):\n\(signed.stderr)\n".utf8))
+            throw ExitCode(1)
+        }
+        guard run("/usr/bin/codesign", ["--verify", "--strict", staging.path]).status == 0,
+            Bundle(url: staging)?.bundleIdentifier == Self.label
+        else {
+            FileHandle.standardError.write(Data("staged bundle failed verification\n".utf8))
+            throw ExitCode(1)
+        }
+
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: staging)
+        } else {
+            try fm.moveItem(at: staging, to: destination)
+        }
+        // Two bundles sharing one identifier is worse than the wrong one:
+        // Launch Services resolves to whichever it indexed last, so the
+        // LaunchAgent and the notification badge could disagree about which
+        // copy is running.
+        // Only ever remove a bundle this installer owns: `meetfacts.app` under
+        // ~/Applications is a plausible thing to have put there by hand.
+        if fm.fileExists(atPath: legacyAppBundleURL.path),
+            Bundle(url: legacyAppBundleURL)?.bundleIdentifier == Self.label
+        {
+            try? fm.removeItem(at: legacyAppBundleURL)
+        }
+        return destination
+    }
+
+    /// The self-signed identity if present, else ad-hoc.
+    func defaultSigningIdentity() -> String { signingIdentity() }
+
+    private func signingIdentity() -> String {
+        // A Developer ID first, and not merely for tidiness. The bundle
+        // embeds Sparkle.framework, and the hardened runtime's library
+        // validation refuses to load a framework whose Team ID differs from
+        // the process's. A self-signed certificate has no Team ID at all, so
+        // a bundle signed with one cannot load its own framework — dyld
+        // rejects it with "different Team IDs" before main() runs.
+        if let identity = Self.developerIDIdentity() { return identity }
+        let found = run("/usr/bin/security", ["find-certificate", "-c", "meetfacts-dev"])
+        return found.status == 0 ? "meetfacts-dev" : "-"
+    }
+
+    /// The first Developer ID Application identity in the keychain, if any.
+    static func developerIDIdentity() -> String? {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        task.arguments = ["find-identity", "-v", "-p", "codesigning"]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") where line.contains("Developer ID Application") {
+            // The name sits between the only pair of quotes on the line.
+            guard let open = line.firstIndex(of: "\""),
+                let close = line.lastIndex(of: "\""), open < close
+            else { continue }
+            return String(line[line.index(after: open)..<close])
+        }
+        return nil
+    }
+}

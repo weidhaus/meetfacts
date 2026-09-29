@@ -1,4 +1,4 @@
-quill
+Meetfacts
 Copyright (c) Andrew Jones and John WH Schneider
 
 This product includes third-party software. Each component below is used under
@@ -29,7 +29,7 @@ Apache License 2.0
 Model weights
 --------------------------------------------------------------------------------
 
-  quill does not redistribute model weights. Parakeet ASR and the speaker
+  meetfacts does not redistribute model weights. Parakeet ASR and the speaker
   diarization models are downloaded by the user, on first use, directly from
   Hugging Face into FluidAudio's shared per-machine cache. Their licence terms
   are set by their publishers and are not covered by this file. See MODELS.md.

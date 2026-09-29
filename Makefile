@@ -4,4 +4,4 @@ lint:
 	swiftlint lint --strict --quiet
 
 test: lint
-	swift run -c release quill selftest
+	swift run -c release meetfacts selftest
