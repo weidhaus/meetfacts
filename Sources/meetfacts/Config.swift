@@ -1,0 +1,260 @@
+import Foundation
+
+/// Optional user config at ~/.config/meetfacts/config.json:
+///
+///     {
+///       "recordings_dir": "~/Recordings",
+///       "transcription": { "enabled": true, "engine": "parakeet" },
+///       "mic_voice_processing": true,
+///       "on_stop": "my-hook"
+///     }
+///
+/// Resolution order for the recordings root: --out flag > config file >
+/// ~/Recordings. `on_stop` is a shell command spawned with the session
+/// directory as its argument — after the transcript is written, or right
+/// after recording when transcription is disabled.
+enum Config {
+    /// Where the settings live.
+    ///
+    /// Overridable through MEETFACTS_CONFIG so a test can point somewhere disposable.
+    /// Without it `selftest` deleted and rewrote the real file — it restored a
+    /// copy afterwards, but a crash in between would not have, and it printed
+    /// "is not valid JSON" against the user's own path while doing it. A check
+    /// that edits live settings to prove a parser works is a bad trade.
+    static var path: URL {
+        if let override = ProcessInfo.processInfo.environment["MEETFACTS_CONFIG"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/meetfacts/config.json")
+    }
+
+    static let defaultRoot = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Recordings", isDirectory: true)
+
+    /// The configured recordings root, or nil if no config file / no key.
+    static func recordingsDir() -> URL? {
+        guard let dir = load()?["recordings_dir"] as? String, !dir.isEmpty else { return nil }
+        return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    /// Shell command to spawn after each session's transcript is written (or
+    /// after recording, if transcription is disabled), or nil.
+    static func onStop() -> String? {
+        guard let cmd = load()?["on_stop"] as? String, !cmd.isEmpty else { return nil }
+        return cmd
+    }
+
+    /// Whether finished recordings are transcribed automatically. Default on.
+    static func transcriptionEnabled() -> Bool {
+        transcription()?["enabled"] as? Bool ?? true
+    }
+
+    /// Configured engine name. Only "parakeet" ships today; the coordinator
+    /// warns and falls back for anything else.
+    static func transcriptionEngine() -> String {
+        transcription()?["engine"] as? String ?? "parakeet"
+    }
+
+    /// Whether the system track is speaker-diarized after transcription so
+    /// "them" becomes per-voice labels (or known names). Default on; first
+    /// use downloads FluidAudio's diarizer models (~130 MB) once.
+    static func diarizationEnabled() -> Bool {
+        transcription()?["diarization"] as? Bool ?? true
+    }
+
+    /// Speaker-clustering distance threshold. Lower splits more eagerly.
+    /// Defaults to the meeting-calibrated value in SpeakerDiarizer.
+    static func diarizationThreshold() -> Double? {
+        transcription()?["diarization_threshold"] as? Double
+    }
+
+    /// Preferred microphone uid, or nil to follow the system default.
+    static func inputDeviceUID() -> String? {
+        guard let uid = load()?["input_device"] as? String, !uid.isEmpty else { return nil }
+        return uid
+    }
+
+    /// Apps whose audio is never what you meant to record.
+    ///
+    /// Music, not voices. A meeting recording with someone's playlist mixed
+    /// into it is worse than useless — it is a transcript full of song lyrics
+    /// attributed to whoever was talking over them.
+    ///
+    /// Excluded by default, and removable: the list is written into the config
+    /// the first time the menu is used, so it is a starting position rather
+    /// than a rule. YouTube is deliberately absent — it is a browser tab, and
+    /// a process tap captures a process; there is no way to take the tab's
+    /// audio out without taking the whole browser's, which would cost you
+    /// every call made in one.
+    static let defaultMuted = [
+        "com.spotify.client",
+        "com.apple.Music",
+        "com.apple.TV",
+        "tv.plex.desktop",
+        "com.soundcloud.desktop",
+    ]
+
+    /// Which system audio to capture.
+    ///
+    ///     "system_audio": { "mode": "exclude", "apps": ["com.spotify.client"] }
+    ///
+    /// mode is "all", "only", or "exclude"; apps are bundle ids as listed by
+    /// `meetfacts devices`. With nothing stored the default is *not* everything:
+    /// it is everything except the players above.
+    static func systemAudioScope() -> SystemAudioRecorder.Scope {
+        guard let section = load()?["system_audio"] as? [String: Any] else {
+            return .excluding(defaultMuted)
+        }
+        let apps = (section["apps"] as? [String])?.filter { !$0.isEmpty } ?? []
+        switch (section["mode"] as? String)?.lowercased() {
+        case "only" where !apps.isEmpty: return .only(apps)
+        case "exclude" where !apps.isEmpty: return .excluding(apps)
+        default: return .everything
+        }
+    }
+
+    /// Whether meetfacts may read the calendar for meeting titles and attendees.
+    /// Off by default — a calendar is a lot to ask for, and meetfacts records
+    /// perfectly well without one.
+    /// The stored preference, whatever the licence says. Read by the settings
+    /// UI, so a choice made during a trial is still there afterwards.
+    static func calendarEnabled() -> Bool { load()?["calendar_enabled"] as? Bool ?? false }
+
+    /// Whether calendar lookup actually runs. Pro, and gated in one place so
+    /// no caller has to remember to ask.
+    static func calendarActive() -> Bool { calendarEnabled() && LicenceStore.allowsPro }
+
+    /// Whether to notice a meeting has started and offer to record it.
+    static func meetingRemindersEnabled() -> Bool {
+        load()?["meeting_reminders"] as? Bool ?? true
+    }
+
+    /// Whether action items are pushed into Apple Reminders.
+    static func remindersEnabled() -> Bool { load()?["reminders_enabled"] as? Bool ?? false }
+
+    /// Which Reminders list, by title. nil means the system default.
+    static func remindersList() -> String? {
+        guard let name = load()?["reminders_list"] as? String, !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// Whether a summary is generated after each transcript. Off by default:
+    /// it needs a model, and nothing should quietly start using one.
+    static func summaryEnabled() -> Bool { load()?["summary_enabled"] as? Bool ?? false }
+
+    /// What ⌘Q does while the window is open.
+    ///
+    /// Defaults to closing the window, because Meetfacts is a recorder: the
+    /// reflex that closes a document should not also stop a recording that is
+    /// running in the background.
+    static func commandQQuits() -> Bool { load()?["cmd_q_quits"] as? Bool ?? false }
+
+    /// Whether a generated summary may name an otherwise unnamed session.
+    ///
+    /// On by default, which is only safe because of how narrow it is: it
+    /// replaces a date and nothing else. A calendar title or a name someone
+    /// typed is never overwritten.
+    static func autoNameSessions() -> Bool { load()?["auto_name"] as? Bool ?? true }
+
+    /// The model the user actually named, or nil when nothing is set.
+    ///
+    /// A bare string now: oMLX identifies models by whatever the server calls
+    /// them — a directory name, or an alias set in its dashboard — so there is
+    /// no catalogue to validate against. An unknown name is reported by the
+    /// engine's availability check rather than silently swapped for a default.
+    static func summaryModelChoice() -> String? {
+        guard let id = load()?["summary_model"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
+
+    /// Where oMLX is listening, when it is not on this Mac's default port.
+    ///
+    /// A whole address rather than a port, because the useful case is not a
+    /// moved port — it is a Mac Studio under the desk doing the work for a
+    /// laptop. Worth saying out loud: pointing this somewhere else sends the
+    /// transcript to that machine. It stays off the internet, but "on this
+    /// Mac" becomes "on that one".
+    static func omlxHost() -> URL? {
+        guard let typed = load()?["omlx_host"] as? String else { return nil }
+        return OMLXEngine.address(typed)
+    }
+
+    /// Transcript characters per summary request, overriding the model's own
+    /// figure. Set when someone wants a bigger window than the default, or a
+    /// smaller one because a long request is taking too long on their machine.
+    static func summaryContext() -> Int? {
+        guard let value = load()?["summary_context"] as? Int, value > 0 else { return nil }
+        return value
+    }
+
+    /// Window preferences. View state rather than behaviour, but a preference
+    /// that forgets itself between openings is not a preference.
+    static func sessionSort() -> String? { load()?["session_sort"] as? String }
+
+    /// Which accent the window wears. See Studio.Theme.
+    static func theme() -> String? { load()?["theme"] as? String }
+
+    /// Light / dark / system for the sessions window.
+    static func appearanceMode() -> String? { load()?["appearance"] as? String }
+
+    static func remove(_ key: String) throws {
+        guard var object = load() else { return }
+        object.removeValue(forKey: key)
+        let data = try JSONSerialization.data(
+            withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: path, options: .atomic)
+    }
+
+    /// Write a single top-level key, preserving everything else in the file.
+    static func set(_ key: String, to value: Any) throws {
+        var object = load() ?? [:]
+        object[key] = value
+        try FileManager.default.createDirectory(
+            at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(
+            withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: path, options: .atomic)
+    }
+
+    private static func transcription() -> [String: Any]? {
+        load()?["transcription"] as? [String: Any]
+    }
+
+    /// Apple voice processing (acoustic echo cancellation) on the mic, so
+    /// speaker playback doesn't bleed into the mic track and get transcribed
+    /// as "me". Default off — the live voice unit ducks all other playback,
+    /// and on headphones there's no echo to cancel anyway. Set true when
+    /// recording meetings through the speakers.
+    static func micVoiceProcessing() -> Bool {
+        load()?["mic_voice_processing"] as? Bool ?? false
+    }
+
+    /// Parse the config file. A malformed config is reported on stderr rather
+    /// than silently ignored — recordings landing in an unexpected place is
+    /// worse than a warning.
+    static func load() -> [String: Any]? {
+        guard FileManager.default.fileExists(atPath: path.path) else { return nil }
+        guard
+            let data = try? Data(contentsOf: path),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            FileHandle.standardError.write(Data(
+                "warning: \(path.path) is not valid JSON — ignoring config\n".utf8
+            ))
+            return nil
+        }
+        return json
+    }
+
+    /// Resolve the recordings root from an optional CLI override.
+    static func resolveRoot(cliOverride: String?) -> URL {
+        if let cliOverride {
+            return URL(
+                fileURLWithPath: (cliOverride as NSString).expandingTildeInPath,
+                isDirectory: true
+            )
+        }
+        return recordingsDir() ?? defaultRoot
+    }
+}

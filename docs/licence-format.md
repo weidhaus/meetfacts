@@ -1,6 +1,6 @@
 # Licence format
 
-Draft · 22 September 2026 · covers parrot and quill.
+Draft · 22 September 2026 · covers holdfn and meetfacts.
 
 A licence is a short JSON document and a signature over it. The app verifies
 the signature with a public key compiled into the binary. **No network call is
@@ -15,7 +15,7 @@ nothing leaves the Mac — including the thing that decides whether you paid.
   "id": "PQ-7F3A-91C4-2E08",
   "name": "Justus-Constantin Weidhaus",
   "email": "someone@example.com",
-  "products": ["parrot", "quill"],
+  "products": ["holdfn", "meetfacts"],
   "edition": "pro",
   "issued": "2026-09-22",
   "updatesUntil": "2027-09-22",
@@ -28,7 +28,7 @@ nothing leaves the Mac — including the thing that decides whether you paid.
 | `v` | Format version. A future field that changes meaning needs a new number, not a guess. |
 | `id` | Human-readable order reference, for support. Not a secret — it is printed in the app. |
 | `name`, `email` | Shown in the app. A licence with the buyer's name on it is [social pressure not to share](https://en.wikipedia.org/wiki/Watermark), and costs nothing to implement. |
-| `products` | `["parrot"]`, `["quill"]`, or both for the bundle. One licence file covers whatever was bought, and **each app ignores entries it does not recognise** — so installing only one app is never a reason to need the other. |
+| `products` | `["holdfn"]`, `["meetfacts"]`, or both for the bundle. One licence file covers whatever was bought, and **each app ignores entries it does not recognise** — so installing only one app is never a reason to need the other. |
 | `edition` | `pro` today. Room for a future tier without a format change. |
 | `issued` | Purchase date. |
 | `updatesUntil` | The last date whose releases this licence entitles. Twelve months from purchase; renewal moves it forward. |
