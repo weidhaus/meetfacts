@@ -590,7 +590,7 @@ struct SelfTest: ParsableCommand {
         // download a working Pro key, so it is not in this file.
         c.expect(
             LicenceStore.publicKey?.rawRepresentation.base64EncodedString(),
-            "HRdxeOwl7mJdvqNStpPtNUI0gk2kXUP0Fye2XneywlA=",
+            "o6sPfzZc+sCC4d9142SW4NNnsaN/uawJoT828NjoXGA=",
             "and it is the key this build is meant to ship")
 
         // A throwaway keypair, with LicenceStore pointed at its public half for
