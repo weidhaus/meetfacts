@@ -18,7 +18,7 @@ enum LicenceStore {
     /// mistake, and the right response is a selftest failure and every install
     /// falling back to the free tier — not a crash on a customer's Mac.
     static let publicKey: Curve25519.Signing.PublicKey? = {
-        guard let raw = Data(base64Encoded: "o6sPfzZc+sCC4d9142SW4NNnsaN/uawJoT828NjoXGA=")
+        guard let raw = Data(base64Encoded: "HRdxeOwl7mJdvqNStpPtNUI0gk2kXUP0Fye2XneywlA=")
         else { return nil }
         return try? Curve25519.Signing.PublicKey(rawRepresentation: raw)
     }()
