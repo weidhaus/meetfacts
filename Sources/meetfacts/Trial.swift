@@ -55,12 +55,23 @@ enum Trial {
         return begin
     }
 
+    /// Whole days elapsed between two instants, measured as real time rather
+    /// than local calendar days.
+    ///
+    /// `Calendar.dateComponents([.day],…)` counts day boundaries in the
+    /// device's timezone, so a span that crosses a DST change is off by one:
+    /// the repeated (or missing) wall-clock hour swallows a boundary. The
+    /// trial begins whenever the app first opened — an arbitrary instant, not
+    /// midnight — so calendar days were never the intent here, and 30 × 24h of
+    /// real time is what the user was promised.
+    static func elapsedDays(from start: Date, to now: Date) -> Int {
+        Int((now.timeIntervalSince(start) / 86_400).rounded(.down))
+    }
+
     /// Whole days left, floored at zero. Never negative: "−4 days left" is not
     /// a thing anyone needs to read.
     static func daysLeft(from start: Date, now: Date = Date()) -> Int {
-        let elapsed = Calendar(identifier: .gregorian)
-            .dateComponents([.day], from: start, to: now).day ?? 0
-        return max(0, days - elapsed)
+        max(0, days - elapsedDays(from: start, to: now))
     }
 
     // MARK: - Application Support

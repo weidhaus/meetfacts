@@ -677,6 +677,25 @@ struct SelfTest: ParsableCommand {
             Trial.daysLeft(from: start, now: start.addingTimeInterval(45 * 86_400)), 0,
             "and it floors at zero rather than counting backwards")
 
+        // Counting day *boundaries* in the local timezone loses a day to the
+        // repeated hour when DST ends, so a 29-day-old trial read as "2 days
+        // left". The zone is pinned rather than inherited so this fails on a
+        // build machine in any timezone on any date — the checks above only
+        // straddle a transition by luck, and stop catching it next week.
+        let zone = NSTimeZone.default
+        NSTimeZone.default = TimeZone(identifier: "Europe/Berlin") ?? zone
+        // 2025-10-25T12:00:00Z, the day before Berlin's clocks go back.
+        let acrossDST = Date(timeIntervalSince1970: 1_761_393_600)
+        c.expect(
+            Trial.daysLeft(from: acrossDST, now: acrossDST.addingTimeInterval(29 * 86_400)), 1,
+            "a trial spanning a DST change still counts real days")
+        c.expect(
+            Licence.entitlement(
+                licence: nil, product: "meetfacts", trialStarted: acrossDST,
+                now: acrossDST.addingTimeInterval(29 * 86_400)),
+            .trial(daysLeft: 1), "and the entitlement agrees, not just the counter")
+        NSTimeZone.default = zone
+
         print("\nLicenceStore.entitlement")
         c.expect(
             LicenceStore.entitlement(now: start.addingTimeInterval(86_400), verifiedBy: verifier),
