@@ -200,7 +200,12 @@ struct LicencePane: View {
             if let record {
                 if !record.customerName.isEmpty { row("Name", record.customerName) }
                 if !record.customerEmail.isEmpty { row("Email", record.customerEmail) }
-                row("This Mac", PolarConfig.deviceLabel)
+                // The label that was actually sent, so this can be checked
+                // against the entry in the Polar customer portal. It used to
+                // read `PolarConfig.deviceLabel`, which showed this Mac's real
+                // name to anybody who had typed something else — on the one
+                // screen whose job is saying exactly what left the Mac.
+                row("This Mac", record.label ?? PolarConfig.deviceLabel)
                 row("Updates until", LicenceMessage.day(updatesUntil(record)))
                 row("Last checked", lastChecked(record))
             }

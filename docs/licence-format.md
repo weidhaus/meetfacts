@@ -86,7 +86,10 @@ later revocation. The window is measured against this Mac's own clock instead.
 2. **Offline grace: 30 days** from the last successful validation
    (`PolarConfig.graceDays`, one constant — changing it is a one-line edit,
    pending the owner's answer on WEI-2). Past it, the app degrades to free
-   and says so, naming the date of the last successful check. Never silently.
+   and says so, naming the date of the last successful check. Never silently —
+   see **Degrading loudly** below.
+   With `PolarConfig.graceWarningDays` (7) or fewer left, the menu bar carries
+   `LicenceMessage.offline` so the cliff is visible before it arrives.
 3. **Re-check at most once every 7 days** (`PolarConfig.revalidateEveryDays`),
    on launch, on a detached task. Never per feature use. The exception is a
    licence that is already not granting Pro — revoked, or out of grace — which
@@ -145,10 +148,41 @@ spends grace instead of removing Pro (WEI-71, finding 2).
 On top of that, a refusal that *does* look like Polar's has to persist for
 `PolarConfig.refusalConfirmationHours` before Pro actually goes off, re-checked
 on every launch. The costs are lopsided: believing one bad answer takes Pro
-from somebody who paid, while waiting a day to believe it costs a refunded
-customer one more day of an app they have stopped paying for. During the window
+from somebody who paid, while waiting two days to believe it costs a refunded
+customer two more days of an app they have stopped paying for. During the window
 the pane says the last check was not accepted and that Pro is still on, so
-nothing happens silently.
+nothing happens silently. `LicenceMessage.refusalUnconfirmed` says "a day or
+two" rather than "tomorrow" for that reason — the whole job of that sentence is
+to stop somebody filing a ticket, so it must not set a deadline the gate does
+not honour.
+
+## Degrading loudly
+
+`refreshIfDue` resolves the entitlement twice: once from the record as it was
+read, **at that record's own clock anchor**, and once from the record as it
+stands after Polar's answer, at `now`. On a true → false transition it posts one
+user notification whose body is `diagnostics(for:now:).first` — so the sentence
+is `LicenceMessage.graceExpired`, `.revoked`, `.notActivated` or
+`.unrecognisedBenefit`, and there is no second copy of the same explanation to
+keep in step.
+
+The anchor, not `now`, is what makes the comparison work. The grace window is a
+function of the clock, so resolving the old record at `now` would report the
+cliff as already past and the transition would never be seen at all.
+
+It fires **once**: the write that precedes it moves the anchor to `now`, so the
+next launch resolves the "before" side as already-not-Pro and says nothing. A
+notification on every launch would be worse than the silence it replaced.
+
+`announce` is injected (defaulting to `notifyUser`) so the transition can be
+counted in the selftest without posting to a real Notification Center. So is
+`trialStarted`, because whether the machine running the checks happens to have a
+live trial of its own must not decide whether they pass.
+
+This is the failure mode most likely to be read as "the app broke", and the one
+that produces a refund request instead of a support email. Before WEI-77 the
+explanation existed only in Settings → Licence, which nobody has a reason to
+open.
 
 ## The local cache
 
@@ -175,6 +209,20 @@ data-protection keychain items, and without `kSecUseDataProtectionKeychain`
 the item lands in the legacy keychain and the attribute is inert. Not worth the
 entitlement work for a licence key — so nothing here promises anything about
 lock state.
+
+Two fields are worth calling out. `label` is the device label this Mac
+**actually sent**, stored rather than recomputed: the activation field is
+editable, so somebody who typed "Work laptop" has to be shown "Work laptop" and
+not this Mac's real name, which is usually their own. It is an `Optional` on
+purpose — the checksum is taken over the encoded record, so a `String` with a
+default would re-encode with a key the checksum was never taken over, fail the
+seal, and drop a paying customer to the free tier. A nil optional encodes to
+nothing, so a record written before the field existed still opens, and the pane
+falls back to this Mac's name for those.
+
+There is no `lastError`. It held a `URLError.localizedDescription` "for the
+diagnostics list", which never read it, so a transport string sat in the
+keychain indefinitely one edit away from being put on screen. Removed in WEI-77.
 
 Storage goes through the `LicenceVault` protocol. The app uses
 `KeychainVault`; the selftest uses an in-memory one, because `SecItemAdd`
@@ -236,8 +284,14 @@ delete-before-add: its happy path is identical either way, so it is covered
 structurally rather than by a red test.
 
 `--only keychainVault` covers the real keychain round trip. It needs a Mac
-with a login keychain and hangs without one, which is why it is a section of
-its own.
+with a login keychain and hangs without one, which is why it is a section of its
+own. It now **probes first** (`/usr/bin/security default-keychain`) and prints a
+"skipped" line where there is none, the way `trial` already skips itself in a
+release build. It used to run unconditionally and report four failures on every
+headless `make test`, and a suite that is always red is a suite people stop
+reading. The probe goes through the CLI because every framework call that would
+answer the same question is either deprecated (`SecKeychainCopyDefault`) or the
+very thing that hangs (`SecItemAdd`).
 
 ## What breaks first
 

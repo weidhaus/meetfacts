@@ -237,6 +237,28 @@ enum LicenceStore {
         return lines
     }
 
+    /// The offline sentence, but only once the grace cliff is close enough to be
+    /// worth interrupting somebody about. Nil the rest of the time.
+    ///
+    /// The pane already says how many days are left to anybody who opens it.
+    /// This is for the menu bar, which is where somebody with no reason to open
+    /// the pane will see it — the point being that the cliff is visible *before*
+    /// Pro goes off rather than explained afterwards.
+    static func offlineWarning(now: Date = Date(), in vault: LicenceVault = keychain) -> String? {
+        offlineWarning(for: vault.read(), now: now)
+    }
+
+    /// Split out from the accessor above for the same reason `diagnostics` is:
+    /// so the boundary can be checked without a keychain.
+    static func offlineWarning(for stored: LicenceRecord?, now: Date = Date()) -> String? {
+        // Only while Pro is still on. Once it is off the record has fallen out
+        // of grace and `diagnostics` has a sentence that says so instead.
+        guard let stored, stored.grantsPro(now: now) else { return nil }
+        let left = PolarConfig.graceDays - stored.offlineDays(now: now)
+        guard left <= PolarConfig.graceWarningDays else { return nil }
+        return LicenceMessage.offline(lastGood: stored.lastValidated, daysLeft: left)
+    }
+
     // MARK: - Writing
 
     @discardableResult
@@ -296,8 +318,12 @@ enum LicenceStore {
 
         switch await client.validate(key: key, activationID: activationID) {
         case .granted(let validation):
+            // The label as sent, not `PolarConfig.deviceLabel` as read back
+            // later: the field is editable, and the pane has to be able to show
+            // what the customer portal will actually say.
             let stored = LicenceRecord.make(
-                key: key, activationID: activationID, validation: validation, now: now)
+                key: key, activationID: activationID, validation: validation, label: label,
+                now: now)
             guard PolarConfig.acceptedBenefitIDs.contains(stored.benefitID) else {
                 return .failure(.refused(LicenceMessage.unrecognisedBenefit))
             }
@@ -321,17 +347,36 @@ enum LicenceStore {
     /// Returns the entitlement afterwards. Safe to call on every launch: with
     /// a working licence it makes at most one request a week, and with no
     /// licence at all it makes none.
+    ///
+    /// `announce` is called at most once, and only when Pro has just gone off.
+    /// Injected rather than calling `notifyUser` directly so the transition can
+    /// be counted in a check without posting anything to a real Notification
+    /// Center.
     @discardableResult
     static func refreshIfDue(
         transport: PolarTransport = PolarURLSessionTransport(),
         vault: LicenceVault = keychain,
         now: Date = Date(),
-        force: Bool = false
+        force: Bool = false,
+        // Read once, and injectable: the before/after comparison below has to
+        // resolve both sides against the same trial, and a check of the
+        // transition cannot depend on whether the machine running it happens to
+        // have a live trial of its own.
+        trialStarted: Date? = Trial.started(),
+        announce: @Sendable (String) -> Void = { notifyUser(title: proIsOffTitle, body: $0) }
     ) async -> Entitlement {
         guard let before = vault.read() else {
-            return Entitlement.resolve(record: nil, trialStarted: Trial.started(), now: now)
+            return Entitlement.resolve(record: nil, trialStarted: trialStarted, now: now)
         }
         var stored = before
+
+        // What this Mac concluded the last time it looked, which is what the
+        // user was last told. Resolved at the record's own anchor rather than at
+        // `now` on purpose: the grace window is a function of the clock, so
+        // resolving `before` at `now` would report the cliff as already past and
+        // the transition would never be seen at all.
+        let wasPro = Entitlement.resolve(
+            record: before, trialStarted: trialStarted, now: before.clockAnchor).allowsPro
 
         // The anchor moves whether or not a check happens, so a Mac simply
         // switched off for a month still spends that month of grace.
@@ -350,12 +395,22 @@ enum LicenceStore {
         // two writers; if a third ever appears, put them behind one gate.
         let current = vault.read()
         guard current?.activationID == before.activationID else {
-            return Entitlement.resolve(record: current, trialStarted: Trial.started(), now: now)
+            return Entitlement.resolve(record: current, trialStarted: trialStarted, now: now)
         }
         // Only write when something actually moved: a keychain write that does
         // not need to happen is a failure mode that does not need to exist.
         if stored != before { vault.write(stored) }
-        return Entitlement.resolve(record: stored, trialStarted: Trial.started(), now: now)
+        let after = Entitlement.resolve(record: stored, trialStarted: trialStarted, now: now)
+
+        // Degrade loudly. Losing vocabulary, filler removal and sticky hold with
+        // nothing on screen reads as "the app broke", and the explanation only
+        // existed in Settings → Licence, which nobody has a reason to open. Said
+        // once, because the write above moved the anchor to `now` — so the next
+        // launch resolves `wasPro` as false and this branch is not taken again.
+        if wasPro, !after.allowsPro, let why = diagnostics(for: stored, now: now).first {
+            announce(why)
+        }
+        return after
     }
 
     /// Kick a re-check off without waiting for it.
@@ -365,6 +420,11 @@ enum LicenceStore {
     static func refreshInBackground() {
         Task.detached(priority: .utility) { _ = await refreshIfDue() }
     }
+
+    /// The title on the one notification the licence path ever posts. Names
+    /// what happened rather than the app, because the body is the explanation
+    /// and a notification is read title-first.
+    static let proIsOffTitle = "Meetfacts Pro is off"
 
     static func couldNotReach(_ why: String) -> String {
         "Could not reach Polar (\(why)). Nothing has changed — try again when this Mac is online."

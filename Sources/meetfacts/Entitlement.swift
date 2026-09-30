@@ -115,8 +115,21 @@ struct LicenceRecord: Codable, Equatable {
     var expiresAt: Date?
 
     var lastOutcome: LicenceOutcome
-    /// The last transport or protocol complaint, for the diagnostics list.
-    var lastError: String?
+
+    /// The device label this Mac actually sent when it activated.
+    ///
+    /// Stored rather than recomputed, because the activation field is editable:
+    /// somebody who typed "Work laptop" has to be shown "Work laptop", not this
+    /// Mac's real name — which is usually their own name, and which would make
+    /// the one screen whose job is disclosure accuracy inaccurate.
+    ///
+    /// Optional so that a record written before this field existed still opens.
+    /// `LicenceEnvelope` checksums the encoded record, and a `String` with a
+    /// default would re-encode with a key the checksum was never taken over —
+    /// failing the seal and dropping a paying customer to the free tier. A nil
+    /// optional encodes to nothing, so the old bytes still verify; the pane
+    /// falls back to this Mac's name for those.
+    var label: String?
 }
 
 // MARK: - The state machine
@@ -125,7 +138,8 @@ extension LicenceRecord {
     /// A fresh record for a licence that has just been activated and
     /// validated.
     static func make(
-        key: String, activationID: String, validation: PolarValidation, now: Date
+        key: String, activationID: String, validation: PolarValidation, label: String,
+        now: Date
     ) -> LicenceRecord {
         var record = LicenceRecord(
             key: key,
@@ -140,7 +154,7 @@ extension LicenceRecord {
             refusedSince: nil,
             expiresAt: validation.expiresAt,
             lastOutcome: .granted,
-            lastError: nil)
+            label: label)
         record.apply(.granted(validation), now: now)
         return record
     }
@@ -174,25 +188,26 @@ extension LicenceRecord {
             clockAnchor = now
             refusedSince = nil
             lastOutcome = .granted
-            lastError = nil
 
         case .refused(.notFound):
             lastOutcome = .revoked
             if refusedSince == nil { refusedSince = now }
-            lastError = nil
 
         case .refused(.forbidden):
             lastOutcome = .notActivated
             if refusedSince == nil { refusedSince = now }
-            lastError = nil
 
-        case .unreachable(let why), .bug(let why):
+        case .unreachable, .bug:
             // An outage does not undo a refusal we already had. Without this,
             // a revoked licence would come back the moment Polar went down.
+            //
+            // The reason is deliberately not kept. It used to be stored as
+            // `lastError` "for the diagnostics list", which never read it — so
+            // a URLSession string sat in the keychain indefinitely, one edit
+            // away from being put on screen.
             if lastOutcome == .granted || lastOutcome == .unreachable {
                 lastOutcome = .unreachable
             }
-            lastError = why
         }
     }
 
@@ -247,9 +262,10 @@ extension LicenceRecord {
             // A refusal removes Pro, but not on one response. A `403`/`404`
             // that got this far looked like Polar, and usually was — but the
             // cost of being wrong is asymmetric: a genuine revocation still
-            // bites within a day, while wrongly believing a single bad answer
-            // takes Pro off somebody who paid. `isDueForCheck` re-asks on the
-            // next launch, so confirming it costs nothing.
+            // bites within `PolarConfig.refusalConfirmationHours`, while
+            // wrongly believing a single bad answer takes Pro off somebody who
+            // paid. `isDueForCheck` re-asks on the next launch, so confirming
+            // it costs nothing.
             return !refusalIsConfirmed(now: now)
         }
     }
@@ -324,10 +340,14 @@ enum LicenceMessage {
     /// A refusal that has arrived but is not old enough to act on. Pro is still
     /// on, and saying so is the point: the alternative is switching Pro off on
     /// one answer that may have come from a proxy rather than from Polar.
+    /// Says "a day or two" rather than "tomorrow" because
+    /// `PolarConfig.refusalConfirmationHours` is 48. The whole job of this
+    /// sentence is to stop somebody filing a ticket, so it must not set a
+    /// deadline the gate does not honour.
     static let refusalUnconfirmed =
         "Polar did not accept this licence on the last check. Pro keeps working while Meetfacts "
-        + "confirms that — it re-checks every time it opens. If the answer is the same "
-        + "tomorrow, Pro will switch off and this will say why."
+        + "confirms that — it re-checks every time it opens. If the answer is still the same "
+        + "in a day or two, Pro will switch off and this will say why."
 
     /// The activation worked and the keychain write did not. Says that the
     /// activation has been spent, because the next thing this person does is
