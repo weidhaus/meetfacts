@@ -38,6 +38,25 @@ struct SelfTest: ParsableCommand {
     @Option(name: .long, help: "Run only sections whose name contains this (debug).")
     var only: String?
 
+    /// Also run the checks that read and write this Mac's real keychain.
+    ///
+    /// Off by default, and `--only` does not imply it. Where there is no login
+    /// keychain — a headless runner, a non-GUI shell, an unsigned `.build`
+    /// binary — `SecItemAdd` does not fail, it blocks forever behind a
+    /// "Keychain Not Found" modal offering to reset the keychain to defaults.
+    /// A plain `selftest` must never be able to put that on somebody's screen,
+    /// so the keychain is opt-in and skipped out loud otherwise.
+    @Flag(name: .long, help: "Also run the checks that touch the real keychain (debug).")
+    var keychain = false
+
+    /// Announce a skipped keychain block, or say it may run.
+    private func keychainOptIn(_ what: String) -> Bool {
+        if keychain { return true }
+        print("\(what) — skipped: needs --keychain, because SecItemAdd blocks forever")
+        print("  where there is no login keychain and puts a modal on the screen.")
+        return false
+    }
+
     private var sections: [(String, (Checks) throws -> Void)] {
         [
             ("cosine", cosine),
@@ -873,9 +892,12 @@ struct SelfTest: ParsableCommand {
     ///
     /// Its own section because `SecItemAdd` blocks forever where there is no
     /// login keychain, and a hang in the middle of the suite takes every
-    /// later check with it. Run it with `selftest --only keychainVault` on a
-    /// Mac with a real login keychain.
+    /// later check with it. Run it with
+    /// `selftest --keychain --only keychainVault` on a Mac with a real login
+    /// keychain — `--only` alone still skips it, since naming a section is not
+    /// a statement about the machine it is running on.
     private func keychainVault(_ c: Checks) {
+        guard keychainOptIn("\nKeychainVault") else { return }
         print("\nKeychainVault")
         let vault = KeychainVault(service: "com.meetfacts.Meetfacts.selftest.licence")
         vault.clear()
@@ -1220,27 +1242,36 @@ struct SelfTest: ParsableCommand {
         setenv("MEETFACTS_TRIAL", trialFile.path, 1)
         setenv("MEETFACTS_TRIAL_SERVICE", "com.meetfacts.Meetfacts.selftest", 1)
         defer {
-            Trial.erase()
+            if keychain { Trial.erase() }
             unsetenv("MEETFACTS_TRIAL")
             unsetenv("MEETFACTS_TRIAL_SERVICE")
         }
-        Trial.erase()
-        c.expect(Trial.started(), nil, "a Mac that has never run meetfacts has no trial")
+        // Everything in here goes through the keychain: `Trial` writes the start
+        // date to a keychain item as well as a file, which is the point of it.
+        var begun: Date?
+        if keychainOptIn("Trial storage") {
+            Trial.erase()
+            c.expect(Trial.started(), nil, "a Mac that has never run meetfacts has no trial")
 
-        let start = Trial.startIfNeeded()
-        c.expect(Trial.started() != nil, true, "opening the app starts it")
-        c.expect(
-            Trial.startIfNeeded(now: start.addingTimeInterval(86_400)), start,
-            "and opening it again does not restart it")
+            let started = Trial.startIfNeeded()
+            begun = started
+            c.expect(Trial.started() != nil, true, "opening the app starts it")
+            c.expect(
+                Trial.startIfNeeded(now: started.addingTimeInterval(86_400)), started,
+                "and opening it again does not restart it")
 
-        // The whole point of the keychain half: deleting the app takes the
-        // support file with it and must not buy another thirty days.
-        try? FileManager.default.removeItem(at: trialFile)
-        c.expect(
-            Trial.started(), start,
-            "deleting the app leaves the keychain record, so a reinstall is not a fresh trial")
-        c.expect(Trial.startIfNeeded(), start, "and the file is written back from it")
+            // The whole point of the keychain half: deleting the app takes the
+            // support file with it and must not buy another thirty days.
+            try? FileManager.default.removeItem(at: trialFile)
+            c.expect(
+                Trial.started(), started,
+                "deleting the app leaves the keychain record, so a reinstall is not a fresh trial")
+            c.expect(Trial.startIfNeeded(), started, "and the file is written back from it")
+        }
 
+        // The arithmetic needs no storage at all, so it runs either way, from a
+        // fixed start rather than whatever `startIfNeeded` just wrote.
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
         c.expect(Trial.daysLeft(from: start, now: start), 30, "day zero has the whole trial")
         c.expect(
             Trial.daysLeft(from: start, now: start.addingTimeInterval(29 * 86_400)), 1,
@@ -1300,42 +1331,47 @@ struct SelfTest: ParsableCommand {
             AudioDevices.isPlumbing(uid: "AppleUSBAudioEngine:Logitech", name: "Logitech StreamCam"),
             false, "so is a USB one")
 
-        print("\nOMLXKey")
-        let omlxDir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("meetfacts-omlx-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: omlxDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: omlxDir) }
-        let settings = omlxDir.appendingPathComponent("settings.json")
-        setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
-        setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
-        defer {
+        // `OMLXKey.store` is a keychain item too — that is how a typed key
+        // outranks the one in oMLX's own settings file.
+        if keychainOptIn("\nOMLXKey") {
+            print("\nOMLXKey")
+            let omlxDir = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("meetfacts-omlx-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: omlxDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: omlxDir) }
+            let settings = omlxDir.appendingPathComponent("settings.json")
+            setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
+            setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
+            defer {
+                OMLXKey.store(nil)
+                unsetenv("MEETFACTS_OMLX_SETTINGS")
+                unsetenv("MEETFACTS_OMLX_SERVICE")
+            }
             OMLXKey.store(nil)
-            unsetenv("MEETFACTS_OMLX_SETTINGS")
-            unsetenv("MEETFACTS_OMLX_SERVICE")
+
+            c.expect(OMLXKey.current, nil, "no file and no typed key is no key at all")
+            c.expect(OMLXKey.source, .none, "and nothing claims to be the source")
+
+            try Data(#"{"auth":{"api_key":"from-settings"}}"#.utf8).write(to: settings)
+            c.expect(OMLXKey.current, "from-settings", "oMLX's own settings supply it")
+            c.expect(OMLXKey.source, .omlxSettings, "and say so, since that is worth showing")
+
+            OMLXKey.store("typed-by-hand")
+            c.expect(
+                OMLXKey.current, "typed-by-hand",
+                "a key typed into Meetfacts wins — someone running oMLX elsewhere needs a way to say so")
+            c.expect(OMLXKey.source, .typed, "and that is reported as the source")
+            OMLXKey.store(nil)
+            c.expect(
+                OMLXKey.current, "from-settings", "clearing it falls back rather than to nothing")
+
+            // Every one of these is a reason to fall back quietly: the server may
+            // not want a key at all, and failing here would break a working setup.
+            try Data(#"{"auth":{}}"#.utf8).write(to: settings)
+            c.expect(OMLXKey.current, nil, "a settings file with no key is not an error")
+            try Data("not json".utf8).write(to: settings)
+            c.expect(OMLXKey.current, nil, "and neither is one that does not parse")
         }
-        OMLXKey.store(nil)
-
-        c.expect(OMLXKey.current, nil, "no file and no typed key is no key at all")
-        c.expect(OMLXKey.source, .none, "and nothing claims to be the source")
-
-        try Data(#"{"auth":{"api_key":"from-settings"}}"#.utf8).write(to: settings)
-        c.expect(OMLXKey.current, "from-settings", "oMLX's own settings supply it")
-        c.expect(OMLXKey.source, .omlxSettings, "and say so, since that is worth showing")
-
-        OMLXKey.store("typed-by-hand")
-        c.expect(
-            OMLXKey.current, "typed-by-hand",
-            "a key typed into Meetfacts wins — someone running oMLX elsewhere needs a way to say so")
-        c.expect(OMLXKey.source, .typed, "and that is reported as the source")
-        OMLXKey.store(nil)
-        c.expect(OMLXKey.current, "from-settings", "clearing it falls back rather than to nothing")
-
-        // Every one of these is a reason to fall back quietly: the server may
-        // not want a key at all, and failing here would break a working setup.
-        try Data(#"{"auth":{}}"#.utf8).write(to: settings)
-        c.expect(OMLXKey.current, nil, "a settings file with no key is not an error")
-        try Data("not json".utf8).write(to: settings)
-        c.expect(OMLXKey.current, nil, "and neither is one that does not parse")
 
         print("\nStudio.Theme")
         c.expect(Studio.Theme.named(nil).id, "amber", "no theme stored is the brand one")
@@ -1396,15 +1432,24 @@ struct SelfTest: ParsableCommand {
         // Every Pro feature routes through one predicate. Checking it here is
         // what makes "it is gated" a fact rather than a claim about call sites
         // nobody re-reads. Runs last, because it leaves this Mac unlicensed.
-        c.expect(
-            LicenceStore.entitlement(now: start.addingTimeInterval(40 * 86_400)), .free,
-            "past the trial with no licence, this Mac is free")
-        // Through the entitlement, because allowsPro reads the real clock and
-        // this Mac is inside its trial right now — which is the correct
-        // answer today and the wrong one to assert against.
-        c.expect(
-            LicenceStore.entitlement(now: start.addingTimeInterval(40 * 86_400)).allowsPro,
-            false, "and Pro is refused there")
+        //
+        // `LicenceStore.entitlement` defaults to the keychain vault and reads
+        // `Trial.started()`, so it needs both the keychain and the disposable
+        // trial the storage block above wrote. The same decision is asserted
+        // purely under `Entitlement` either way.
+        if let begun {
+            c.expect(
+                LicenceStore.entitlement(now: begun.addingTimeInterval(40 * 86_400)), .free,
+                "past the trial with no licence, this Mac is free")
+            // Through the entitlement, because allowsPro reads the real clock and
+            // this Mac is inside its trial right now — which is the correct
+            // answer today and the wrong one to assert against.
+            c.expect(
+                LicenceStore.entitlement(now: begun.addingTimeInterval(40 * 86_400)).allowsPro,
+                false, "and Pro is refused there")
+        } else {
+            print("LicenceStore.entitlement — skipped with Trial storage above, same reason.")
+        }
         c.expect(
             ProFeature.allCases.map(\.rawValue).sorted(),
             ["autoName", "autoSummary", "calendar", "meetingAlerts"],
