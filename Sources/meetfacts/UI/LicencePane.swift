@@ -1,26 +1,40 @@
 import AppKit
 import SwiftUI
 
-/// What this Mac is entitled to, and where a licence goes.
+/// What this Mac is entitled to, where a licence key goes, and exactly what
+/// leaves the Mac when it is activated.
 ///
 /// The one screen that says plainly what state you are in. A trial that ends
-/// silently, or a licence that is installed but invisible, both produce the
-/// same support email — so the state is a sentence, not an inference from
-/// which buttons are greyed.
+/// silently, a licence that is installed but invisible, and a licence that
+/// has quietly stopped validating all produce the same support email — so the
+/// state is a sentence, not an inference from which buttons are greyed.
+///
+/// Nothing here waits on the network. The pane opens on the cached
+/// entitlement and a re-check, if one is due, lands underneath it.
 struct LicencePane: View {
     @State private var entitlement: Entitlement = LicenceStore.entitlement()
-    @State private var licence: Licence? = LicenceStore.licence()
+    @State private var record: LicenceRecord? = LicenceStore.record()
+    @State private var diagnostics: [String] = LicenceStore.diagnostics()
     @State private var typed = ""
     @State private var failure: String?
+    @State private var busy = false
+    @State private var showingDisclosure = false
     @State private var removing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
             status
-            if licence == nil { entry } else { installed }
+            if record == nil { entry } else { installed }
             features
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task {
+            // Fire-and-forget on open, so somebody who has just been told
+            // their licence lapsed can fix it by looking at this screen
+            // rather than by relaunching.
+            _ = await LicenceStore.refreshIfDue()
+            reload()
+        }
         .confirmationDialog(
             "Remove this licence from this Mac?",
             isPresented: $removing, titleVisibility: .visible
@@ -28,7 +42,10 @@ struct LicencePane: View {
             Button("Remove", role: .destructive) { remove() }
             Button("Cancel", role: .cancel) { removing = false }
         } message: {
-            Text("Nothing you have recorded changes. Pro features stop until a licence is added again.")
+            Text(
+                "Nothing you have recorded changes. Pro features stop until a key is activated "
+                    + "again. This Mac also has an activation in your Polar customer portal — "
+                    + "remove it there too if you are moving the licence to another Mac.")
         }
     }
 
@@ -44,6 +61,12 @@ struct LicencePane: View {
                     .foregroundStyle(Studio.textPrimary)
             }
             note(detail)
+            ForEach(diagnostics, id: \.self) { line in
+                Label(line, systemImage: "info.circle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -67,8 +90,10 @@ struct LicencePane: View {
     private var detail: String {
         switch entitlement {
         case .pro:
-            return licence.map { "Licensed to \($0.email). Updates included until \(day($0.updatesUntil))." }
-                ?? ""
+            guard let record else { return "" }
+            let who = record.customerEmail.isEmpty ? "this Mac" : record.customerEmail
+            return "Licensed to \(who). Updates included until "
+                + "\(LicenceMessage.day(updatesUntil(record)))."
         case .lapsed:
             // The distinction people get wrong, and the one that generates
             // refund requests when it is not said out loud.
@@ -80,23 +105,44 @@ struct LicencePane: View {
         }
     }
 
+    // MARK: - Entering a key
+
     private var entry: some View {
         SettingsSection(
             title: "Licence",
-            note: "Paste the block from your purchase email. It is checked on this Mac — nothing is sent anywhere, and it works offline."
+            note: "Your key is in the confirmation email and in your Polar customer portal. "
+                + "Activating it tells Polar that this Mac is one of yours."
         ) {
-            TextEditor(text: $typed)
-                .font(.system(size: 11).monospaced())
-                .frame(height: 96)
-                .scrollContentBackground(.hidden)
-                .padding(6)
-                .background(Studio.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6).stroke(Studio.lineSubtle, lineWidth: 1))
-            HStack {
-                Button("Activate") { activate() }
+            TextField("XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX", text: $typed)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12).monospaced())
+                .disabled(busy)
+
+            DisclosureGroup(isExpanded: $showingDisclosure) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(disclosureRows, id: \.0) { field in
+                        row(field.0, field.1)
+                    }
+                    Text(
+                        "Nothing else. No recordings, no transcripts, no text you have dictated, "
+                            + "no filenames, no usage counts. Afterwards Meetfacts re-checks the "
+                            + "same key with Polar about once a week.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Studio.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, Studio.Space.xs)
+                }
+                .padding(.top, Studio.Space.xs)
+            } label: {
+                Text("What gets sent to Polar")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+            }
+
+            HStack(spacing: Studio.Space.s) {
+                Button(busy ? "Activating…" : "Activate") { activate() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy || typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if let failure {
                     Label(failure, systemImage: "exclamationmark.triangle")
                         .font(.system(size: 12))
@@ -107,17 +153,37 @@ struct LicencePane: View {
         }
     }
 
+    private var disclosureRows: [(String, String)] {
+        PolarClient.disclosure(
+            key: typed.trimmingCharacters(in: .whitespacesAndNewlines),
+            label: PolarConfig.deviceLabel,
+            app: LicenceStore.product,
+            version: PolarConfig.appVersion)
+    }
+
+    // MARK: - An installed licence
+
     private var installed: some View {
         SettingsSection(title: "Licence") {
-            if let licence {
-                row("Order", licence.id)
-                if !licence.name.isEmpty { row("Name", licence.name) }
-                row("Email", licence.email)
-                row("Covers", licence.products.joined(separator: " and "))
-                row("Updates until", day(licence.updatesUntil))
+            if let record {
+                if !record.customerName.isEmpty { row("Name", record.customerName) }
+                if !record.customerEmail.isEmpty { row("Email", record.customerEmail) }
+                row("This Mac", PolarConfig.deviceLabel)
+                row("Updates until", LicenceMessage.day(updatesUntil(record)))
+                row("Last checked", lastChecked(record))
             }
-            Button("Remove Licence…", role: .destructive) { removing = true }
-                .padding(.top, Studio.Space.xs)
+            HStack(spacing: Studio.Space.s) {
+                Button(busy ? "Checking…" : "Check Now") { recheck() }
+                    .disabled(busy)
+                Button("Remove Licence…", role: .destructive) { removing = true }
+                if let failure {
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Studio.errorInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, Studio.Space.xs)
         }
     }
 
@@ -131,6 +197,7 @@ struct LicencePane: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textPrimary)
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -159,29 +226,57 @@ struct LicencePane: View {
 
     // MARK: -
 
-    private func day(_ date: Date) -> String {
-        date.formatted(date: .abbreviated, time: .omitted)
+    /// Computed here rather than taken from Polar's `expires_at`: the terms
+    /// say the licence is yours to keep, and only the update year ends.
+    private func updatesUntil(_ record: LicenceRecord) -> Date {
+        record.licenceCreated.addingTimeInterval(Double(PolarConfig.updateYearDays) * 86_400)
+    }
+
+    private func lastChecked(_ record: LicenceRecord) -> String {
+        guard let last = record.lastCheck else { return "never" }
+        let stamp = LicenceMessage.day(last)
+        return record.lastOutcome == .granted ? stamp : "\(stamp) — did not succeed"
     }
 
     private func activate() {
-        do {
-            licence = try LicenceStore.save(typed)
-            entitlement = LicenceStore.entitlement()
-            typed = ""
-            failure = nil
-        } catch LicenceError.badSignature {
-            failure = "That is not a licence this build recognises."
-        } catch LicenceError.unsupportedVersion {
-            failure = "That licence is newer than this app. Update, then try again."
-        } catch {
-            failure = "That does not look like a licence block."
+        let key = typed
+        busy = true
+        failure = nil
+        Task {
+            let result = await LicenceStore.activate(key: key)
+            await MainActor.run {
+                switch result {
+                case .success: typed = ""
+                case .failure(let problem): failure = problem.message
+                }
+                busy = false
+                reload()
+            }
         }
     }
 
-    private func remove() {
-        try? LicenceStore.remove()
-        licence = nil
+    private func recheck() {
+        busy = true
+        failure = nil
+        Task {
+            _ = await LicenceStore.refreshIfDue(force: true)
+            await MainActor.run {
+                busy = false
+                reload()
+            }
+        }
+    }
+
+    private func reload() {
+        record = LicenceStore.record()
         entitlement = LicenceStore.entitlement()
+        diagnostics = LicenceStore.diagnostics()
+    }
+
+    private func remove() {
+        LicenceStore.remove()
         removing = false
+        failure = nil
+        reload()
     }
 }

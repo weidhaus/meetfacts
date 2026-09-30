@@ -1,6 +1,5 @@
 import AVFoundation
 import ArgumentParser
-import CryptoKit
 import Foundation
 
 /// Tiny assertion accumulator: prints one line per check and remembers how
@@ -31,36 +30,60 @@ struct SelfTest: ParsableCommand {
         shouldDisplay: false
     )
 
+    /// Run only the sections whose name contains this.
+    ///
+    /// Some sections below ask CoreAudio about real hardware, and the
+    /// keychain one blocks where there is no login keychain. Without a way to
+    /// pick, the pure checks after them cannot be run at all in those places.
+    @Option(name: .long, help: "Run only sections whose name contains this (debug).")
+    var only: String?
+
+    private var sections: [(String, (Checks) throws -> Void)] {
+        [
+            ("cosine", cosine),
+            ("labelling", labelling),
+            ("transcode", transcode),
+            ("summaryParsing", summaryParsing),
+            ("meetingDetection", meetingDetection),
+            ("audioProcesses", audioProcesses),
+            ("systemAudioScope", systemAudioScope),
+            ("crashRecovery", crashRecovery),
+            ("sessionMeta", sessionMeta),
+            ("speakerEditing", speakerEditing),
+            ("transcriptRendering", transcriptRendering),
+            ("speakerNaming", speakerNaming),
+            ("sessionPresentation", sessionPresentation),
+            ("sessionTools", sessionTools),
+            ("responsibleProcess", responsibleProcess),
+            ("installerOutput", installerOutput),
+            ("loginItemPlist", loginItemPlist),
+            ("licence", licenceGate),
+            ("keychainVault", keychainVault),
+            ("featherFrames", featherFrames),
+            ("updaterRelaunchOwnership", updaterRelaunchOwnership),
+            ("speakerMigration", speakerMigration),
+            ("sessionNaming", sessionNaming),
+            ("speakerRegistryEditing", speakerRegistryEditing),
+            ("actionItems", actionItems),
+            ("trial", trial),
+            ("omlxAddress", omlxAddress),
+        ]
+    }
+
     func run() throws {
         let c = Checks()
-        cosine(c)
-        labelling(c)
-        try transcode(c)
-        summaryParsing(c)
-        meetingDetection(c)
-        audioProcesses(c)
-        try systemAudioScope(c)
-        try crashRecovery(c)
-        try sessionMeta(c)
-        try speakerEditing(c)
-        try transcriptRendering(c)
-        speakerNaming(c)
-        sessionPresentation(c)
-        sessionTools(c)
-        responsibleProcess(c)
-        installerOutput(c)
-        loginItemPlist(c)
-        licenceVerification(c)
-        featherFrames(c)
-        updaterRelaunchOwnership(c)
-        try speakerMigration(c)
-        try sessionNaming(c)
-        try speakerRegistryEditing(c)
-        try actionItems(c)
-        try trialAndLicence(c)
-        omlxAddress(c)
+        var ran = 0
+        for (name, body) in sections {
+            if let only, !name.localizedCaseInsensitiveContains(only) { continue }
+            try body(c)
+            ran += 1
+        }
 
         print()
+        if ran == 0 {
+            print("✗ no section matched \(only ?? "")")
+            throw ExitCode(1)
+        }
         if c.failures > 0 {
             print("✗ \(c.failures) check(s) failed")
             throw ExitCode(1)
@@ -175,107 +198,487 @@ struct SelfTest: ParsableCommand {
         c.expect(f.pivotsAtNib, true, "rotates about the nib")
     }
 
-    /// Wrap a payload in the licence armour, signed with the given key.
-    ///
-    /// Every licence fixture in this file is built here, at runtime, from a
-    /// throwaway keypair. A licence signed by the *real* key must never appear
-    /// in this source: `SelfTest` has no `#if DEBUG` guard, so anything written
-    /// here is compiled into the shipped binary, where `strings` would hand it
-    /// to whoever downloaded the free build.
-    private func armour(_ json: String, signedBy signer: Curve25519.Signing.PrivateKey) -> String {
-        let payload = Data(json.utf8)
-        let signature = try! signer.signature(for: payload)
-        func b64(_ d: Data) -> String {
-            d.base64EncodedString()
-                .replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_")
-                .replacingOccurrences(of: "=", with: "")
+    // MARK: - The licence gate
+
+    /// A transport that answers from a script and remembers what it was
+    /// asked, so every branch of the gate is reachable with no network, no
+    /// Polar account and no real key. Keyed by the endpoint's last path
+    /// component — "activate" or "validate".
+    private struct Stub: PolarTransport {
+        var answers: [String: PolarResponse]
+        var recorder: Recorder? = nil
+
+        func post(_ url: URL, body: Data) async -> PolarResponse {
+            let name = url.lastPathComponent
+            recorder?.store(name, body)
+            return answers[name] ?? .unreachable("no stub for \(name)")
         }
-        return "----- BEGIN PATRONUM LICENCE -----\n\(b64(payload))\n.\n\(b64(signature))\n----- END PATRONUM LICENCE -----"
     }
 
-    private func licenceVerification(_ c: Checks) {
-        print("\nLicence.verify")
-        // Signed here with a throwaway key: a verifier only ever run against
-        // valid input has not been tested. Every case below is one a real
-        // licence file can arrive in.
-        let key = Curve25519.Signing.PrivateKey()
-        let other = Curve25519.Signing.PrivateKey()
+    /// What actually went on the wire. The point of this is requirement 9:
+    /// the key, the organisation, the activation, the app and a device label,
+    /// and demonstrably nothing else.
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bodies: [String: Data] = [:]
 
-        let json = """
-            {"v":1,"id":"PQ-TEST","name":"A Tester","email":"a@example.com",\
-            "products":["meetfacts","holdfn"],"edition":"pro","issued":"2026-09-22",\
-            "updatesUntil":"2027-09-22","majorVersion":1}
-            """
-        let good = armour(json, signedBy: key)
-
-        let licence = try? Licence.verify(good, publicKey: key.publicKey)
-        c.expect(licence?.id, "PQ-TEST", "a good licence verifies")
-        c.expect(licence?.covers("meetfacts"), true, "covers the product it names")
-        c.expect(licence?.covers("holdfn"), true, "one bundle licence covers both apps")
-        c.expect(licence?.covers("something-else"), false, "and nothing it does not name")
-
-        // Tamper with one character of the payload.
-        var flipped = Array(good)
-        if let i = flipped.firstIndex(of: "\n").map({ flipped.index(after: $0) }) {
-            flipped[i] = flipped[i] == "A" ? "B" : "A"
+        func store(_ name: String, _ data: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            bodies[name] = data
         }
-        c.expect(
-            (try? Licence.verify(String(flipped), publicKey: key.publicKey)) == nil, true,
-            "a payload edited by one character is refused")
 
-        c.expect(
-            (try? Licence.verify(armour(json, signedBy: other), publicKey: key.publicKey)) == nil,
-            true, "a licence signed with the wrong key is refused")
+        var endpoints: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return bodies.keys.sorted()
+        }
 
-        for junk in ["", "not a licence", "aaaa.bbbb", "-----BEGIN-----\n.\n-----END-----"] {
+        func fields(_ name: String) -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let data = bodies[name],
+                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return [] }
+            return object.keys.sorted()
+        }
+
+        func meta(_ name: String) -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let data = bodies[name],
+                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let meta = object["meta"] as? [String: Any]
+            else { return [] }
+            return meta.keys.sorted()
+        }
+    }
+
+    /// The vault, without the keychain.
+    ///
+    /// `SecItemAdd` blocks forever wherever there is no login keychain — a
+    /// CI runner, a sandboxed shell, an unsigned `.build/debug` invocation —
+    /// so the gate is checked against this, and the keychain round trip is
+    /// checked once, separately, where it can be skipped.
+    private final class MemoryVault: LicenceVault, @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Data?
+
+        func read() -> LicenceRecord? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored.flatMap(LicenceEnvelope.open)
+        }
+
+        @discardableResult
+        func write(_ record: LicenceRecord) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            stored = LicenceEnvelope.seal(record)
+            return stored != nil
+        }
+
+        func clear() {
+            lock.lock()
+            defer { lock.unlock() }
+            stored = nil
+        }
+    }
+
+    private static let t0 = Date(timeIntervalSince1970: 1_790_000_000)
+    private static let aDay: TimeInterval = 86_400
+    private static let testKey = "TEST-KEY-0001-0001"
+
+    private static func stamp(_ date: Date) -> String {
+        ISO8601DateFormatter().string(from: date)
+    }
+
+    private static func activatedBody(_ id: String = "ACT-0001") -> PolarResponse {
+        let object: [String: Any] = [
+            "id": id, "license_key_id": "LK-1", "label": "Test Mac",
+            "created_at": stamp(t0), "meta": ["app": "meetfacts", "version": "0.0.0"],
+        ]
+        return .http(status: 200, body: json(object))
+    }
+
+    private static func grantedBody(
+        benefit: String = PolarConfig.meetfactsBenefitID,
+        created: Date = t0,
+        expires: Date? = nil
+    ) -> PolarResponse {
+        var object: [String: Any] = [
+            "status": "granted",
+            "benefit_id": benefit,
+            "created_at": stamp(created),
+            "customer": ["name": "Test Buyer", "email": "test@example.com"],
+        ]
+        if let expires { object["expires_at"] = stamp(expires) }
+        return .http(status: 200, body: json(object))
+    }
+
+    private static func json(_ object: [String: Any]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+    }
+
+    private func activateWithStub(
+        _ answers: [String: PolarResponse], into vault: LicenceVault,
+        recorder: Recorder? = nil, now: Date = SelfTest.t0
+    ) -> Result<LicenceRecord, LicenceStore.ActivationFailure> {
+        let stub = Stub(answers: answers, recorder: recorder)
+        let key = SelfTest.testKey
+        let outcome = try? runBlocking {
+            await LicenceStore.activate(
+                key: key, label: "Test Mac", version: "0.0.0",
+                transport: stub, vault: vault, configured: true, now: now)
+        }
+        return outcome ?? .failure(.unreachable("the activation never returned"))
+    }
+
+    private func validateWithStub(_ response: PolarResponse, recorder: Recorder? = nil)
+        -> PolarValidateResult
+    {
+        let stub = Stub(answers: ["validate": response], recorder: recorder)
+        let key = SelfTest.testKey
+        let outcome = try? runBlocking {
+            await PolarClient(transport: stub).validate(key: key, activationID: "ACT-0001")
+        }
+        return outcome ?? .unreachable("the validation never returned")
+    }
+
+    /// A record in the state a working, freshly activated licence leaves.
+    private func grantedRecord(
+        benefit: String = PolarConfig.meetfactsBenefitID, created: Date = SelfTest.t0,
+        expires: Date? = nil
+    ) -> LicenceRecord {
+        let validation = PolarClient.validation(
+            from: {
+                guard case .http(_, let body) = SelfTest.grantedBody(
+                    benefit: benefit, created: created, expires: expires)
+                else { return Data() }
+                return body
+            }())!
+        return LicenceRecord.make(
+            key: SelfTest.testKey, activationID: "ACT-0001", validation: validation,
+            now: SelfTest.t0)
+    }
+
+    /// Activation, validation and everything either of them can answer.
+    ///
+    /// The whole gate is exercised against a stubbed transport, because the
+    /// cases that matter — a revocation, an activation limit, Polar being
+    /// down, a body that will not parse, a clock somebody wound back — are
+    /// exactly the ones nobody can produce on demand against the real API.
+    private func licenceGate(_ c: Checks) {
+        let t0 = SelfTest.t0
+        let day = SelfTest.aDay
+        let vault = MemoryVault()
+
+        print("\nPolar activation")
+        let recorder = Recorder()
+        switch activateWithStub(
+            ["activate": SelfTest.activatedBody(), "validate": SelfTest.grantedBody()],
+            into: vault, recorder: recorder)
+        {
+        case .success(let record):
+            c.expect(record.activationID, "ACT-0001", "the activation id Polar returned is stored")
+            c.expect(record.customerEmail, "test@example.com", "the customer comes from validate")
+            c.expect(record.customerName, "Test Buyer", "name and email are what the app shows")
+            c.expect(record.lastOutcome, .granted, "and the licence is granted")
             c.expect(
-                (try? Licence.verify(junk, publicKey: key.publicKey)) == nil, true,
-                "refuses junk without crashing: \"\(junk.prefix(16))\"")
+                Entitlement.resolve(record: record, trialStarted: nil, now: t0), .pro,
+                "a granted key is Pro")
+        case .failure(let problem):
+            c.expect(problem.message, "a granted licence", "a granted key activates")
         }
 
-        // A licence from a future format must not be parsed on a guess.
-        let future = json.replacingOccurrences(of: "\"v\":1", with: "\"v\":99")
-        do {
-            _ = try Licence.verify(armour(future, signedBy: key), publicKey: key.publicKey)
-            c.expect("parsed", "refused", "a newer format version is refused")
-        } catch LicenceError.unsupportedVersion(let v) {
-            c.expect(v, 99, "a newer format version is named, not guessed at")
-        } catch {
-            c.expect("\(error)", "unsupportedVersion(99)", "a newer format version is named")
+        // Requirement 9, checked rather than asserted in a comment.
+        c.expect(recorder.endpoints, ["activate", "validate"], "two calls, and only two")
+        c.expect(
+            recorder.fields("activate"), ["key", "label", "meta", "organization_id"],
+            "activate sends the key, a device label, the organisation and meta — nothing else")
+        c.expect(
+            recorder.meta("activate"), ["app", "version"],
+            "and meta is the app name and version, nothing else")
+        c.expect(
+            recorder.fields("validate"), ["activation_id", "key", "organization_id"],
+            "validate sends the key, the organisation and the activation — nothing else")
+        c.expect(
+            recorder.fields("validate").contains("increment_usage"), false,
+            "and never a usage increment")
+
+        print("\nPolar refusals")
+        switch activateWithStub(["activate": .http(status: 403, body: Data())], into: vault) {
+        case .success: c.expect("activated", "refused", "a 403 on activate is refused")
+        case .failure(let problem):
+            c.expect(
+                problem, .refused(LicenceMessage.activationRefused),
+                "a 403 on activate is a refusal, not an outage")
+            c.expect(
+                problem.message.contains("maximum number of Macs"), true,
+                "and the message covers the activation limit, which is the likely case")
+            c.expect(
+                problem.message.contains("Polar does not say which"), true,
+                "without asserting a cause a 403 cannot tell us")
         }
 
-        // Update entitlement, and the security-fix exemption.
-        guard let licence else { return }
-        let inYear = Licence.day("2027-01-01")!
-        let afterYear = Licence.day("2028-01-01")!
-        c.expect(licence.mayInstall(publishedOn: inYear), true, "updates inside the year")
-        c.expect(licence.mayInstall(publishedOn: afterYear), false, "not after it")
-        c.expect(
-            licence.mayInstall(publishedOn: afterYear, securityFix: true), true,
-            "a security fix always installs — support does not end with the update year")
+        switch activateWithStub(["activate": .http(status: 404, body: Data())], into: vault) {
+        case .success: c.expect("activated", "refused", "a 404 on activate is refused")
+        case .failure(let problem):
+            c.expect(
+                problem.message.contains("does not recognise that key"), true,
+                "a 404 on activate says the key is not known, not that it is used up")
+        }
 
-        // Entitlement resolution.
-        let now = Licence.day("2026-10-01")!
+        switch activateWithStub(
+            ["activate": .unreachable("nodename nor servname provided")], into: vault)
+        {
+        case .success: c.expect("activated", "refused", "an unreachable Polar does not activate")
+        case .failure(let problem):
+            c.expect(
+                problem, .unreachable(
+                    LicenceStore.couldNotReach("nodename nor servname provided")),
+                "a DNS failure on activate is an outage, not a bad key")
+            c.expect(
+                problem.message.contains("Nothing has changed"), true,
+                "and says so")
+        }
+
+        let unconfigured = try? runBlocking {
+            await LicenceStore.activate(
+                key: SelfTest.testKey, transport: Stub(answers: [:]), vault: vault,
+                configured: false)
+        }
         c.expect(
-            Licence.entitlement(licence: licence, product: "meetfacts", trialStarted: nil, now: now),
-            .pro, "a current licence is pro")
+            unconfigured == .failure(.refused(LicenceMessage.notConfigured)), true,
+            "a build with placeholder Polar ids refuses locally instead of blaming the key")
+
+        print("\nRevocation")
+        var revoked = grantedRecord()
+        revoked.apply(validateWithStub(.http(status: 404, body: Data())), now: t0 + day)
+        c.expect(revoked.lastOutcome, .revoked, "a 404 on validate is a revocation")
         c.expect(
-            Licence.entitlement(licence: licence, product: "meetfacts", trialStarted: nil, now: afterYear),
-            .lapsed, "past the update year it lapses, it does not revert to free")
+            Entitlement.resolve(record: revoked, trialStarted: nil, now: t0 + day), .free,
+            "and Pro is removed")
         c.expect(
-            Licence.entitlement(
-                licence: nil, product: "meetfacts",
-                trialStarted: Licence.day("2026-09-20"), now: now),
-            .trial(daysLeft: 19), "a running trial counts down")
+            LicenceStore.diagnostics(for: revoked, now: t0 + day).first?.contains("revoked")
+                ?? false, true,
+            "the message names revocation")
         c.expect(
-            Licence.entitlement(
-                licence: nil, product: "meetfacts",
-                trialStarted: Licence.day("2026-01-01"), now: now),
-            .free, "an expired trial falls back to free, never to nothing")
+            LicenceStore.diagnostics(for: revoked, now: t0 + day).first?.contains("activation was removed")
+                ?? false, true,
+            "and the other thing a 404 means, since one code covers both")
+
+        var afterOutage = revoked
+        afterOutage.apply(validateWithStub(.unreachable("offline")), now: t0 + 2 * day)
         c.expect(
-            Licence.entitlement(licence: nil, product: "meetfacts", trialStarted: nil, now: now),
-            .free, "no licence and no trial is free, not blocked")
+            afterOutage.lastOutcome, .revoked,
+            "an outage after a revocation does not hand Pro back")
+
+        var forbidden = grantedRecord()
+        forbidden.apply(validateWithStub(.http(status: 403, body: Data())), now: t0 + day)
+        c.expect(forbidden.lastOutcome, .notActivated, "a 403 on validate is a lost activation")
+        c.expect(
+            Entitlement.resolve(record: forbidden, trialStarted: nil, now: t0 + day), .free,
+            "and Pro is removed")
+
+        print("\nFail soft")
+        // Requirement 3. Only an explicit 404 or 403 revokes Pro: an outage
+        // at Polar must never take Pro away from somebody who paid.
+        let outages: [(String, PolarResponse)] = [
+            ("a 500", .http(status: 500, body: Data("upstream boom".utf8))),
+            ("a 502", .http(status: 502, body: Data())),
+            ("a timeout", .unreachable("The request timed out.")),
+            ("a DNS failure", .unreachable("A server with the specified hostname could not be found.")),
+            ("a malformed body", .http(status: 200, body: Data("{not json".utf8))),
+            ("an empty body", .http(status: 200, body: Data())),
+            ("a 400 we should never see", .http(status: 400, body: Data())),
+        ]
+        let good = grantedRecord()
+        for (label, response) in outages {
+            var record = good
+            record.apply(validateWithStub(response), now: t0 + day)
+            c.expect(
+                Entitlement.resolve(record: record, trialStarted: nil, now: t0 + day), .pro,
+                "\(label) leaves the entitlement alone")
+            c.expect(
+                record.lastValidated, good.lastValidated,
+                "\(label) does not move the last-good date")
+        }
+        c.expect(
+            validateWithStub(.http(status: 400, body: Data())),
+            .bug("Polar rejected the request body (400). We send no usage increment."),
+            "a 400 is reported as our bug, because we never send increment_usage")
+
+        print("\nOffline grace")
+        var offline = good
+        offline.apply(validateWithStub(.unreachable("offline")), now: t0 + day)
+        c.expect(
+            Entitlement.resolve(record: offline, trialStarted: nil, now: t0 + 7 * day), .pro,
+            "no network and a valid cached licence is still Pro")
+        c.expect(
+            Entitlement.resolve(record: offline, trialStarted: nil, now: t0 + 29 * day), .pro,
+            "29 days after the last successful check, still Pro")
+        c.expect(
+            Entitlement.resolve(record: offline, trialStarted: nil, now: t0 + 31 * day), .free,
+            "31 days after it, not")
+        c.expect(
+            LicenceStore.diagnostics(for: offline, now: t0 + 31 * day).first?
+                .contains(LicenceMessage.day(offline.lastValidated)) ?? false, true,
+            "and the message names the date of the last successful check, rather than going quiet")
+        c.expect(
+            LicenceStore.diagnostics(for: offline, now: t0 + 20 * day).first?
+                .contains("another 10 days") ?? false, true,
+            "inside the window it says how much is left")
+
+        print("\nClock handling")
+        var wound = offline
+        wound.observe(t0 + 31 * day)
+        c.expect(wound.offlineDays(now: t0 - 60 * day), 31, "the anchor remembers the furthest point reached")
+        c.expect(
+            Entitlement.resolve(record: wound, trialStarted: nil, now: t0 - 60 * day), .free,
+            "winding the clock back 60 days does not extend the grace window")
+        var early = offline
+        early.observe(t0 + 10 * day)
+        c.expect(
+            Entitlement.resolve(record: early, trialStarted: nil, now: t0 - 60 * day), .pro,
+            "and a Mac inside the window keeps Pro whatever its clock says")
+        c.expect(
+            Elapsed.days(from: t0, to: t0 + 30 * day), 30,
+            "days are counted in real time, so a span across a DST change is not a day out")
+
+        print("\nWhich benefits count")
+        c.expect(
+            Entitlement.resolve(record: grantedRecord(benefit: PolarConfig.bundleBenefitID),
+                trialStarted: nil, now: t0), .pro,
+            "the bundle benefit is Pro in this app too")
+        c.expect(
+            Entitlement.resolve(record: grantedRecord(benefit: "some-other-products-benefit"),
+                trialStarted: nil, now: t0), .free,
+            "a benefit this build does not accept is not Pro")
+        c.expect(
+            PolarConfig.acceptedBenefitIDs.contains(PolarConfig.holdfnBenefitID), false,
+            "and the other app's own benefit is not accepted here")
+        c.expect(
+            LicenceStore.product, "meetfacts",
+            "this build asks about itself, not about the other app")
+
+        print("\nThe update year")
+        var old = grantedRecord()
+        old.lastValidated = t0 + 400 * day
+        old.clockAnchor = t0 + 400 * day
+        c.expect(
+            Entitlement.resolve(record: old, trialStarted: nil, now: t0 + 400 * day), .lapsed,
+            "past the update year the licence lapses")
+        c.expect(Entitlement.lapsed.allowsPro, true, "which still allows every Pro feature")
+        let licensed = MemoryVault()
+        licensed.write(good)
+        c.expect(
+            LicenceStore.mayInstall(
+                publishedOn: t0 + 400 * day, securityFix: false, now: t0, in: licensed),
+            false, "a release published after the update year is not offered")
+        c.expect(
+            LicenceStore.mayInstall(
+                publishedOn: t0 + 400 * day, securityFix: true, now: t0, in: licensed), true,
+            "but a security fix always is")
+        c.expect(
+            LicenceStore.mayInstall(
+                publishedOn: t0 + 400 * day, securityFix: false, now: t0, in: MemoryVault()),
+            true, "and the free tier tracks the newest build, since it bought no update year")
+
+        print("\nPolar's expires_at")
+        // Never used as the licence end. The terms say "yours to keep", so a
+        // date here is a misconfigured product on our side.
+        let dated = grantedRecord(expires: t0 + 200 * day)
+        c.expect(dated.expiresAt != nil, true, "it is read")
+        c.expect(
+            Entitlement.resolve(record: dated, trialStarted: nil, now: t0 + 10 * day), .pro,
+            "and changes nothing about the entitlement")
+        c.expect(
+            LicenceStore.diagnostics(for: dated, now: t0 + 10 * day)
+                .contains { $0.contains("expiry") }, true,
+            "but it is surfaced as a diagnostic, because it is our mistake to fix")
+
+        print("\nThe local cache")
+        let box = MemoryVault()
+        c.expect(LicenceStore.record(in: box) == nil, true, "nothing stored is no licence")
+        LicenceStore.save(good, in: box)
+        c.expect(
+            LicenceStore.record(in: box)?.activationID, good.activationID,
+            "a stored record comes back out")
+        LicenceStore.remove(in: box)
+        c.expect(LicenceStore.record(in: box) == nil, true, "and removing it takes it away")
+
+        if let sealed = LicenceEnvelope.seal(good),
+            let text = String(data: sealed, encoding: .utf8)
+        {
+            c.expect(LicenceEnvelope.open(Data(text.utf8))?.key, good.key, "a sealed record opens")
+            let edited = text.replacingOccurrences(
+                of: good.benefitID, with: PolarConfig.bundleBenefitID)
+            c.expect(
+                LicenceEnvelope.open(Data(edited.utf8)) == nil, true,
+                "and one edited by hand fails its checksum and is ignored — tamper-evident, "
+                    + "which is all a file on somebody's own Mac can ever be")
+        } else {
+            c.expect("no bytes", "sealed bytes", "a record can be sealed")
+        }
+
+        print("\nNo licence, no calls")
+        let quiet = Recorder()
+        _ = try? runBlocking {
+            await LicenceStore.refreshIfDue(
+                transport: Stub(answers: [:], recorder: quiet), vault: MemoryVault(), now: t0)
+        }
+        c.expect(
+            quiet.endpoints, [],
+            "with nothing activated, nothing is sent to Polar at all")
+
+        print("\nWhen to re-check")
+        c.expect(good.isDueForCheck(now: t0 + 6 * day), false, "a working licence is left alone")
+        c.expect(good.isDueForCheck(now: t0 + 7 * day), true, "and asked about once a week")
+        c.expect(
+            offline.isDueForCheck(now: t0 + 31 * day), true,
+            "a licence that has fallen out of grace is asked at the next opportunity, "
+                + "so reconnecting fixes it")
+
+        print("\nEntitlement without a licence")
+        // Requirement 6: the trial is untouched by any of this, and works
+        // with no network and no key. The trial's own storage is checked in
+        // the `trial` section; this is the decision it feeds.
+        let started = t0
+        c.expect(
+            Entitlement.resolve(record: nil, trialStarted: started, now: started + day),
+            .trial(daysLeft: 29), "a fresh install with no key and no network is on the trial")
+        c.expect(
+            Entitlement.resolve(record: nil, trialStarted: started, now: started + 40 * day),
+            .free, "and after it, the free tier — not a lockout")
+        c.expect(
+            Entitlement.resolve(record: nil, trialStarted: nil, now: started), .free,
+            "and a Mac with no trial and no licence is simply free")
+
+        print("\nProFeature")
+        c.expect(
+            ProFeature.allCases.allSatisfy { !$0.label.isEmpty && !$0.blurb.isEmpty }, true,
+            "every Pro feature can say what it is, since the licence pane lists them")
+    }
+
+    /// The keychain half of the vault, on its own.
+    ///
+    /// Its own section because `SecItemAdd` blocks forever where there is no
+    /// login keychain, and a hang in the middle of the suite takes every
+    /// later check with it. Run it with `selftest --only keychainVault` on a
+    /// Mac with a real login keychain.
+    private func keychainVault(_ c: Checks) {
+        print("\nKeychainVault")
+        let vault = KeychainVault(service: "com.meetfacts.Meetfacts.selftest.licence")
+        vault.clear()
+        defer { vault.clear() }
+
+        let record = grantedRecord()
+        c.expect(vault.read() == nil, true, "nothing stored is no licence")
+        c.expect(vault.write(record), true, "a record is written")
+        c.expect(vault.read()?.activationID, record.activationID, "and comes back out")
+        vault.clear()
+        c.expect(vault.read() == nil, true, "and removing it takes it away")
     }
 
     private func loginItemPlist(_ c: Checks) {
@@ -579,69 +982,11 @@ struct SelfTest: ParsableCommand {
     /// Both write real files and a real keychain item, so both are pointed at
     /// disposable ones. Clobbering the live trial would silently hand this Mac
     /// another thirty days, or take them away.
-    private func trialAndLicence(_ c: Checks) throws {
-        print("\nLicenceStore.publicKey")
-        c.expect(
-            LicenceStore.publicKey != nil, true,
-            "the embedded key parses — a mistyped constant fails here, not on a customer's Mac")
-        // Pinning the *public* half is what catches a build picking up the
-        // wrong key, and the public half is not a secret. A licence signed by
-        // the private half would prove the same thing and hand every free
-        // download a working Pro key, so it is not in this file.
-        c.expect(
-            LicenceStore.publicKey?.rawRepresentation.base64EncodedString(),
-            "HRdxeOwl7mJdvqNStpPtNUI0gk2kXUP0Fye2XneywlA=",
-            "and it is the key this build is meant to ship")
-
-        // A throwaway keypair, with LicenceStore pointed at its public half for
-        // the round-trip below. This exercises save/licence/remove against a
-        // licence it accepts without compiling one signed by the real key into
-        // the binary.
-        let key = Curve25519.Signing.PrivateKey()
-        let verifier = key.publicKey
-        let fixture = armour(
-            """
-            {"v":1,"id":"PQ-TEST-0001-0001","name":"Test Buyer","email":"test@example.com",\
-            "products":["meetfacts","holdfn"],"edition":"pro","issued":"2026-09-22",\
-            "updatesUntil":"2027-09-22","majorVersion":1}
-            """, signedBy: key)
-
-        print("\nLicenceStore.save")
+    private func trial(_ c: Checks) throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("meetfacts-licence-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        setenv("MEETFACTS_LICENCE", dir.appendingPathComponent("licence.txt").path, 1)
-        defer { unsetenv("MEETFACTS_LICENCE") }
-
-        c.expect(
-            LicenceStore.licence(verifiedBy: verifier), nil, "nothing stored is no licence")
-        let saved = try LicenceStore.save(fixture, verifiedBy: verifier)
-        c.expect(saved.id, "PQ-TEST-0001-0001", "a licence it accepts is stored and returned")
-        c.expect(saved.covers("meetfacts"), true, "and covers this product")
-        c.expect(saved.covers("holdfn"), true, "and the other half of the bundle")
-        c.expect(
-            LicenceStore.licence(verifiedBy: verifier)?.id, saved.id,
-            "it comes back on the next read")
-
-        // The embedded key is the one that decides in a shipped build, and it
-        // must refuse a licence signed by anything else.
-        c.expect(
-            (try? LicenceStore.save(fixture)) == nil, true,
-            "a licence signed by some other key is refused by the shipped key")
-
-        var tampered = Array(fixture)
-        // Flip a character inside the payload, not the armour.
-        if let index = tampered.firstIndex(of: "e") { tampered[index] = "f" }
-        c.expect(
-            (try? LicenceStore.save(String(tampered), verifiedBy: verifier)) == nil, true,
-            "one altered character is refused")
-        c.expect(
-            LicenceStore.licence(verifiedBy: verifier)?.id, saved.id,
-            "and the refusal left the stored licence alone")
-
-        try LicenceStore.remove()
-        c.expect(LicenceStore.licence(verifiedBy: verifier), nil, "removing it takes it away")
 
         print("\nTrial")
         let trialFile = dir.appendingPathComponent("trial")
@@ -690,29 +1035,28 @@ struct SelfTest: ParsableCommand {
             Trial.daysLeft(from: acrossDST, now: acrossDST.addingTimeInterval(29 * 86_400)), 1,
             "a trial spanning a DST change still counts real days")
         c.expect(
-            Licence.entitlement(
-                licence: nil, product: "meetfacts", trialStarted: acrossDST,
+            Entitlement.resolve(
+                record: nil, trialStarted: acrossDST,
                 now: acrossDST.addingTimeInterval(29 * 86_400)),
             .trial(daysLeft: 1), "and the entitlement agrees, not just the counter")
         NSTimeZone.default = zone
 
-        print("\nLicenceStore.entitlement")
+        print("\nEntitlement")
+        // The licence side of this is checked against a stubbed Polar in the
+        // `licence` section; here it is only the trial's half of the same
+        // decision.
         c.expect(
-            LicenceStore.entitlement(now: start.addingTimeInterval(86_400), verifiedBy: verifier),
+            Entitlement.resolve(
+                record: nil, trialStarted: start, now: start.addingTimeInterval(86_400)),
             .trial(daysLeft: 29), "inside the trial, with the days left")
         c.expect(
-            LicenceStore.entitlement(
-                now: start.addingTimeInterval(40 * 86_400), verifiedBy: verifier), .free,
-            "after it, the free tier — not a lockout")
-        try LicenceStore.save(fixture, verifiedBy: verifier)
+            Entitlement.resolve(
+                record: nil, trialStarted: start, now: start.addingTimeInterval(40 * 86_400)),
+            .free, "after it, the free tier — not a lockout")
         c.expect(
-            LicenceStore.entitlement(
-                now: start.addingTimeInterval(40 * 86_400), verifiedBy: verifier), .pro,
-            "a licence outranks an expired trial")
-        c.expect(
-            LicenceStore.entitlement(
-                now: saved.updatesUntil.addingTimeInterval(86_400), verifiedBy: verifier), .lapsed,
-            "past the update year it lapses, which still allows Pro features")
+            Entitlement.resolve(
+                record: grantedRecord(), trialStarted: start, now: SelfTest.t0),
+            .pro, "a licence outranks an expired trial")
         c.expect(Entitlement.lapsed.allowsPro, true, "because lapsed is not revoked")
 
         print("\nAudioDevices.isPlumbing")
@@ -803,16 +1147,22 @@ struct SelfTest: ParsableCommand {
             "a browser is never muted by default — every call happens in one")
 
         print("\nLicenceStore.mayInstall")
-        let after = saved.updatesUntil.addingTimeInterval(86_400)
+        // The update year now runs 365 days from the licence key's created_at,
+        // computed here rather than read off a signed field.
+        let licensed = MemoryVault()
+        licensed.write(grantedRecord())
+        let after = SelfTest.t0.addingTimeInterval(400 * 86_400)
         c.expect(
-            LicenceStore.mayInstall(publishedOn: after, securityFix: false, verifiedBy: verifier),
+            LicenceStore.mayInstall(
+                publishedOn: after, securityFix: false, now: SelfTest.t0, in: licensed),
             false, "a feature release past the update year is not offered")
         c.expect(
-            LicenceStore.mayInstall(publishedOn: after, securityFix: true, verifiedBy: verifier),
+            LicenceStore.mayInstall(
+                publishedOn: after, securityFix: true, now: SelfTest.t0, in: licensed),
             true, "a security fix always is")
-        try LicenceStore.remove()
         c.expect(
-            LicenceStore.mayInstall(publishedOn: after, securityFix: false, verifiedBy: verifier),
+            LicenceStore.mayInstall(
+                publishedOn: after, securityFix: false, now: SelfTest.t0, in: MemoryVault()),
             true, "and with no licence at all the free tier tracks the newest build")
 
         print("\nGates")
