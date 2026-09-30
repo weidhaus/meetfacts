@@ -480,8 +480,8 @@ struct SelfTest: ParsableCommand {
                 problem, .refused(LicenceMessage.activationRefused),
                 "a 403 on activate is a refusal, not an outage")
             c.expect(
-                problem.message.contains("maximum number of Macs"), true,
-                "and the message covers the activation limit, which is the likely case")
+                problem.message.contains("ten Macs, which is the limit"), true,
+                "and the message names the ten-Mac limit, which is the likely case")
             c.expect(
                 problem.message.contains("Polar does not say which"), true,
                 "without asserting a cause a 403 cannot tell us")
