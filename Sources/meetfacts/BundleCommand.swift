@@ -23,6 +23,23 @@ struct BundleCommand: ParsableCommand {
     var identity: String?
 
     func run() throws {
+        // A release build shipped with placeholder Polar ids takes a
+        // customer's money and then refuses their licence key. Debug builds
+        // are for local development, where placeholders are expected, so the
+        // gate only applies once `#if DEBUG` is compiled out — the same
+        // signal `swift build -c release` already leaves in the binary.
+        #if !DEBUG
+            if !PolarConfig.isConfigured {
+                let unset = PolarConfig.unconfiguredIdentifierNames.joined(separator: ", ")
+                FileHandle.standardError.write(
+                    Data(
+                        "✗ refusing to bundle a release build: PolarConfig.isConfigured is false\n"
+                            .utf8))
+                FileHandle.standardError.write(Data("  still a placeholder: \(unset)\n".utf8))
+                throw ExitCode(1)
+            }
+        #endif
+
         let fm = FileManager.default
         let directory = URL(
             fileURLWithPath: (output as NSString).expandingTildeInPath, isDirectory: true)
