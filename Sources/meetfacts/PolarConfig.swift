@@ -66,6 +66,16 @@ enum PolarConfig {
     /// How often a working licence is re-checked. Never per feature use.
     static let revalidateEveryDays = 7
 
+    /// How long a refusal has to persist before Pro actually goes off.
+    ///
+    /// A `403`/`404` that looks like Polar usually is Polar — but the cost of
+    /// being wrong is lopsided. Believing one bad answer takes Pro from
+    /// somebody who paid; waiting a day to believe it costs a refunded customer
+    /// one more day of an app they have stopped paying for. The re-check runs on
+    /// every launch while a refusal is outstanding, so this is a ceiling, not a
+    /// delay.
+    static let refusalConfirmationHours = 48
+
     /// Updates are included for a year from the licence key's `created_at`,
     /// computed on this Mac. Not Polar's `expires_at` — see `LicenceRecord`.
     static let updateYearDays = 365

@@ -17,16 +17,33 @@ enum Trial {
 
     /// Overridable so tests never touch the real trial — clobbering it would
     /// silently hand this Mac another thirty days, or take them away.
+    ///
+    /// DEBUG only, and this one matters more than the service names below: it is
+    /// an arbitrary filesystem path the app then reads *and writes*. Nobody can
+    /// set the environment of a process they do not already own, so the realistic
+    /// impact today is nil — but an env-controlled write path is exactly the
+    /// thing that stops being harmless the day this app gains a helper.
     static var supportURL: URL {
-        if let override = ProcessInfo.processInfo.environment["MEETFACTS_TRIAL"], !override.isEmpty {
-            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
-        }
+        #if DEBUG
+            if let override = ProcessInfo.processInfo.environment["MEETFACTS_TRIAL"],
+                !override.isEmpty
+            {
+                return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+            }
+        #endif
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Meetfacts/trial")
     }
 
     static var keychainService: String {
-        ProcessInfo.processInfo.environment["MEETFACTS_TRIAL_SERVICE"] ?? "com.meetfacts.Meetfacts.trial"
+        #if DEBUG
+            if let override = ProcessInfo.processInfo.environment["MEETFACTS_TRIAL_SERVICE"],
+                !override.isEmpty
+            {
+                return override
+            }
+        #endif
+        return "com.meetfacts.Meetfacts.trial"
     }
 
     /// When the trial began, or nil if it never has.
@@ -103,14 +120,17 @@ enum Trial {
 
     private static func writeKeychain(_ date: Date) {
         let value = Data(ISO8601DateFormatter().string(from: date).utf8)
-        // Delete first: SecItemAdd fails with errSecDuplicateItem rather than
-        // replacing, and an update-or-add dance is two more failure modes for
-        // no benefit on an item this small.
-        SecItemDelete(query() as CFDictionary)
+        // Update in place, add only if there is nothing there. Same reasoning as
+        // `KeychainVault.write`: deleting first means a failed add leaves nothing
+        // behind, and here that silently restarts somebody's trial.
+        let updated = SecItemUpdate(
+            query() as CFDictionary, [kSecValueData as String: value] as CFDictionary)
+        guard updated == errSecItemNotFound else { return }
         var item = query()
         item[kSecValueData as String] = value
-        // Not synchronised to iCloud, and readable only while the Mac is
-        // unlocked: it is a date, but it is this Mac's date.
+        // Not synchronised to iCloud: it is a date, but it is this Mac's date.
+        // On `kSecAttrAccessible` being inert in the legacy keychain, see the
+        // note in `KeychainVault.write`.
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         SecItemAdd(item as CFDictionary, nil)
     }

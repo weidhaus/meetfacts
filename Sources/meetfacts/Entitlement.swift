@@ -75,20 +75,35 @@ struct LicenceRecord: Codable, Equatable {
     /// days from here, computed on this Mac.
     var licenceCreated: Date
 
-    /// When Polar last answered `granted`. The grace window runs from here.
+    /// This Mac's clock at the moment Polar last answered `granted`. The grace
+    /// window runs from here.
+    ///
+    /// Deliberately this Mac's clock and not Polar's `last_validated_at`. The
+    /// grace window is a deadline, and an unauthenticated timestamp must never
+    /// set one: a single response carrying a date far in the future would pin
+    /// the window open forever, offline, surviving any later revocation.
     var lastValidated: Date
 
     /// When a validation was last *attempted*, successfully or not. Drives
     /// the seven-day cadence.
     var lastCheck: Date?
 
-    /// The latest instant this Mac has ever observed, never decreasing.
+    /// The latest instant this Mac has ever observed.
     ///
     /// Winding the clock back would otherwise reset the grace window every
     /// time, so the window is measured against this rather than against
-    /// `Date()`. A successful validation resets it to Polar's clock, which is
-    /// how a Mac whose clock was badly wrong gets back to normal.
+    /// `Date()`. It only ever moves forward while offline — but a successful
+    /// validation *resets* it, which is the only thing that repairs a Mac whose
+    /// clock jumped forward. Without that reset the gap between the anchor and
+    /// the last validation is the size of the jump, forever, and no number of
+    /// successful validations brings Pro back.
     var clockAnchor: Date
+
+    /// This Mac's clock when Polar first refused, or nil if it has not.
+    ///
+    /// A refusal is believed, but not on the strength of one response — see
+    /// `grantsPro`.
+    var refusedSince: Date?
 
     /// Polar's `expires_at`, if it sent one.
     ///
@@ -122,6 +137,7 @@ extension LicenceRecord {
             lastValidated: now,
             lastCheck: now,
             clockAnchor: now,
+            refusedSince: nil,
             expiresAt: validation.expiresAt,
             lastOutcome: .granted,
             lastError: nil)
@@ -148,19 +164,26 @@ extension LicenceRecord {
             customerEmail = validation.customerEmail
             licenceCreated = validation.licenceCreated
             expiresAt = validation.expiresAt
-            // Polar's clock in preference to this Mac's. It is the reason a
-            // Mac whose own clock is months out still gets a sane window.
-            lastValidated = validation.lastValidatedAt ?? now
-            observe(lastValidated)
+            // Both anchored to this Mac's clock, and the anchor *reset* rather
+            // than nudged forward. `observe` is monotonic, which is what stops
+            // a rollback buying grace — but applying it here would leave a Mac
+            // whose clock jumped forward stuck with the jump baked in and no
+            // way out. A successful validation is the one moment we know the
+            // licence is good, so it is the right moment to start over.
+            lastValidated = now
+            clockAnchor = now
+            refusedSince = nil
             lastOutcome = .granted
             lastError = nil
 
         case .refused(.notFound):
             lastOutcome = .revoked
+            if refusedSince == nil { refusedSince = now }
             lastError = nil
 
         case .refused(.forbidden):
             lastOutcome = .notActivated
+            if refusedSince == nil { refusedSince = now }
             lastError = nil
 
         case .unreachable(let why), .bug(let why):
@@ -181,6 +204,10 @@ extension LicenceRecord {
     /// wait out the rest of the week to get their app back.
     func isDueForCheck(now: Date, every days: Int = PolarConfig.revalidateEveryDays) -> Bool {
         if !grantsPro(now: now) { return true }
+        // An unconfirmed refusal still grants Pro, so the rule above would let
+        // it sit for a week. The whole point of the confirmation window is that
+        // the next launch settles it.
+        if refusedSince != nil { return true }
         guard let lastCheck else { return true }
         return Elapsed.days(from: lastCheck, to: max(now, clockAnchor)) >= days
     }
@@ -190,15 +217,41 @@ extension LicenceRecord {
         Elapsed.days(from: lastValidated, to: max(now, clockAnchor))
     }
 
+    /// Hours since Polar first refused, or nil if it has not.
+    func refusalAge(now: Date) -> Double? {
+        guard let refusedSince else { return nil }
+        return max(now, clockAnchor).timeIntervalSince(refusedSince) / 3_600
+    }
+
+    /// Whether the refusal has been seen for long enough to act on it.
+    func refusalIsConfirmed(
+        now: Date, within hours: Int = PolarConfig.refusalConfirmationHours
+    ) -> Bool {
+        guard let age = refusalAge(now: now) else { return false }
+        return age >= Double(hours)
+    }
+
     /// Whether this record, on its own, still buys Pro.
     func grantsPro(
         now: Date,
         accepted: Set<String> = PolarConfig.acceptedBenefitIDs,
         graceDays: Int = PolarConfig.graceDays
     ) -> Bool {
-        guard lastOutcome == .granted || lastOutcome == .unreachable else { return false }
         guard accepted.contains(benefitID) else { return false }
-        return offlineDays(now: now) < graceDays
+        guard offlineDays(now: now) < graceDays else { return false }
+
+        switch lastOutcome {
+        case .granted, .unreachable:
+            return true
+        case .revoked, .notActivated:
+            // A refusal removes Pro, but not on one response. A `403`/`404`
+            // that got this far looked like Polar, and usually was — but the
+            // cost of being wrong is asymmetric: a genuine revocation still
+            // bites within a day, while wrongly believing a single bad answer
+            // takes Pro off somebody who paid. `isDueForCheck` re-asks on the
+            // next launch, so confirming it costs nothing.
+            return !refusalIsConfirmed(now: now)
+        }
     }
 }
 
@@ -267,6 +320,23 @@ enum LicenceMessage {
     static let notActivated =
         "Polar will not accept this Mac's activation. If you removed it from your customer "
         + "portal, activate the key here again."
+
+    /// A refusal that has arrived but is not old enough to act on. Pro is still
+    /// on, and saying so is the point: the alternative is switching Pro off on
+    /// one answer that may have come from a proxy rather than from Polar.
+    static let refusalUnconfirmed =
+        "Polar did not accept this licence on the last check. Pro keeps working while Meetfacts "
+        + "confirms that — it re-checks every time it opens. If the answer is the same "
+        + "tomorrow, Pro will switch off and this will say why."
+
+    /// The activation worked and the keychain write did not. Says that the
+    /// activation has been spent, because the next thing this person does is
+    /// retry, and Polar counts every attempt against their limit.
+    static let couldNotSave =
+        "Your licence was accepted, but it could not be saved on this Mac, so Pro would be off "
+        + "again next time Meetfacts opens. That is usually a locked keychain — unlock it and "
+        + "activate again. This attempt has already used one of the key's activations, so if it "
+        + "keeps failing, remove this Mac from your Polar customer portal before retrying."
 
     static func graceExpired(lastGood: Date) -> String {
         "Pro is off because Meetfacts has not been able to reach Polar since "

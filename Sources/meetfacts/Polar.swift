@@ -16,9 +16,25 @@ import Foundation
 /// failure, TLS failure, timeout. It is kept apart from a status code because
 /// the two mean opposite things here: a status code is Polar's opinion about
 /// the licence, and no answer is no opinion.
+///
+/// The content type is carried because a status code on its own is not
+/// evidence of who sent it — see `PolarClient.isPolarRefusal`.
 enum PolarResponse: Equatable {
-    case http(status: Int, body: Data)
+    case http(status: Int, contentType: String?, body: Data)
     case unreachable(String)
+
+    /// An answer that claims to be JSON, which is the only shape Polar speaks.
+    static func json(_ status: Int, _ body: Data) -> PolarResponse {
+        .http(status: status, contentType: "application/json", body: body)
+    }
+
+    /// An answer from a middlebox: Cloudflare's block page, a captive portal,
+    /// a corporate proxy's "not on the allowlist". Never Polar.
+    static func html(_ status: Int, _ body: Data = Data("<html>blocked</html>".utf8))
+        -> PolarResponse
+    {
+        .http(status: status, contentType: "text/html; charset=UTF-8", body: body)
+    }
 }
 
 protocol PolarTransport: Sendable {
@@ -40,7 +56,10 @@ struct PolarURLSessionTransport: PolarTransport {
             guard let http = response as? HTTPURLResponse else {
                 return .unreachable("no HTTP response")
             }
-            return .http(status: http.statusCode, body: data)
+            return .http(
+                status: http.statusCode,
+                contentType: http.value(forHTTPHeaderField: "Content-Type"),
+                body: data)
         } catch {
             return .unreachable(error.localizedDescription)
         }
@@ -89,8 +108,12 @@ struct PolarValidation: Equatable {
     /// Polar's own expiry. Read only so it can be complained about — see
     /// `LicenceRecord.expiresAt`.
     let expiresAt: Date?
-    /// Polar's clock, which is the one worth trusting.
-    let lastValidatedAt: Date?
+
+    // `last_validated_at` is deliberately not read. It is an unauthenticated
+    // timestamp, and the grace window is a deadline: one response carrying a
+    // date in 2099 would pin the window open forever and survive revocation.
+    // The window is measured against this Mac's own clock instead — see
+    // `LicenceRecord.apply`.
 }
 
 // MARK: - Client
@@ -119,7 +142,7 @@ struct PolarClient {
         switch await transport.post(PolarConfig.activateURL, body: encoded) {
         case .unreachable(let why):
             return .unreachable(why)
-        case .http(let status, let data):
+        case .http(let status, let contentType, let data):
             switch status {
             case 200, 201:
                 guard let object = try? JSONSerialization.jsonObject(with: data)
@@ -127,8 +150,11 @@ struct PolarClient {
                     let id = object["id"] as? String, !id.isEmpty
                 else { return .unreachable("Polar's answer could not be read") }
                 return .activated(activationID: id)
-            case 403: return .refused(.forbidden)
-            case 404: return .refused(.notFound)
+            case 403, 404:
+                guard Self.isPolarRefusal(contentType: contentType, body: data) else {
+                    return .unreachable(Self.notFromPolar(status))
+                }
+                return .refused(status == 403 ? .forbidden : .notFound)
             default: return .unreachable("Polar answered \(status)")
             }
         }
@@ -139,6 +165,10 @@ struct PolarClient {
         let body: [String: Any] = [
             "key": key,
             "organization_id": organizationID,
+            // Never make this conditional. Polar accepts `activation_id` as
+            // optional, and omitting it turns a per-Mac activation check into
+            // "anyone holding the key string" — which silently deletes the
+            // activation limit without changing a single line of this file.
             "activation_id": activationID,
         ]
         guard let encoded = try? JSONSerialization.data(withJSONObject: body) else {
@@ -148,7 +178,7 @@ struct PolarClient {
         switch await transport.post(PolarConfig.validateURL, body: encoded) {
         case .unreachable(let why):
             return .unreachable(why)
-        case .http(let status, let data):
+        case .http(let status, let contentType, let data):
             switch status {
             case 200:
                 guard let parsed = Self.validation(from: data) else {
@@ -157,11 +187,40 @@ struct PolarClient {
                 return .granted(parsed)
             case 400:
                 return .bug("Polar rejected the request body (400). We send no usage increment.")
-            case 403: return .refused(.forbidden)
-            case 404: return .refused(.notFound)
+            case 403, 404:
+                guard Self.isPolarRefusal(contentType: contentType, body: data) else {
+                    return .unreachable(Self.notFromPolar(status))
+                }
+                return .refused(status == 403 ? .forbidden : .notFound)
             default: return .unreachable("Polar answered \(status)")
             }
         }
+    }
+
+    /// Whether a `403`/`404` is Polar talking about the licence, or a
+    /// middlebox talking about the network.
+    ///
+    /// A status code is not authenticated and not necessarily Polar's.
+    /// `api.polar.sh` sits behind Cloudflare, which answers `403` with an HTML
+    /// page for WAF rules, rate limiting, IP reputation and error 1020 —
+    /// routinely, to real people on a VPN, on Tor, behind shared corporate NAT
+    /// or on a grubby ISP range. A TLS-inspecting corporate proxy answers `403`
+    /// or `404` for "domain not on the allowlist". None of those is Polar
+    /// saying anything about a licence, and believing them takes Pro away from
+    /// somebody who paid for it, on a bad network, with no attacker involved.
+    ///
+    /// So a refusal has to look like Polar: a JSON content type and a body
+    /// with an error object in it, which is what Polar's API actually returns.
+    /// Anything else is an outage, and outages fail soft.
+    static func isPolarRefusal(contentType: String?, body: Data) -> Bool {
+        guard contentType?.lowercased().contains("application/json") == true,
+            let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        else { return false }
+        return object["error"] != nil || object["detail"] != nil
+    }
+
+    static func notFromPolar(_ status: Int) -> String {
+        "something between this Mac and Polar answered \(status) instead of Polar"
     }
 
     /// Exactly what an activation puts on the wire, in the order the licence
@@ -205,8 +264,7 @@ struct PolarClient {
             customerName: customer?["name"] as? String ?? "",
             customerEmail: customer?["email"] as? String ?? "",
             licenceCreated: created,
-            expiresAt: instant(object["expires_at"]),
-            lastValidatedAt: instant(object["last_validated_at"]))
+            expiresAt: instant(object["expires_at"]))
     }
 
     /// An RFC 3339 instant, with or without fractional seconds. Polar sends

@@ -16,6 +16,14 @@ struct LicencePane: View {
     @State private var record: LicenceRecord? = LicenceStore.record()
     @State private var diagnostics: [String] = LicenceStore.diagnostics()
     @State private var typed = ""
+    /// Pre-filled with the Mac's name, and editable.
+    ///
+    /// The Mac's name is the right default — it is the only value that makes the
+    /// entry in somebody's customer portal recognisable, which is the whole
+    /// reason to send a label at all. But it is usually a person's name, and
+    /// this is the one piece of personal data the activation puts on the wire,
+    /// so it should be a name they chose rather than one taken from them.
+    @State private var label = PolarConfig.deviceLabel
     @State private var failure: String?
     @State private var busy = false
     @State private var showingDisclosure = false
@@ -118,6 +126,23 @@ struct LicencePane: View {
                 .font(.system(size: 12).monospaced())
                 .disabled(busy)
 
+            // Always visible, never behind the toggle below. This is the one
+            // field in the request that is personal data, and a disclosure a
+            // user can activate without ever having opened is not a disclosure.
+            HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
+                Text("This Mac")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+                    .frame(width: 92, alignment: .leading)
+                TextField("This Mac", text: $label)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .disabled(busy)
+            }
+            note(
+                "Sent to Polar so you can recognise this Mac in your customer portal, and "
+                    + "deactivate it there. Change it to anything you like.")
+
             DisclosureGroup(isExpanded: $showingDisclosure) {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(disclosureRows, id: \.0) { field in
@@ -156,9 +181,16 @@ struct LicencePane: View {
     private var disclosureRows: [(String, String)] {
         PolarClient.disclosure(
             key: typed.trimmingCharacters(in: .whitespacesAndNewlines),
-            label: PolarConfig.deviceLabel,
+            label: sendableLabel,
             app: LicenceStore.product,
             version: PolarConfig.appVersion)
+    }
+
+    /// What actually goes in the `label` field. An emptied box falls back to the
+    /// Mac's name rather than sending nothing, so the portal entry stays useful.
+    private var sendableLabel: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? PolarConfig.deviceLabel : trimmed
     }
 
     // MARK: - An installed licence
@@ -240,10 +272,11 @@ struct LicencePane: View {
 
     private func activate() {
         let key = typed
+        let label = sendableLabel
         busy = true
         failure = nil
         Task {
-            let result = await LicenceStore.activate(key: key)
+            let result = await LicenceStore.activate(key: key, label: label)
             await MainActor.run {
                 switch result {
                 case .success: typed = ""
