@@ -1,6 +1,6 @@
 # Licensing
 
-30 September 2026 · covers holdfn and meetfacts · supersedes the offline
+30 September 2026 · covers meetfacts and holdfn · supersedes the offline
 signed-licence format described here before (WEI-68).
 
 A licence is a **Polar licence key**. The app activates it against Polar's
@@ -35,8 +35,9 @@ POST https://api.polar.sh/v1/customer-portal/license-keys/activate
 | Answer | What the app does |
 |---|---|
 | `200` | Stores `id` as the activation id, then validates immediately to fill in the rest. |
-| `403` | Refused. Could be revoked, disabled, expired, unsupported, **or the activation limit**; Polar does not say which, so the message covers the likely case (limit reached) without asserting it. |
-| `404` | "Polar does not recognise that key." |
+| `403` **with a Polar JSON error body** | Refused. Could be revoked, disabled, expired, unsupported, **or the activation limit**; Polar does not say which, so the message covers the likely case (limit reached) without asserting it. |
+| `404` **with a Polar JSON error body** | "Polar does not recognise that key." |
+| `403`/`404` with anything else | An outage — see [Who sent that refusal?](#who-sent-that-refusal) |
 | anything else / no answer | Treated as an outage. Nothing is stored and nothing changes. |
 
 ### Validate — about once a week
@@ -48,9 +49,10 @@ POST https://api.polar.sh/v1/customer-portal/license-keys/validate
 
 | Answer | What the app does |
 |---|---|
-| `200` + `status: granted` | Pro, if `benefit_id` is one this build accepts. Refreshes the customer, the licence's `created_at` and the last-good date from Polar's clock. |
-| `404` | Revoked. One code covers revocation, refund, disablement *and* a stale activation, so the message names both. Pro comes off. Sticky: a later outage does not undo it. |
-| `403` | This Mac's activation is not accepted. Pro comes off. |
+| `200` + `status: granted` | Pro, if `benefit_id` is one this build accepts. Refreshes the customer and the licence's `created_at`, and resets the last-good date and the clock anchor to **this Mac's** clock. |
+| `404` **with a Polar JSON error body** | Revoked. One code covers revocation, refund, disablement *and* a stale activation, so the message names both. Pro comes off once the refusal is confirmed. Sticky: a later outage does not undo it. |
+| `403` **with a Polar JSON error body** | This Mac's activation is not accepted. Same confirmation window. |
+| `403`/`404` with anything else | An outage — see [Who sent that refusal?](#who-sent-that-refusal) |
 | `400` | Unreachable in principle — we never send `increment_usage`. Reported as our bug and treated as an outage. |
 | `5xx`, timeout, DNS failure, unparseable body | An outage. **The entitlement does not change.** |
 
@@ -71,10 +73,16 @@ non-null value is a misconfigured product on our side: the app surfaces it as
 a diagnostic and leaves the entitlement alone. No Polar setting gets to
 silently end a perpetual licence somebody paid for.
 
+**Polar's `last_validated_at` is not read at all.** It is an unauthenticated
+timestamp and the grace window is a deadline, so believing it let one response
+dated far in the future pin the window open forever — offline, surviving any
+later revocation. The window is measured against this Mac's own clock instead.
+
 ## The rules the gate obeys
 
-1. **Fail soft.** Only an explicit `404` or `403` removes Pro. An outage at
-   Polar must never take Pro from somebody who paid.
+1. **Fail soft.** Only a `404` or `403` *that came from Polar* removes Pro,
+   and only after it has been seen for `PolarConfig.refusalConfirmationHours`
+   (48h). An outage at Polar must never take Pro from somebody who paid.
 2. **Offline grace: 30 days** from the last successful validation
    (`PolarConfig.graceDays`, one constant — changing it is a one-line edit,
    pending the owner's answer on WEI-2). Past it, the app degrades to free
@@ -82,7 +90,9 @@ silently end a perpetual licence somebody paid for.
 3. **Re-check at most once every 7 days** (`PolarConfig.revalidateEveryDays`),
    on launch, on a detached task. Never per feature use. The exception is a
    licence that is already not granting Pro — revoked, or out of grace — which
-   is re-checked at the next opportunity so that reconnecting fixes it.
+   is re-checked at the next opportunity so that reconnecting fixes it. An
+   outstanding refusal is also re-checked every launch, which is what makes the
+   confirmation window cost nothing.
 4. **Never block the UI.** 10-second timeout, background task, the pane
    renders the cached entitlement immediately.
 5. **`lapsed` still permits everything.** A licence past its update year keeps
@@ -99,15 +109,46 @@ at midnight, so calendar days were never the intent. One function, used for
 both, so they cannot disagree (WEI-46).
 
 The record carries a **clock anchor**: the latest instant this Mac has ever
-observed, never decreasing. Grace is measured against `max(now, anchor)`, so
-winding the clock back does not hand out more grace. A successful validation
-resets the anchor to Polar's clock, which is how a Mac whose own clock was
-badly wrong recovers.
+observed. Grace is measured against `max(now, anchor)`, so winding the clock
+back does not hand out more grace.
+
+While offline the anchor only moves forward. A **successful validation resets
+it**, along with the last-good date, to this Mac's clock at that moment. That
+reset is load-bearing: without it the anchor only ever rose, so a forward jump
+left the gap between the anchor and the last validation stuck at the size of
+the jump *forever*, and no number of successful validations brought Pro back. A
+dead RTC battery or a restored VM snapshot dropped a paying customer to free
+until real time caught up (WEI-71, finding 1).
 
 *Known limit:* a large **forward** clock jump on a Mac that is then
-permanently offline can end the grace window early. One successful validation
-repairs it. Accepted rather than solved — the alternative is a trusted local
-clock, which does not exist.
+permanently offline still ends the grace window early. One successful
+validation repairs it. Accepted rather than solved — the alternative is a
+trusted local clock, which does not exist. The trial is still measured against
+raw `now`, so winding the clock back does extend the *trial* even though it
+cannot extend licence grace; inconsistent, but trial abuse costs a sale that
+was probably never coming.
+
+## Who sent that refusal?
+
+A status code is not authenticated and not necessarily Polar's. `api.polar.sh`
+sits behind Cloudflare, which answers `403` with an **HTML** page for WAF
+rules, rate limiting, IP reputation and error 1020 — routinely, to real people
+on a VPN, on Tor, behind shared corporate NAT or on a grubby ISP range. A
+TLS-inspecting corporate proxy answers `403` or `404` for "domain not on the
+allowlist". None of those is Polar saying anything about a licence.
+
+So `PolarClient.isPolarRefusal` only honours a `403`/`404` when the answer
+looks like Polar: a JSON content type **and** a body carrying an `error` or
+`detail` object. Anything else becomes `.unreachable`, which fails soft and
+spends grace instead of removing Pro (WEI-71, finding 2).
+
+On top of that, a refusal that *does* look like Polar's has to persist for
+`PolarConfig.refusalConfirmationHours` before Pro actually goes off, re-checked
+on every launch. The costs are lopsided: believing one bad answer takes Pro
+from somebody who paid, while waiting a day to believe it costs a refunded
+customer one more day of an app they have stopped paying for. During the window
+the pane says the last check was not accepted and that Pro is still on, so
+nothing happens silently.
 
 ## The local cache
 
@@ -119,6 +160,21 @@ truncated write and a hand edit. It would not survive somebody who found the
 salt in the binary. Nothing stored on a machine its owner controls is a
 defence; the defence is that Polar gets asked again every week. Do not spend
 more here.
+
+`write` **updates in place** and only adds when there is nothing to update. It
+used to delete and then add, so a failed add — locked keychain, declined
+prompt, `errSecInteractionNotAllowed` — destroyed the licence it was replacing
+and left the user on the free tier with nothing on screen explaining why. Never
+delete a record you have not replaced. `activate` checks the write result
+rather than discarding it, because reporting success while storing nothing also
+spent one of the key's activations at Polar.
+
+`kSecAttrAccessible` is set for intent only. macOS honours it for
+data-protection keychain items, and without `kSecUseDataProtectionKeychain`
+(which needs the keychain-access-group entitlement, and hides existing items)
+the item lands in the legacy keychain and the attribute is inert. Not worth the
+entitlement work for a licence key — so nothing here promises anything about
+lock state.
 
 Storage goes through the `LicenceVault` protocol. The app uses
 `KeychainVault`; the selftest uses an in-memory one, because `SecItemAdd`
@@ -143,7 +199,7 @@ Everything that has to change when the Polar products exist is in one file,
 `Sources/<app>/PolarConfig.swift`:
 
 - `organizationID`
-- `holdfnBenefitID`, `meetfactsBenefitID`, `bundleBenefitID`
+- `meetfactsBenefitID`, `holdfnBenefitID`, `bundleBenefitID`
 - `acceptedBenefitIDs` — this app's own plus the bundle's
 
 They currently hold `REPLACE-ME-…` placeholders. `PolarConfig.isConfigured`
@@ -166,6 +222,19 @@ boundary at 29 and 31 days, an unaccepted benefit, the bundle benefit, a clock
 wound back 60 days, a non-null `expires_at`, and the exact field set of both
 request bodies.
 
+Since WEI-71 it also covers: a Cloudflare HTML `403`/`404` and a `403` with no
+content type (all outages, none recorded as a refusal); the 48-hour refusal
+confirmation window and a good answer clearing it; a clock three years ahead
+repaired by one successful validation; a `last_validated_at` a century out
+changing nothing; a keychain write that fails not being reported as an
+activation; and a background refresh not overwriting a licence activated while
+it was on the network.
+
+Each of those was checked against the unfixed code first — mutate the fix back
+and the named check goes red. The one exception is the keychain
+delete-before-add: its happy path is identical either way, so it is covered
+structurally rather than by a red test.
+
 `--only keychainVault` covers the real keychain round trip. It needs a Mac
 with a login keychain and hangs without one, which is why it is a section of
 its own.
@@ -183,3 +252,9 @@ its own.
   Polar.
 - **A long Polar outage** — nobody notices for 30 days, then everybody
   degrades to free at once.
+- **Polar changing its error-body shape** — `isPolarRefusal` stops recognising
+  a genuine refusal, so revocations become outages and a revoked licence keeps
+  working for the length of the grace window. Fails in the generous direction,
+  but it is a real way for the gate to stop gating.
+- **A middlebox that answers `403` with a Polar-shaped JSON error** — would be
+  believed. Two launches 48 hours apart are needed, so it has to be persistent.

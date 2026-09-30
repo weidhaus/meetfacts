@@ -68,8 +68,21 @@ enum LicenceEnvelope {
 /// The real vault: one keychain item, sealed.
 struct KeychainVault: LicenceVault {
     /// Overridable so nothing in a test can reach the real licence.
-    var service: String = ProcessInfo.processInfo.environment["MEETFACTS_LICENCE_SERVICE"]
-        ?? "com.meetfacts.Meetfacts.licence"
+    ///
+    /// DEBUG only. An environment variable that redirects where the licence is
+    /// read from and written to has no business in a shipped build: it is
+    /// harmless while this is a plain user-level app, and stops being harmless
+    /// the day one gains a login item or a privileged helper.
+    var service: String = {
+        #if DEBUG
+            if let override = ProcessInfo.processInfo.environment["MEETFACTS_LICENCE_SERVICE"],
+                !override.isEmpty
+            {
+                return override
+            }
+        #endif
+        return "com.meetfacts.Meetfacts.licence"
+    }()
 
     func read() -> LicenceRecord? {
         var lookup = query
@@ -85,13 +98,30 @@ struct KeychainVault: LicenceVault {
     @discardableResult
     func write(_ record: LicenceRecord) -> Bool {
         guard let sealed = LicenceEnvelope.seal(record) else { return false }
-        // Delete first: SecItemAdd fails with errSecDuplicateItem rather than
-        // replacing, and an update-or-add dance is two more failure modes.
-        SecItemDelete(query as CFDictionary)
+        // Update in place, and add only when there is nothing to update.
+        //
+        // This used to delete and then add, which destroyed the licence
+        // outright whenever the add failed — a locked keychain, a declined
+        // prompt, errSecInteractionNotAllowed. The record was already gone by
+        // then, so the user landed on the free tier with no key stored and
+        // nothing on screen explaining why. Never delete a record you have not
+        // replaced.
+        let updated = SecItemUpdate(
+            query as CFDictionary, [kSecValueData as String: sealed] as CFDictionary)
+        if updated == errSecSuccess { return true }
+        guard updated == errSecItemNotFound else { return false }
+
         var item = query
         item[kSecValueData as String] = sealed
-        // Not synchronised to iCloud, and readable only while the Mac is
-        // unlocked. An activation belongs to this Mac.
+        // Not synchronised to iCloud: an activation is a fact about *this* Mac,
+        // and syncing it to a second one would make validate 404 on both.
+        //
+        // `kSecAttrAccessible` is set for intent, but note that macOS only
+        // honours it for data-protection keychain items — without
+        // `kSecUseDataProtectionKeychain` (which needs the keychain-access-group
+        // entitlement and hides existing items) this lands in the legacy
+        // keychain and the attribute is inert. Not worth the entitlement work
+        // for a licence key, so this promises nothing about lock state.
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
@@ -172,8 +202,16 @@ enum LicenceStore {
         var lines: [String] = []
 
         switch stored.lastOutcome {
-        case .revoked: lines.append(LicenceMessage.revoked)
-        case .notActivated: lines.append(LicenceMessage.notActivated)
+        case .revoked, .notActivated:
+            // While the refusal is unconfirmed Pro is still on, so saying it was
+            // revoked would be both alarming and possibly wrong.
+            if !stored.refusalIsConfirmed(now: now) {
+                lines.append(LicenceMessage.refusalUnconfirmed)
+            } else {
+                lines.append(
+                    stored.lastOutcome == .revoked
+                        ? LicenceMessage.revoked : LicenceMessage.notActivated)
+            }
         case .granted, .unreachable:
             if !PolarConfig.acceptedBenefitIDs.contains(stored.benefitID) {
                 lines.append(LicenceMessage.unrecognisedBenefit)
@@ -263,7 +301,13 @@ enum LicenceStore {
             guard PolarConfig.acceptedBenefitIDs.contains(stored.benefitID) else {
                 return .failure(.refused(LicenceMessage.unrecognisedBenefit))
             }
-            vault.write(stored)
+            // Checked, not discarded. Reporting success on a write that failed
+            // told the user they were activated while storing nothing — and the
+            // activation had already been spent against their limit, so the
+            // obvious response of pasting the key again burned another one.
+            guard vault.write(stored) else {
+                return .failure(.refused(LicenceMessage.couldNotSave))
+            }
             return .success(stored)
         case .refused(.notFound): return .failure(.refused(LicenceMessage.revoked))
         case .refused(.forbidden): return .failure(.refused(LicenceMessage.notActivated))
@@ -284,9 +328,10 @@ enum LicenceStore {
         now: Date = Date(),
         force: Bool = false
     ) async -> Entitlement {
-        guard var stored = vault.read() else {
+        guard let before = vault.read() else {
             return Entitlement.resolve(record: nil, trialStarted: Trial.started(), now: now)
         }
+        var stored = before
 
         // The anchor moves whether or not a check happens, so a Mac simply
         // switched off for a month still spends that month of grace.
@@ -296,7 +341,20 @@ enum LicenceStore {
             let result = await client.validate(key: stored.key, activationID: stored.activationID)
             stored.apply(result, now: now)
         }
-        vault.write(stored)
+
+        // Re-read before writing. This function can spend ten seconds on the
+        // network, and `activate` may have stored a different licence in that
+        // window — a background refresh that wrote `before` back on top of it
+        // would undo the activation the user just performed, revoked state and
+        // all. One narrow check rather than a lock, because these are the only
+        // two writers; if a third ever appears, put them behind one gate.
+        let current = vault.read()
+        guard current?.activationID == before.activationID else {
+            return Entitlement.resolve(record: current, trialStarted: Trial.started(), now: now)
+        }
+        // Only write when something actually moved: a keychain write that does
+        // not need to happen is a failure mode that does not need to exist.
+        if stored != before { vault.write(stored) }
         return Entitlement.resolve(record: stored, trialStarted: Trial.started(), now: now)
     }
 

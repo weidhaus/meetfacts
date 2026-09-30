@@ -215,6 +215,18 @@ struct SelfTest: ParsableCommand {
         }
     }
 
+    /// A stub that lets something else happen mid-request, which is the only
+    /// way to reach the window `refreshIfDue` spends on the network.
+    private struct RacingStub: PolarTransport {
+        var answers: [String: PolarResponse]
+        let duringCall: @Sendable () -> Void
+
+        func post(_ url: URL, body: Data) async -> PolarResponse {
+            duringCall()
+            return answers[url.lastPathComponent] ?? .unreachable("no stub")
+        }
+    }
+
     /// What actually went on the wire. The point of this is requirement 9:
     /// the key, the organisation, the activation, the app and a device label,
     /// and demonstrably nothing else.
@@ -298,13 +310,14 @@ struct SelfTest: ParsableCommand {
             "id": id, "license_key_id": "LK-1", "label": "Test Mac",
             "created_at": stamp(t0), "meta": ["app": "meetfacts", "version": "0.0.0"],
         ]
-        return .http(status: 200, body: json(object))
+        return .json(200, json(object))
     }
 
     private static func grantedBody(
         benefit: String = PolarConfig.meetfactsBenefitID,
         created: Date = t0,
-        expires: Date? = nil
+        expires: Date? = nil,
+        lastValidatedAt: Date? = nil
     ) -> PolarResponse {
         var object: [String: Any] = [
             "status": "granted",
@@ -313,7 +326,41 @@ struct SelfTest: ParsableCommand {
             "customer": ["name": "Test Buyer", "email": "test@example.com"],
         ]
         if let expires { object["expires_at"] = stamp(expires) }
-        return .http(status: 200, body: json(object))
+        if let lastValidatedAt { object["last_validated_at"] = stamp(lastValidatedAt) }
+        return .json(200, json(object))
+    }
+
+    /// A refusal shaped the way Polar actually shapes one: JSON, with an error
+    /// object in it. Anything that does not look like this is a middlebox.
+    private static func refusalBody(_ status: Int) -> PolarResponse {
+        .json(status, json(["error": "ResourceNotFound", "detail": "License key not found."]))
+    }
+
+    /// A vault that will not keep anything, and remembers what was already in it.
+    ///
+    /// `SecItemAdd` fails for reasons that have nothing to do with the licence —
+    /// a locked keychain, a declined prompt — and every one of them used to be
+    /// reported to the user as a successful activation.
+    private final class FailingVault: LicenceVault, @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: LicenceRecord?
+
+        init(holding record: LicenceRecord? = nil) { stored = record }
+
+        func read() -> LicenceRecord? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+
+        @discardableResult
+        func write(_ record: LicenceRecord) -> Bool { false }
+
+        func clear() {
+            lock.lock()
+            defer { lock.unlock() }
+            stored = nil
+        }
     }
 
     private static func json(_ object: [String: Any]) -> Data {
@@ -348,18 +395,18 @@ struct SelfTest: ParsableCommand {
     /// A record in the state a working, freshly activated licence leaves.
     private func grantedRecord(
         benefit: String = PolarConfig.meetfactsBenefitID, created: Date = SelfTest.t0,
-        expires: Date? = nil
+        expires: Date? = nil, now: Date = SelfTest.t0
     ) -> LicenceRecord {
         let validation = PolarClient.validation(
             from: {
-                guard case .http(_, let body) = SelfTest.grantedBody(
+                guard case .http(_, _, let body) = SelfTest.grantedBody(
                     benefit: benefit, created: created, expires: expires)
                 else { return Data() }
                 return body
             }())!
         return LicenceRecord.make(
             key: SelfTest.testKey, activationID: "ACT-0001", validation: validation,
-            now: SelfTest.t0)
+            now: now)
     }
 
     /// Activation, validation and everything either of them can answer.
@@ -407,7 +454,7 @@ struct SelfTest: ParsableCommand {
             "and never a usage increment")
 
         print("\nPolar refusals")
-        switch activateWithStub(["activate": .http(status: 403, body: Data())], into: vault) {
+        switch activateWithStub(["activate": SelfTest.refusalBody(403)], into: vault) {
         case .success: c.expect("activated", "refused", "a 403 on activate is refused")
         case .failure(let problem):
             c.expect(
@@ -421,13 +468,43 @@ struct SelfTest: ParsableCommand {
                 "without asserting a cause a 403 cannot tell us")
         }
 
-        switch activateWithStub(["activate": .http(status: 404, body: Data())], into: vault) {
+        switch activateWithStub(["activate": SelfTest.refusalBody(404)], into: vault) {
         case .success: c.expect("activated", "refused", "a 404 on activate is refused")
         case .failure(let problem):
             c.expect(
                 problem.message.contains("does not recognise that key"), true,
                 "a 404 on activate says the key is not known, not that it is used up")
         }
+
+        print("\nA refusal has to be Polar's")
+        // api.polar.sh is behind Cloudflare, which answers 403 with an HTML
+        // block page for WAF rules, rate limiting and IP reputation — and a
+        // TLS-inspecting corporate proxy answers 403 or 404 for "not on the
+        // allowlist". A status code is not authenticated, so none of those is
+        // Polar saying anything about a licence.
+        for status in [403, 404] {
+            switch activateWithStub(["activate": .html(status)], into: vault) {
+            case .success:
+                c.expect("activated", "an outage", "an HTML \(status) is not an activation")
+            case .failure(let problem):
+                c.expect(
+                    problem, .unreachable(
+                        LicenceStore.couldNotReach(PolarClient.notFromPolar(status))),
+                    "an HTML \(status) on activate is an outage, not a refusal")
+            }
+        }
+        c.expect(
+            PolarClient.isPolarRefusal(
+                contentType: "application/json",
+                body: Data(#"{"error":"NotPermitted"}"#.utf8)), true,
+            "a JSON body with an error object is Polar refusing")
+        c.expect(
+            PolarClient.isPolarRefusal(
+                contentType: "text/html", body: Data("<html>error 1020</html>".utf8)), false,
+            "a Cloudflare block page is not")
+        c.expect(
+            PolarClient.isPolarRefusal(contentType: "application/json", body: Data()), false,
+            "and neither is a JSON content type with nothing in it")
 
         switch activateWithStub(
             ["activate": .unreachable("nodename nor servname provided")], into: vault)
@@ -453,45 +530,73 @@ struct SelfTest: ParsableCommand {
             "a build with placeholder Polar ids refuses locally instead of blaming the key")
 
         print("\nRevocation")
+        let confirmed = t0 + 3 * day  // past PolarConfig.refusalConfirmationHours
         var revoked = grantedRecord()
-        revoked.apply(validateWithStub(.http(status: 404, body: Data())), now: t0 + day)
+        revoked.apply(validateWithStub(SelfTest.refusalBody(404)), now: t0)
         c.expect(revoked.lastOutcome, .revoked, "a 404 on validate is a revocation")
         c.expect(
-            Entitlement.resolve(record: revoked, trialStarted: nil, now: t0 + day), .free,
-            "and Pro is removed")
+            Entitlement.resolve(record: revoked, trialStarted: nil, now: confirmed), .free,
+            "and Pro is removed once it has been seen for longer than an hour of bad networking")
         c.expect(
-            LicenceStore.diagnostics(for: revoked, now: t0 + day).first?.contains("revoked")
+            LicenceStore.diagnostics(for: revoked, now: confirmed).first?.contains("revoked")
                 ?? false, true,
             "the message names revocation")
         c.expect(
-            LicenceStore.diagnostics(for: revoked, now: t0 + day).first?.contains("activation was removed")
-                ?? false, true,
+            LicenceStore.diagnostics(for: revoked, now: confirmed).first?
+                .contains("activation was removed") ?? false, true,
             "and the other thing a 404 means, since one code covers both")
+
+        // The other half of the same fix. One bad answer must not be enough,
+        // because the answer may not have come from Polar at all.
+        c.expect(
+            Entitlement.resolve(record: revoked, trialStarted: nil, now: t0 + 3_600), .pro,
+            "an hour after a single refusal Pro is still on, pending confirmation")
+        c.expect(
+            LicenceStore.diagnostics(for: revoked, now: t0 + 3_600).first?
+                .contains("keeps working while") ?? false, true,
+            "and the message says that rather than announcing a revocation it cannot be sure of")
+        c.expect(
+            revoked.isDueForCheck(now: t0 + 3_600), true,
+            "an outstanding refusal is re-checked at the next launch, not next week")
+        var recovered = revoked
+        recovered.apply(validateWithStub(SelfTest.grantedBody()), now: t0 + 3_600)
+        c.expect(recovered.refusedSince, nil, "a good answer clears the refusal outright")
+        c.expect(
+            Entitlement.resolve(record: recovered, trialStarted: nil, now: t0 + 3_600), .pro,
+            "so a false refusal costs nothing at all")
 
         var afterOutage = revoked
         afterOutage.apply(validateWithStub(.unreachable("offline")), now: t0 + 2 * day)
         c.expect(
             afterOutage.lastOutcome, .revoked,
             "an outage after a revocation does not hand Pro back")
+        c.expect(
+            Entitlement.resolve(record: afterOutage, trialStarted: nil, now: confirmed), .free,
+            "and cannot stretch the confirmation window either")
 
         var forbidden = grantedRecord()
-        forbidden.apply(validateWithStub(.http(status: 403, body: Data())), now: t0 + day)
+        forbidden.apply(validateWithStub(SelfTest.refusalBody(403)), now: t0)
         c.expect(forbidden.lastOutcome, .notActivated, "a 403 on validate is a lost activation")
         c.expect(
-            Entitlement.resolve(record: forbidden, trialStarted: nil, now: t0 + day), .free,
+            Entitlement.resolve(record: forbidden, trialStarted: nil, now: confirmed), .free,
             "and Pro is removed")
 
         print("\nFail soft")
         // Requirement 3. Only an explicit 404 or 403 revokes Pro: an outage
         // at Polar must never take Pro away from somebody who paid.
         let outages: [(String, PolarResponse)] = [
-            ("a 500", .http(status: 500, body: Data("upstream boom".utf8))),
-            ("a 502", .http(status: 502, body: Data())),
+            ("a 500", .json(500, Data("upstream boom".utf8))),
+            ("a 502", .json(502, Data())),
             ("a timeout", .unreachable("The request timed out.")),
             ("a DNS failure", .unreachable("A server with the specified hostname could not be found.")),
-            ("a malformed body", .http(status: 200, body: Data("{not json".utf8))),
-            ("an empty body", .http(status: 200, body: Data())),
-            ("a 400 we should never see", .http(status: 400, body: Data())),
+            ("a malformed body", .json(200, Data("{not json".utf8))),
+            ("an empty body", .json(200, Data())),
+            ("a 400 we should never see", .json(400, Data())),
+            // The ones that used to revoke Pro on a single response.
+            ("a Cloudflare 403 block page", .html(403, Data("error 1020".utf8))),
+            ("a proxy's HTML 404", .html(404)),
+            ("a 403 with no content type at all", .http(status: 403, contentType: nil, body: Data())),
+            ("a 403 carrying JSON that is not an error", .json(403, Data(#"{"ok":true}"#.utf8))),
         ]
         let good = grantedRecord()
         for (label, response) in outages {
@@ -503,9 +608,17 @@ struct SelfTest: ParsableCommand {
             c.expect(
                 record.lastValidated, good.lastValidated,
                 "\(label) does not move the last-good date")
+            // Asserted separately from the entitlement, because the refusal
+            // confirmation window would otherwise hide a wrong answer here: a
+            // response recorded as a refusal still grants Pro for 48 hours, so
+            // checking only the entitlement cannot tell "treated as an outage"
+            // apart from "treated as a refusal we have not acted on yet".
+            c.expect(
+                record.refusedSince, nil,
+                "\(label) is not recorded as a refusal at all")
         }
         c.expect(
-            validateWithStub(.http(status: 400, body: Data())),
+            validateWithStub(.json(400, Data())),
             .bug("Polar rejected the request body (400). We send no usage increment."),
             "a 400 is reported as our bug, because we never send increment_usage")
 
@@ -545,6 +658,46 @@ struct SelfTest: ParsableCommand {
         c.expect(
             Elapsed.days(from: t0, to: t0 + 30 * day), 30,
             "days are counted in real time, so a span across a DST change is not a day out")
+
+        // The forward direction, which is the one that used to be unrepairable:
+        // the anchor only ever moved up, so a dead RTC battery or a restored VM
+        // snapshot left the gap between the anchor and the last validation stuck
+        // at the size of the jump, and no number of successful validations
+        // brought Pro back.
+        let threeYears = 1_095 * day
+        var jumped = good
+        jumped.observe(t0 + threeYears)
+        c.expect(
+            jumped.grantsPro(now: t0 + threeYears), false,
+            "a clock three years ahead does end the grace window")
+        jumped.apply(validateWithStub(SelfTest.grantedBody()), now: t0 + 10 * day)
+        c.expect(
+            jumped.clockAnchor, jumped.lastValidated,
+            "but one successful validation resets the anchor rather than nudging it")
+        c.expect(
+            jumped.grantsPro(now: t0 + 10 * day), true,
+            "so the licence comes back, which is what this file has always claimed")
+        c.expect(
+            Entitlement.resolve(record: jumped, trialStarted: nil, now: t0 + 10 * day), .pro,
+            "and Pro with it")
+
+        // And the mirror image: Polar's own `last_validated_at` is not read,
+        // because it is unauthenticated and the grace window is a deadline. One
+        // response dated far in the future used to pin the window open forever,
+        // offline, surviving revocation.
+        var forged = grantedRecord()
+        forged.apply(
+            validateWithStub(SelfTest.grantedBody(lastValidatedAt: t0 + 36_500 * day)),
+            now: t0)
+        c.expect(
+            forged.lastValidated, t0,
+            "a last_validated_at a hundred years out does not become the last-good date")
+        c.expect(
+            forged.grantsPro(now: t0 + 31 * day), false,
+            "so the grace window still ends on schedule")
+        c.expect(
+            Entitlement.resolve(record: forged, trialStarted: nil, now: t0 + 3_650 * day), .free,
+            "and ten years offline is not Pro, however the response was dated")
 
         print("\nWhich benefits count")
         c.expect(
@@ -622,6 +775,61 @@ struct SelfTest: ParsableCommand {
             c.expect("no bytes", "sealed bytes", "a record can be sealed")
         }
 
+        print("\nA licence that cannot be stored")
+        // Activation used to report success on a write that failed, so the pane
+        // said "activated", nothing was stored, and the activation had already
+        // been spent against the key's limit at Polar.
+        switch activateWithStub(
+            ["activate": SelfTest.activatedBody(), "validate": SelfTest.grantedBody()],
+            into: FailingVault())
+        {
+        case .success:
+            c.expect("activated", "a failure", "a licence that cannot be saved is not activated")
+        case .failure(let problem):
+            c.expect(
+                problem, .refused(LicenceMessage.couldNotSave),
+                "a keychain write that fails is reported, not swallowed")
+            c.expect(
+                problem.message.contains("already used one of the key's activations"), true,
+                "and says the attempt was spent, so retrying is an informed choice")
+        }
+        let holding = FailingVault(holding: good)
+        _ = activateWithStub(
+            ["activate": SelfTest.activatedBody("ACT-0002"),
+             "validate": SelfTest.grantedBody()],
+            into: holding)
+        c.expect(
+            holding.read()?.activationID, good.activationID,
+            "and a failed write leaves the licence that was already there alone")
+
+        print("\nTwo writers")
+        // refreshInBackground spends up to ten seconds on the network, then
+        // writes what it read at the start. A key activated in that window used
+        // to be overwritten by the record that was current before it existed —
+        // including a revoked one, straight over a licence just put right.
+        let raced = MemoryVault()
+        raced.write(revoked)
+        let fresh: LicenceRecord = {
+            var record = grantedRecord()
+            record.activationID = "ACT-0002"
+            return record
+        }()
+        // The activation lands while the refresh is on the network — which is
+        // exactly where the ten-second window is.
+        let racing = RacingStub(answers: ["validate": SelfTest.refusalBody(404)]) {
+            raced.write(fresh)
+        }
+        // A day on, so the refresh really does have something to write back —
+        // at t0 nothing about the old record moves, and "only write when changed"
+        // would mask the race rather than the guard fixing it.
+        let after = try? runBlocking {
+            await LicenceStore.refreshIfDue(transport: racing, vault: raced, now: t0 + day)
+        }
+        c.expect(
+            raced.read()?.activationID, "ACT-0002",
+            "a refresh that started before an activation does not write over it")
+        c.expect(after, .pro, "and reports the licence that is actually stored")
+
         print("\nNo licence, no calls")
         let quiet = Recorder()
         _ = try? runBlocking {
@@ -677,6 +885,17 @@ struct SelfTest: ParsableCommand {
         c.expect(vault.read() == nil, true, "nothing stored is no licence")
         c.expect(vault.write(record), true, "a record is written")
         c.expect(vault.read()?.activationID, record.activationID, "and comes back out")
+
+        // The update-in-place branch. `write` used to delete and then add, which
+        // meant a failed add left nothing behind at all; the happy path looks
+        // identical either way, so this only proves the replacement works — the
+        // data-loss path needs an injected keychain error and is covered
+        // structurally instead, by never deleting before the replacement lands.
+        var second = record
+        second.activationID = "ACT-0002"
+        c.expect(vault.write(second), true, "an existing record is replaced")
+        c.expect(vault.read()?.activationID, "ACT-0002", "with the new one")
+
         vault.clear()
         c.expect(vault.read() == nil, true, "and removing it takes it away")
     }
@@ -983,6 +1202,14 @@ struct SelfTest: ParsableCommand {
     /// disposable ones. Clobbering the live trial would silently hand this Mac
     /// another thirty days, or take them away.
     private func trial(_ c: Checks) throws {
+        #if !DEBUG
+            // The storage overrides this section relies on are DEBUG-only now,
+            // so in a release build it would write to this Mac's real trial —
+            // silently handing it another thirty days, or taking them away.
+            print("\nTrial — skipped: needs a debug build, because the storage overrides it")
+            print("  points at disposable files are compiled out of release builds.")
+            return
+        #endif
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("meetfacts-licence-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
