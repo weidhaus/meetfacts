@@ -302,7 +302,7 @@ enum LicenceMessage {
     /// so this must cover the likely one without asserting any of them.
     static let activationRefused =
         "Polar would not activate this key on this Mac. The usual reason is that the key is "
-        + "already in use on the maximum number of Macs — if you have retired one, remove it "
+        + "already in use on ten Macs, which is the limit — if you have retired one, remove it "
         + "from your customer portal and try again. It can also mean the key has been revoked "
         + "or disabled. Polar does not say which, so neither can we."
 
