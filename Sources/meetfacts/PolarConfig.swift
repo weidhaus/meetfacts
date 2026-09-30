@@ -1,0 +1,91 @@
+import Foundation
+
+/// The Polar products this build accepts, and the numbers behind the gate.
+///
+/// One file, so changing the grace window, the re-check cadence or the set of
+/// benefits a major version honours is a one-line edit somebody can make
+/// without reading the state machine.
+enum PolarConfig {
+    // MARK: - Identifiers
+
+    /// Placeholder ids are marked so `isConfigured` can spot them.
+    static let placeholderPrefix = "REPLACE-ME-"
+
+    /// ⚠️ PLACEHOLDER. The three Polar products do not exist yet — the owner
+    /// has the account but has not created them. Everything below is built and
+    /// tested against a stubbed transport; a build shipped with these values
+    /// still in place refuses every key, which is the safe direction to fail.
+    static let organizationID = "REPLACE-ME-polar-organization-id"
+
+    /// ⚠️ PLACEHOLDER. The benefit attached to the HoldFn product, v1.
+    static let holdfnBenefitID = "REPLACE-ME-benefit-holdfn-v1"
+
+    /// ⚠️ PLACEHOLDER. The benefit attached to the Meetfacts product, v1.
+    static let meetfactsBenefitID = "REPLACE-ME-benefit-meetfacts-v1"
+
+    /// ⚠️ PLACEHOLDER. The benefit attached to the two-app bundle, v1.
+    static let bundleBenefitID = "REPLACE-ME-benefit-bundle-v1"
+
+    /// The benefits this build treats as Pro.
+    ///
+    /// This is where the old licence's `majorVersion` field went. A major
+    /// version is a new set of Polar products with new benefits, and the build
+    /// for that version ships a different set here — so a v1 key cannot
+    /// silently unlock v2 and nobody has to compare version numbers at
+    /// runtime. The bundle is in every app's set: owning both has never meant
+    /// having to install both.
+    static let acceptedBenefitIDs: Set<String> = [meetfactsBenefitID, bundleBenefitID]
+
+    /// Whether the ids above have been filled in. Activation refuses locally
+    /// when they have not, rather than sending a request that can only fail
+    /// and reporting Polar's answer as if the user had mistyped something.
+    static var isConfigured: Bool {
+        ![organizationID, holdfnBenefitID, meetfactsBenefitID, bundleBenefitID]
+            .contains { $0.hasPrefix(placeholderPrefix) }
+    }
+
+    // MARK: - Endpoints
+
+    /// Both endpoints are unauthenticated and documented by Polar as safe for
+    /// a public desktop client. No API secret ships in this binary, and none
+    /// should ever be added here — anything in this file is readable with
+    /// `strings` by anyone who downloads the free build.
+    static let activateURL = URL(
+        string: "https://api.polar.sh/v1/customer-portal/license-keys/activate")!
+    static let validateURL = URL(
+        string: "https://api.polar.sh/v1/customer-portal/license-keys/validate")!
+
+    // MARK: - Numbers
+
+    /// How long a licence keeps working with no successful validation.
+    ///
+    /// Pending the owner's answer on the card on WEI-2. Deliberately one
+    /// constant so that answer is a one-line change.
+    static let graceDays = 30
+
+    /// How often a working licence is re-checked. Never per feature use.
+    static let revalidateEveryDays = 7
+
+    /// Updates are included for a year from the licence key's `created_at`,
+    /// computed on this Mac. Not Polar's `expires_at` — see `LicenceRecord`.
+    static let updateYearDays = 365
+
+    /// Long enough for a slow hotel network, short enough that nothing waits
+    /// on it. Validation never runs on the path to the UI anyway.
+    static let timeout: TimeInterval = 10
+
+    // MARK: - What this Mac calls itself
+
+    /// The label sent with an activation: the name the user sees in System
+    /// Settings, so the entry in their Polar customer portal is one they can
+    /// recognise and deactivate.
+    static var deviceLabel: String {
+        let name = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        return name.isEmpty ? "a Mac" : name
+    }
+
+    /// This build's marketing version, for the activation's `meta`.
+    static var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+    }
+}

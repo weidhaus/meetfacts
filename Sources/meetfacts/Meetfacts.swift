@@ -56,6 +56,16 @@ struct Run: ParsableCommand {
     private func runMain() throws {
         let root = Config.resolveRoot(cliOverride: out)
 
+        // Ask Polar whether the stored licence is still good, if it has been
+        // a week. Detached and unawaited: the answer lands in the keychain
+        // and is read on the next launch or the next time the licence pane
+        // opens, so nothing on the way to a working recorder waits on a
+        // network that may not be there. A revocation that arrives mid-run
+        // therefore applies from the next launch, which is deliberate —
+        // taking a recording apart underneath somebody would be worse than
+        // the day's grace inside the thirty we already give.
+        LicenceStore.refreshInBackground()
+
         // One menu bar, one recorder. Double-clicking the app while the
         // LaunchAgent copy is already running used to start a second one: two
         // feathers in the menu bar, and two CoreAudio process taps created the
