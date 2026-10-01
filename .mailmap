@@ -1,0 +1,10 @@
+# Canonical author identity for this repository.
+#
+# A handful of 2026-09-21/22 commits were made with an address belonging to
+# an unrelated company. This file maps it onto the correct identity so that
+# git log/shortlog/blame attribute them properly.
+#
+# Temporary: WEI-234 Part B rewrites those commits' author and committer
+# fields. Once that lands there is nothing left to map and this file should
+# be deleted in the same pass.
+weidhaus <jc@weidhaus.com> <cweidhaus@getolo.com>
