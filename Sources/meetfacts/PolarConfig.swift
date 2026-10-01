@@ -44,6 +44,18 @@ enum PolarConfig {
             .contains { $0.hasPrefix(placeholderPrefix) }
     }
 
+    /// The names of whichever identifiers above are still a placeholder.
+    /// Empty exactly when `isConfigured` is true. Lets the release gate say
+    /// which id is missing instead of a bare "not configured".
+    static var unconfiguredIdentifierNames: [String] {
+        [
+            ("organizationID", organizationID),
+            ("holdfnBenefitID", holdfnBenefitID),
+            ("meetfactsBenefitID", meetfactsBenefitID),
+            ("bundleBenefitID", bundleBenefitID),
+        ].filter { $0.1.hasPrefix(placeholderPrefix) }.map(\.0)
+    }
+
     // MARK: - Endpoints
 
     /// Both endpoints are unauthenticated and documented by Polar as safe for

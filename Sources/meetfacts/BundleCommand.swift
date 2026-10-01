@@ -23,6 +23,42 @@ struct BundleCommand: ParsableCommand {
     var identity: String?
 
     func run() throws {
+        let installer = Install()
+        let identity = self.identity ?? installer.defaultSigningIdentity()
+
+        // A release build shipped with placeholder Polar ids takes a
+        // customer's money and then refuses their licence key. Debug builds
+        // are for local development, where placeholders are expected, so the
+        // gate only applies once `#if DEBUG` is compiled out — the same
+        // signal `swift build -c release` already leaves in the binary.
+        #if !DEBUG
+            if !PolarConfig.isConfigured {
+                let unset = PolarConfig.unconfiguredIdentifierNames.joined(separator: ", ")
+                FileHandle.standardError.write(
+                    Data(
+                        "✗ refusing to bundle a release build: PolarConfig.isConfigured is false\n"
+                            .utf8))
+                FileHandle.standardError.write(Data("  still a placeholder: \(unset)\n".utf8))
+                throw ExitCode(1)
+            }
+
+            // Ad-hoc ("-") and self-signed identities produce a bundle that
+            // cannot be notarized, and Gatekeeper refuses an un-notarized app
+            // on a customer's Mac. Signing anyway and printing a warning makes
+            // exit 0 mean "built", not "shippable", which is the same trap the
+            // placeholder check above closes. Same predicate the signer uses to
+            // decide on a timestamp: only a real Developer ID gets one.
+            if !Install.usesTimestamp(identity: identity) {
+                FileHandle.standardError.write(
+                    Data(
+                        "✗ refusing to bundle a release build: \(identity) cannot be notarized\n"
+                            .utf8))
+                FileHandle.standardError.write(
+                    Data("  need a Developer ID Application identity — pass --identity\n".utf8))
+                throw ExitCode(1)
+            }
+        #endif
+
         let fm = FileManager.default
         let directory = URL(
             fileURLWithPath: (output as NSString).expandingTildeInPath, isDirectory: true)
@@ -31,8 +67,6 @@ struct BundleCommand: ParsableCommand {
         let binary = Bundle.main.executablePath ?? CommandLine.arguments[0]
         let destination = directory.appendingPathComponent("meetfacts.app", isDirectory: true)
 
-        let installer = Install()
-        let identity = self.identity ?? installer.defaultSigningIdentity()
         _ = try installer.makeAppBundle(
             binary: binary, destination: destination, identity: identity)
 
