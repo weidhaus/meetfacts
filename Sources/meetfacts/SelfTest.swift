@@ -1,0 +1,2126 @@
+import AVFoundation
+import ArgumentParser
+import Foundation
+
+/// Tiny assertion accumulator: prints one line per check and remembers how
+/// many failed, so `run()` can set the exit code.
+private final class Checks {
+    private(set) var failures = 0
+
+    func expect<T: Equatable>(_ actual: T, _ expected: T, _ label: String) {
+        let ok = actual == expected
+        if !ok { failures += 1 }
+        print("\(ok ? "✓" : "✗") \(label)")
+        if !ok { print("    expected: \(expected)\n    actual:   \(actual)") }
+    }
+}
+
+/// Hidden self-check for the pure post-recording logic: voice matching,
+/// diarized-speaker labelling, and transcript rendering. No audio devices, no
+/// models, no network — these are the parts that silently mislabel or mis-time
+/// a finished transcript.
+///
+/// A SwiftPM test target would be the usual home for this, but XCTest and
+/// swift-testing ship with Xcode, not the Command Line Tools, so a subcommand
+/// is what actually runs everywhere the binary does.
+struct SelfTest: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "selftest",
+        abstract: "Check labelling and transcript rendering against known cases (debug).",
+        shouldDisplay: false
+    )
+
+    /// Run only the sections whose name contains this.
+    ///
+    /// Some sections below ask CoreAudio about real hardware, and the
+    /// keychain one blocks where there is no login keychain. Without a way to
+    /// pick, the pure checks after them cannot be run at all in those places.
+    @Option(name: .long, help: "Run only sections whose name contains this (debug).")
+    var only: String?
+
+    /// Also run the checks that read and write this Mac's real keychain.
+    ///
+    /// Off by default, and `--only` does not imply it. Where there is no login
+    /// keychain — a headless runner, a non-GUI shell, an unsigned `.build`
+    /// binary — `SecItemAdd` does not fail, it blocks forever behind a
+    /// "Keychain Not Found" modal offering to reset the keychain to defaults.
+    /// A plain `selftest` must never be able to put that on somebody's screen,
+    /// so the keychain is opt-in and skipped out loud otherwise.
+    @Flag(name: .long, help: "Also run the checks that touch the real keychain (debug).")
+    var keychain = false
+
+    /// Announce a skipped keychain block, or say it may run.
+    private func keychainOptIn(_ what: String) -> Bool {
+        if keychain { return true }
+        print("\(what) — skipped: needs --keychain, because SecItemAdd blocks forever")
+        print("  where there is no login keychain and puts a modal on the screen.")
+        return false
+    }
+
+    private var sections: [(String, (Checks) throws -> Void)] {
+        [
+            ("cosine", cosine),
+            ("labelling", labelling),
+            ("transcode", transcode),
+            ("summaryParsing", summaryParsing),
+            ("meetingDetection", meetingDetection),
+            ("audioProcesses", audioProcesses),
+            ("systemAudioScope", systemAudioScope),
+            ("crashRecovery", crashRecovery),
+            ("sessionMeta", sessionMeta),
+            ("speakerEditing", speakerEditing),
+            ("transcriptRendering", transcriptRendering),
+            ("speakerNaming", speakerNaming),
+            ("sessionPresentation", sessionPresentation),
+            ("sessionTools", sessionTools),
+            ("responsibleProcess", responsibleProcess),
+            ("installerOutput", installerOutput),
+            ("loginItemPlist", loginItemPlist),
+            ("licence", licenceGate),
+            ("keychainVault", keychainVault),
+            ("featherFrames", featherFrames),
+            ("updaterRelaunchOwnership", updaterRelaunchOwnership),
+            ("speakerMigration", speakerMigration),
+            ("sessionNaming", sessionNaming),
+            ("speakerRegistryEditing", speakerRegistryEditing),
+            ("actionItems", actionItems),
+            ("trial", trial),
+            ("omlxAddress", omlxAddress),
+        ]
+    }
+
+    func run() throws {
+        let c = Checks()
+        var ran = 0
+        for (name, body) in sections {
+            if let only, !name.localizedCaseInsensitiveContains(only) { continue }
+            try body(c)
+            ran += 1
+        }
+
+        print()
+        if ran == 0 {
+            print("✗ no section matched \(only ?? "")")
+            throw ExitCode(1)
+        }
+        if c.failures > 0 {
+            print("✗ \(c.failures) check(s) failed")
+            throw ExitCode(1)
+        }
+        print("✓ all checks passed")
+    }
+
+    /// The address field takes what people actually type, which is rarely a
+    /// URL. Getting this wrong points summaries at nowhere and reports the
+    /// server as down.
+    private func omlxAddress(_ c: Checks) {
+        print("\nOMLXEngine.address")
+        func text(_ typed: String) -> String { OMLXEngine.address(typed)?.absoluteString ?? "nil" }
+        c.expect(text("192.168.1.5:8000"), "http://192.168.1.5:8000", "bare host and port gains a scheme")
+        c.expect(text("mac-studio.local:8000"), "http://mac-studio.local:8000", "bonjour name")
+        c.expect(text("https://box.example:443"), "https://box.example:443", "an explicit scheme is kept")
+        c.expect(text("  127.0.0.1:8000  "), "http://127.0.0.1:8000", "surrounding space is trimmed")
+        c.expect(text(""), "nil", "empty is not an address")
+        c.expect(text("   "), "nil", "blank is not an address")
+        c.expect(text(":8000"), "nil", "a port with no host is not an address")
+    }
+
+    private func speakerMigration(_ c: Checks) throws {
+        print("\nSpeakerRegistry.migrate")
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-migrate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let legacy = tmp.appendingPathComponent("old/speakers.json")
+        let current = tmp.appendingPathComponent("new/speakers.json")
+        try FileManager.default.createDirectory(
+            at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let payload = Data(#"[{"name":"Ada","embedding":[0.5,0.5]}]"#.utf8)
+        try payload.write(to: legacy)
+
+        c.expect(SpeakerRegistry.migrate(from: legacy, to: current), true, "copies the old file")
+        c.expect(try? Data(contentsOf: current), payload, "byte for byte")
+        c.expect(FileManager.default.fileExists(atPath: legacy.path), true,
+                 "leaves the original alone — embeddings cannot be recaptured")
+
+        // Second run must not clobber a registry that has moved on since.
+        let newer = Data(#"[{"name":"Grace","embedding":[0.1,0.9]}]"#.utf8)
+        try newer.write(to: current)
+        c.expect(SpeakerRegistry.migrate(from: legacy, to: current), false, "does not run twice")
+        c.expect(try? Data(contentsOf: current), newer, "leaves the live registry untouched")
+
+        c.expect(
+            SpeakerRegistry.migrate(from: tmp.appendingPathComponent("absent.json"),
+                                    to: tmp.appendingPathComponent("also-absent.json")),
+            false, "no legacy file is not an error")
+    }
+
+    private func updaterRelaunchOwnership(_ c: Checks) {
+        print("\nUpdater.ownsPID")
+        // Whether launchd owns this process decides who relaunches it after an
+        // update. Getting it wrong is silent: the app installs, quits, and
+        // never returns.
+        let loaded = """
+            com.meetfacts.Meetfacts = {
+                    active count = 1
+                    path = /Users/x/Library/LaunchAgents/com.meetfacts.Meetfacts.plist
+                    state = running
+                    pid = 4242
+                    program = /Applications/meetfacts.app/Contents/MacOS/meetfacts
+            }
+            """
+        c.expect(Updater.ownsPID(loaded, pid: 4242), true, "our pid — launchd owns us")
+        c.expect(Updater.ownsPID(loaded, pid: 99), false,
+                 "job loaded but a different pid — a second copy is not the managed one")
+        c.expect(Updater.ownsPID("Could not find service", pid: 4242), false,
+                 "no job at all — a drag install, Sparkle must relaunch it")
+        c.expect(Updater.ownsPID("", pid: 4242), false, "empty output")
+    }
+
+    private func featherFrames(_ c: Checks) {
+        print("\nMenuBar.writingFrames")
+        // The failure this guards against is silent: a malformed SVG makes
+        // NSImage(data:) return nil, the frame list comes out empty, and the
+        // recording animation simply never happens with nothing logged.
+        //
+        // Only Sendable answers cross back out of the main actor — Checks is a
+        // plain class and stays on this side of the hop.
+        struct Frames: Sendable {
+            var still: Bool
+            var rotated: Bool
+            var count: Int
+            var allValid: Bool
+            var allTemplate: Bool
+            var stillHasTransform: Bool
+            var pivotsAtNib: Bool
+        }
+        let f = MainActor.assumeIsolated {
+            Frames(
+                still: MenuBarController.featherImage() != nil,
+                rotated: MenuBarController.featherImage(rotation: 7) != nil,
+                count: MenuBarController.writingFrames.count,
+                allValid: MenuBarController.writingFrames.allSatisfy { $0.isValid },
+                allTemplate: MenuBarController.writingFrames.allSatisfy { $0.isTemplate },
+                stillHasTransform: MenuBarController.featherSVG(rotation: 0).contains("rotate"),
+                pivotsAtNib: MenuBarController.featherSVG(rotation: 7)
+                    .contains("rotate(7.00 3 21)"))
+        }
+        c.expect(f.still, true, "static feather renders")
+        c.expect(f.rotated, true, "rotated feather renders")
+        c.expect(f.count, 12, "a full stroke of frames")
+        c.expect(f.allValid, true, "all valid")
+        c.expect(f.allTemplate, true, "template, so the menu bar tints them light and dark")
+        c.expect(f.stillHasTransform, false, "no transform when still")
+        // Pivot at the nib, not the centre — a meetfacts turning about its middle
+        // reads as waving rather than writing.
+        c.expect(f.pivotsAtNib, true, "rotates about the nib")
+    }
+
+    // MARK: - The licence gate
+
+    /// A transport that answers from a script and remembers what it was
+    /// asked, so every branch of the gate is reachable with no network, no
+    /// Polar account and no real key. Keyed by the endpoint's last path
+    /// component — "activate" or "validate".
+    private struct Stub: PolarTransport {
+        var answers: [String: PolarResponse]
+        var recorder: Recorder? = nil
+
+        func post(_ url: URL, body: Data) async -> PolarResponse {
+            let name = url.lastPathComponent
+            recorder?.store(name, body)
+            return answers[name] ?? .unreachable("no stub for \(name)")
+        }
+    }
+
+    /// A stub that lets something else happen mid-request, which is the only
+    /// way to reach the window `refreshIfDue` spends on the network.
+    private struct RacingStub: PolarTransport {
+        var answers: [String: PolarResponse]
+        let duringCall: @Sendable () -> Void
+
+        func post(_ url: URL, body: Data) async -> PolarResponse {
+            duringCall()
+            return answers[url.lastPathComponent] ?? .unreachable("no stub")
+        }
+    }
+
+    /// What actually went on the wire. The point of this is requirement 9:
+    /// the key, the organisation, the activation, the app and a device label,
+    /// and demonstrably nothing else.
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bodies: [String: Data] = [:]
+
+        func store(_ name: String, _ data: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            bodies[name] = data
+        }
+
+        var endpoints: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return bodies.keys.sorted()
+        }
+
+        func fields(_ name: String) -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let data = bodies[name],
+                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return [] }
+            return object.keys.sorted()
+        }
+
+        func meta(_ name: String) -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let data = bodies[name],
+                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let meta = object["meta"] as? [String: Any]
+            else { return [] }
+            return meta.keys.sorted()
+        }
+    }
+
+    /// The vault, without the keychain.
+    ///
+    /// `SecItemAdd` blocks forever wherever there is no login keychain — a
+    /// CI runner, a sandboxed shell, an unsigned `.build/debug` invocation —
+    /// so the gate is checked against this, and the keychain round trip is
+    /// checked once, separately, where it can be skipped.
+    private final class MemoryVault: LicenceVault, @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Data?
+
+        func read() -> LicenceRecord? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored.flatMap(LicenceEnvelope.open)
+        }
+
+        @discardableResult
+        func write(_ record: LicenceRecord) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            stored = LicenceEnvelope.seal(record)
+            return stored != nil
+        }
+
+        func clear() {
+            lock.lock()
+            defer { lock.unlock() }
+            stored = nil
+        }
+    }
+
+    private static let t0 = Date(timeIntervalSince1970: 1_790_000_000)
+    private static let aDay: TimeInterval = 86_400
+    private static let testKey = "TEST-KEY-0001-0001"
+
+    private static func stamp(_ date: Date) -> String {
+        ISO8601DateFormatter().string(from: date)
+    }
+
+    private static func activatedBody(_ id: String = "ACT-0001") -> PolarResponse {
+        let object: [String: Any] = [
+            "id": id, "license_key_id": "LK-1", "label": "Test Mac",
+            "created_at": stamp(t0), "meta": ["app": "meetfacts", "version": "0.0.0"],
+        ]
+        return .json(200, json(object))
+    }
+
+    private static func grantedBody(
+        benefit: String = PolarConfig.meetfactsBenefitID,
+        created: Date = t0,
+        expires: Date? = nil,
+        lastValidatedAt: Date? = nil
+    ) -> PolarResponse {
+        var object: [String: Any] = [
+            "status": "granted",
+            "benefit_id": benefit,
+            "created_at": stamp(created),
+            "customer": ["name": "Test Buyer", "email": "test@example.com"],
+        ]
+        if let expires { object["expires_at"] = stamp(expires) }
+        if let lastValidatedAt { object["last_validated_at"] = stamp(lastValidatedAt) }
+        return .json(200, json(object))
+    }
+
+    /// A refusal shaped the way Polar actually shapes one: JSON, with an error
+    /// object in it. Anything that does not look like this is a middlebox.
+    private static func refusalBody(_ status: Int) -> PolarResponse {
+        .json(status, json(["error": "ResourceNotFound", "detail": "License key not found."]))
+    }
+
+    /// A vault that will not keep anything, and remembers what was already in it.
+    ///
+    /// `SecItemAdd` fails for reasons that have nothing to do with the licence —
+    /// a locked keychain, a declined prompt — and every one of them used to be
+    /// reported to the user as a successful activation.
+    private final class FailingVault: LicenceVault, @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: LicenceRecord?
+
+        init(holding record: LicenceRecord? = nil) { stored = record }
+
+        func read() -> LicenceRecord? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+
+        @discardableResult
+        func write(_ record: LicenceRecord) -> Bool { false }
+
+        func clear() {
+            lock.lock()
+            defer { lock.unlock() }
+            stored = nil
+        }
+    }
+
+    private static func json(_ object: [String: Any]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+    }
+
+    private func activateWithStub(
+        _ answers: [String: PolarResponse], into vault: LicenceVault,
+        recorder: Recorder? = nil, now: Date = SelfTest.t0
+    ) -> Result<LicenceRecord, LicenceStore.ActivationFailure> {
+        let stub = Stub(answers: answers, recorder: recorder)
+        let key = SelfTest.testKey
+        let outcome = try? runBlocking {
+            await LicenceStore.activate(
+                key: key, label: "Test Mac", version: "0.0.0",
+                transport: stub, vault: vault, configured: true, now: now)
+        }
+        return outcome ?? .failure(.unreachable("the activation never returned"))
+    }
+
+    private func validateWithStub(_ response: PolarResponse, recorder: Recorder? = nil)
+        -> PolarValidateResult
+    {
+        let stub = Stub(answers: ["validate": response], recorder: recorder)
+        let key = SelfTest.testKey
+        let outcome = try? runBlocking {
+            await PolarClient(transport: stub).validate(key: key, activationID: "ACT-0001")
+        }
+        return outcome ?? .unreachable("the validation never returned")
+    }
+
+    /// A record in the state a working, freshly activated licence leaves.
+    private func grantedRecord(
+        benefit: String = PolarConfig.meetfactsBenefitID, created: Date = SelfTest.t0,
+        expires: Date? = nil, now: Date = SelfTest.t0
+    ) -> LicenceRecord {
+        let validation = PolarClient.validation(
+            from: {
+                guard case .http(_, _, let body) = SelfTest.grantedBody(
+                    benefit: benefit, created: created, expires: expires)
+                else { return Data() }
+                return body
+            }())!
+        return LicenceRecord.make(
+            key: SelfTest.testKey, activationID: "ACT-0001", validation: validation,
+            now: now)
+    }
+
+    /// Activation, validation and everything either of them can answer.
+    ///
+    /// The whole gate is exercised against a stubbed transport, because the
+    /// cases that matter — a revocation, an activation limit, Polar being
+    /// down, a body that will not parse, a clock somebody wound back — are
+    /// exactly the ones nobody can produce on demand against the real API.
+    private func licenceGate(_ c: Checks) {
+        let t0 = SelfTest.t0
+        let day = SelfTest.aDay
+        let vault = MemoryVault()
+
+        print("\nPolar activation")
+        let recorder = Recorder()
+        switch activateWithStub(
+            ["activate": SelfTest.activatedBody(), "validate": SelfTest.grantedBody()],
+            into: vault, recorder: recorder)
+        {
+        case .success(let record):
+            c.expect(record.activationID, "ACT-0001", "the activation id Polar returned is stored")
+            c.expect(record.customerEmail, "test@example.com", "the customer comes from validate")
+            c.expect(record.customerName, "Test Buyer", "name and email are what the app shows")
+            c.expect(record.lastOutcome, .granted, "and the licence is granted")
+            c.expect(
+                Entitlement.resolve(record: record, trialStarted: nil, now: t0), .pro,
+                "a granted key is Pro")
+        case .failure(let problem):
+            c.expect(problem.message, "a granted licence", "a granted key activates")
+        }
+
+        // Requirement 9, checked rather than asserted in a comment.
+        c.expect(recorder.endpoints, ["activate", "validate"], "two calls, and only two")
+        c.expect(
+            recorder.fields("activate"), ["key", "label", "meta", "organization_id"],
+            "activate sends the key, a device label, the organisation and meta — nothing else")
+        c.expect(
+            recorder.meta("activate"), ["app", "version"],
+            "and meta is the app name and version, nothing else")
+        c.expect(
+            recorder.fields("validate"), ["activation_id", "key", "organization_id"],
+            "validate sends the key, the organisation and the activation — nothing else")
+        c.expect(
+            recorder.fields("validate").contains("increment_usage"), false,
+            "and never a usage increment")
+
+        print("\nPolar refusals")
+        switch activateWithStub(["activate": SelfTest.refusalBody(403)], into: vault) {
+        case .success: c.expect("activated", "refused", "a 403 on activate is refused")
+        case .failure(let problem):
+            c.expect(
+                problem, .refused(LicenceMessage.activationRefused),
+                "a 403 on activate is a refusal, not an outage")
+            c.expect(
+                problem.message.contains("ten Macs, which is the limit"), true,
+                "and the message names the ten-Mac limit, which is the likely case")
+            c.expect(
+                problem.message.contains("Polar does not say which"), true,
+                "without asserting a cause a 403 cannot tell us")
+        }
+
+        switch activateWithStub(["activate": SelfTest.refusalBody(404)], into: vault) {
+        case .success: c.expect("activated", "refused", "a 404 on activate is refused")
+        case .failure(let problem):
+            c.expect(
+                problem.message.contains("does not recognise that key"), true,
+                "a 404 on activate says the key is not known, not that it is used up")
+        }
+
+        print("\nA refusal has to be Polar's")
+        // api.polar.sh is behind Cloudflare, which answers 403 with an HTML
+        // block page for WAF rules, rate limiting and IP reputation — and a
+        // TLS-inspecting corporate proxy answers 403 or 404 for "not on the
+        // allowlist". A status code is not authenticated, so none of those is
+        // Polar saying anything about a licence.
+        for status in [403, 404] {
+            switch activateWithStub(["activate": .html(status)], into: vault) {
+            case .success:
+                c.expect("activated", "an outage", "an HTML \(status) is not an activation")
+            case .failure(let problem):
+                c.expect(
+                    problem, .unreachable(
+                        LicenceStore.couldNotReach(PolarClient.notFromPolar(status))),
+                    "an HTML \(status) on activate is an outage, not a refusal")
+            }
+        }
+        c.expect(
+            PolarClient.isPolarRefusal(
+                contentType: "application/json",
+                body: Data(#"{"error":"NotPermitted"}"#.utf8)), true,
+            "a JSON body with an error object is Polar refusing")
+        c.expect(
+            PolarClient.isPolarRefusal(
+                contentType: "text/html", body: Data("<html>error 1020</html>".utf8)), false,
+            "a Cloudflare block page is not")
+        c.expect(
+            PolarClient.isPolarRefusal(contentType: "application/json", body: Data()), false,
+            "and neither is a JSON content type with nothing in it")
+
+        switch activateWithStub(
+            ["activate": .unreachable("nodename nor servname provided")], into: vault)
+        {
+        case .success: c.expect("activated", "refused", "an unreachable Polar does not activate")
+        case .failure(let problem):
+            c.expect(
+                problem, .unreachable(
+                    LicenceStore.couldNotReach("nodename nor servname provided")),
+                "a DNS failure on activate is an outage, not a bad key")
+            c.expect(
+                problem.message.contains("Nothing has changed"), true,
+                "and says so")
+        }
+
+        let unconfigured = try? runBlocking {
+            await LicenceStore.activate(
+                key: SelfTest.testKey, transport: Stub(answers: [:]), vault: vault,
+                configured: false)
+        }
+        c.expect(
+            unconfigured == .failure(.refused(LicenceMessage.notConfigured)), true,
+            "a build with placeholder Polar ids refuses locally instead of blaming the key")
+
+        print("\nRevocation")
+        let confirmed = t0 + 3 * day  // past PolarConfig.refusalConfirmationHours
+        var revoked = grantedRecord()
+        revoked.apply(validateWithStub(SelfTest.refusalBody(404)), now: t0)
+        c.expect(revoked.lastOutcome, .revoked, "a 404 on validate is a revocation")
+        c.expect(
+            Entitlement.resolve(record: revoked, trialStarted: nil, now: confirmed), .free,
+            "and Pro is removed once it has been seen for longer than an hour of bad networking")
+        c.expect(
+            LicenceStore.diagnostics(for: revoked, now: confirmed).first?.contains("revoked")
+                ?? false, true,
+            "the message names revocation")
+        c.expect(
+            LicenceStore.diagnostics(for: revoked, now: confirmed).first?
+                .contains("activation was removed") ?? false, true,
+            "and the other thing a 404 means, since one code covers both")
+
+        // The other half of the same fix. One bad answer must not be enough,
+        // because the answer may not have come from Polar at all.
+        c.expect(
+            Entitlement.resolve(record: revoked, trialStarted: nil, now: t0 + 3_600), .pro,
+            "an hour after a single refusal Pro is still on, pending confirmation")
+        c.expect(
+            LicenceStore.diagnostics(for: revoked, now: t0 + 3_600).first?
+                .contains("keeps working while") ?? false, true,
+            "and the message says that rather than announcing a revocation it cannot be sure of")
+        c.expect(
+            revoked.isDueForCheck(now: t0 + 3_600), true,
+            "an outstanding refusal is re-checked at the next launch, not next week")
+        var recovered = revoked
+        recovered.apply(validateWithStub(SelfTest.grantedBody()), now: t0 + 3_600)
+        c.expect(recovered.refusedSince, nil, "a good answer clears the refusal outright")
+        c.expect(
+            Entitlement.resolve(record: recovered, trialStarted: nil, now: t0 + 3_600), .pro,
+            "so a false refusal costs nothing at all")
+
+        var afterOutage = revoked
+        afterOutage.apply(validateWithStub(.unreachable("offline")), now: t0 + 2 * day)
+        c.expect(
+            afterOutage.lastOutcome, .revoked,
+            "an outage after a revocation does not hand Pro back")
+        c.expect(
+            Entitlement.resolve(record: afterOutage, trialStarted: nil, now: confirmed), .free,
+            "and cannot stretch the confirmation window either")
+
+        var forbidden = grantedRecord()
+        forbidden.apply(validateWithStub(SelfTest.refusalBody(403)), now: t0)
+        c.expect(forbidden.lastOutcome, .notActivated, "a 403 on validate is a lost activation")
+        c.expect(
+            Entitlement.resolve(record: forbidden, trialStarted: nil, now: confirmed), .free,
+            "and Pro is removed")
+
+        print("\nFail soft")
+        // Requirement 3. Only an explicit 404 or 403 revokes Pro: an outage
+        // at Polar must never take Pro away from somebody who paid.
+        let outages: [(String, PolarResponse)] = [
+            ("a 500", .json(500, Data("upstream boom".utf8))),
+            ("a 502", .json(502, Data())),
+            ("a timeout", .unreachable("The request timed out.")),
+            ("a DNS failure", .unreachable("A server with the specified hostname could not be found.")),
+            ("a malformed body", .json(200, Data("{not json".utf8))),
+            ("an empty body", .json(200, Data())),
+            ("a 400 we should never see", .json(400, Data())),
+            // The ones that used to revoke Pro on a single response.
+            ("a Cloudflare 403 block page", .html(403, Data("error 1020".utf8))),
+            ("a proxy's HTML 404", .html(404)),
+            ("a 403 with no content type at all", .http(status: 403, contentType: nil, body: Data())),
+            ("a 403 carrying JSON that is not an error", .json(403, Data(#"{"ok":true}"#.utf8))),
+        ]
+        let good = grantedRecord()
+        for (label, response) in outages {
+            var record = good
+            record.apply(validateWithStub(response), now: t0 + day)
+            c.expect(
+                Entitlement.resolve(record: record, trialStarted: nil, now: t0 + day), .pro,
+                "\(label) leaves the entitlement alone")
+            c.expect(
+                record.lastValidated, good.lastValidated,
+                "\(label) does not move the last-good date")
+            // Asserted separately from the entitlement, because the refusal
+            // confirmation window would otherwise hide a wrong answer here: a
+            // response recorded as a refusal still grants Pro for 48 hours, so
+            // checking only the entitlement cannot tell "treated as an outage"
+            // apart from "treated as a refusal we have not acted on yet".
+            c.expect(
+                record.refusedSince, nil,
+                "\(label) is not recorded as a refusal at all")
+        }
+        c.expect(
+            validateWithStub(.json(400, Data())),
+            .bug("Polar rejected the request body (400). We send no usage increment."),
+            "a 400 is reported as our bug, because we never send increment_usage")
+
+        print("\nOffline grace")
+        var offline = good
+        offline.apply(validateWithStub(.unreachable("offline")), now: t0 + day)
+        c.expect(
+            Entitlement.resolve(record: offline, trialStarted: nil, now: t0 + 7 * day), .pro,
+            "no network and a valid cached licence is still Pro")
+        c.expect(
+            Entitlement.resolve(record: offline, trialStarted: nil, now: t0 + 29 * day), .pro,
+            "29 days after the last successful check, still Pro")
+        c.expect(
+            Entitlement.resolve(record: offline, trialStarted: nil, now: t0 + 31 * day), .free,
+            "31 days after it, not")
+        c.expect(
+            LicenceStore.diagnostics(for: offline, now: t0 + 31 * day).first?
+                .contains(LicenceMessage.day(offline.lastValidated)) ?? false, true,
+            "and the message names the date of the last successful check, rather than going quiet")
+        c.expect(
+            LicenceStore.diagnostics(for: offline, now: t0 + 20 * day).first?
+                .contains("another 10 days") ?? false, true,
+            "inside the window it says how much is left")
+
+        print("\nClock handling")
+        var wound = offline
+        wound.observe(t0 + 31 * day)
+        c.expect(wound.offlineDays(now: t0 - 60 * day), 31, "the anchor remembers the furthest point reached")
+        c.expect(
+            Entitlement.resolve(record: wound, trialStarted: nil, now: t0 - 60 * day), .free,
+            "winding the clock back 60 days does not extend the grace window")
+        var early = offline
+        early.observe(t0 + 10 * day)
+        c.expect(
+            Entitlement.resolve(record: early, trialStarted: nil, now: t0 - 60 * day), .pro,
+            "and a Mac inside the window keeps Pro whatever its clock says")
+        c.expect(
+            Elapsed.days(from: t0, to: t0 + 30 * day), 30,
+            "days are counted in real time, so a span across a DST change is not a day out")
+
+        // The forward direction, which is the one that used to be unrepairable:
+        // the anchor only ever moved up, so a dead RTC battery or a restored VM
+        // snapshot left the gap between the anchor and the last validation stuck
+        // at the size of the jump, and no number of successful validations
+        // brought Pro back.
+        let threeYears = 1_095 * day
+        var jumped = good
+        jumped.observe(t0 + threeYears)
+        c.expect(
+            jumped.grantsPro(now: t0 + threeYears), false,
+            "a clock three years ahead does end the grace window")
+        jumped.apply(validateWithStub(SelfTest.grantedBody()), now: t0 + 10 * day)
+        c.expect(
+            jumped.clockAnchor, jumped.lastValidated,
+            "but one successful validation resets the anchor rather than nudging it")
+        c.expect(
+            jumped.grantsPro(now: t0 + 10 * day), true,
+            "so the licence comes back, which is what this file has always claimed")
+        c.expect(
+            Entitlement.resolve(record: jumped, trialStarted: nil, now: t0 + 10 * day), .pro,
+            "and Pro with it")
+
+        // And the mirror image: Polar's own `last_validated_at` is not read,
+        // because it is unauthenticated and the grace window is a deadline. One
+        // response dated far in the future used to pin the window open forever,
+        // offline, surviving revocation.
+        var forged = grantedRecord()
+        forged.apply(
+            validateWithStub(SelfTest.grantedBody(lastValidatedAt: t0 + 36_500 * day)),
+            now: t0)
+        c.expect(
+            forged.lastValidated, t0,
+            "a last_validated_at a hundred years out does not become the last-good date")
+        c.expect(
+            forged.grantsPro(now: t0 + 31 * day), false,
+            "so the grace window still ends on schedule")
+        c.expect(
+            Entitlement.resolve(record: forged, trialStarted: nil, now: t0 + 3_650 * day), .free,
+            "and ten years offline is not Pro, however the response was dated")
+
+        print("\nWhich benefits count")
+        c.expect(
+            Entitlement.resolve(record: grantedRecord(benefit: PolarConfig.bundleBenefitID),
+                trialStarted: nil, now: t0), .pro,
+            "the bundle benefit is Pro in this app too")
+        c.expect(
+            Entitlement.resolve(record: grantedRecord(benefit: "some-other-products-benefit"),
+                trialStarted: nil, now: t0), .free,
+            "a benefit this build does not accept is not Pro")
+        c.expect(
+            PolarConfig.acceptedBenefitIDs.contains(PolarConfig.holdfnBenefitID), false,
+            "and the other app's own benefit is not accepted here")
+        c.expect(
+            LicenceStore.product, "meetfacts",
+            "this build asks about itself, not about the other app")
+
+        print("\nThe update year")
+        var old = grantedRecord()
+        old.lastValidated = t0 + 400 * day
+        old.clockAnchor = t0 + 400 * day
+        c.expect(
+            Entitlement.resolve(record: old, trialStarted: nil, now: t0 + 400 * day), .lapsed,
+            "past the update year the licence lapses")
+        c.expect(Entitlement.lapsed.allowsPro, true, "which still allows every Pro feature")
+        let licensed = MemoryVault()
+        licensed.write(good)
+        c.expect(
+            LicenceStore.mayInstall(
+                publishedOn: t0 + 400 * day, securityFix: false, now: t0, in: licensed),
+            false, "a release published after the update year is not offered")
+        c.expect(
+            LicenceStore.mayInstall(
+                publishedOn: t0 + 400 * day, securityFix: true, now: t0, in: licensed), true,
+            "but a security fix always is")
+        c.expect(
+            LicenceStore.mayInstall(
+                publishedOn: t0 + 400 * day, securityFix: false, now: t0, in: MemoryVault()),
+            true, "and the free tier tracks the newest build, since it bought no update year")
+
+        print("\nPolar's expires_at")
+        // Never used as the licence end. The terms say "yours to keep", so a
+        // date here is a misconfigured product on our side.
+        let dated = grantedRecord(expires: t0 + 200 * day)
+        c.expect(dated.expiresAt != nil, true, "it is read")
+        c.expect(
+            Entitlement.resolve(record: dated, trialStarted: nil, now: t0 + 10 * day), .pro,
+            "and changes nothing about the entitlement")
+        c.expect(
+            LicenceStore.diagnostics(for: dated, now: t0 + 10 * day)
+                .contains { $0.contains("expiry") }, true,
+            "but it is surfaced as a diagnostic, because it is our mistake to fix")
+
+        print("\nThe local cache")
+        let box = MemoryVault()
+        c.expect(LicenceStore.record(in: box) == nil, true, "nothing stored is no licence")
+        LicenceStore.save(good, in: box)
+        c.expect(
+            LicenceStore.record(in: box)?.activationID, good.activationID,
+            "a stored record comes back out")
+        LicenceStore.remove(in: box)
+        c.expect(LicenceStore.record(in: box) == nil, true, "and removing it takes it away")
+
+        if let sealed = LicenceEnvelope.seal(good),
+            let text = String(data: sealed, encoding: .utf8)
+        {
+            c.expect(LicenceEnvelope.open(Data(text.utf8))?.key, good.key, "a sealed record opens")
+            let edited = text.replacingOccurrences(
+                of: good.benefitID, with: PolarConfig.bundleBenefitID)
+            c.expect(
+                LicenceEnvelope.open(Data(edited.utf8)) == nil, true,
+                "and one edited by hand fails its checksum and is ignored — tamper-evident, "
+                    + "which is all a file on somebody's own Mac can ever be")
+        } else {
+            c.expect("no bytes", "sealed bytes", "a record can be sealed")
+        }
+
+        print("\nA licence that cannot be stored")
+        // Activation used to report success on a write that failed, so the pane
+        // said "activated", nothing was stored, and the activation had already
+        // been spent against the key's limit at Polar.
+        switch activateWithStub(
+            ["activate": SelfTest.activatedBody(), "validate": SelfTest.grantedBody()],
+            into: FailingVault())
+        {
+        case .success:
+            c.expect("activated", "a failure", "a licence that cannot be saved is not activated")
+        case .failure(let problem):
+            c.expect(
+                problem, .refused(LicenceMessage.couldNotSave),
+                "a keychain write that fails is reported, not swallowed")
+            c.expect(
+                problem.message.contains("already used one of the key's activations"), true,
+                "and says the attempt was spent, so retrying is an informed choice")
+        }
+        let holding = FailingVault(holding: good)
+        _ = activateWithStub(
+            ["activate": SelfTest.activatedBody("ACT-0002"),
+             "validate": SelfTest.grantedBody()],
+            into: holding)
+        c.expect(
+            holding.read()?.activationID, good.activationID,
+            "and a failed write leaves the licence that was already there alone")
+
+        print("\nTwo writers")
+        // refreshInBackground spends up to ten seconds on the network, then
+        // writes what it read at the start. A key activated in that window used
+        // to be overwritten by the record that was current before it existed —
+        // including a revoked one, straight over a licence just put right.
+        let raced = MemoryVault()
+        raced.write(revoked)
+        let fresh: LicenceRecord = {
+            var record = grantedRecord()
+            record.activationID = "ACT-0002"
+            return record
+        }()
+        // The activation lands while the refresh is on the network — which is
+        // exactly where the ten-second window is.
+        let racing = RacingStub(answers: ["validate": SelfTest.refusalBody(404)]) {
+            raced.write(fresh)
+        }
+        // A day on, so the refresh really does have something to write back —
+        // at t0 nothing about the old record moves, and "only write when changed"
+        // would mask the race rather than the guard fixing it.
+        let after = try? runBlocking {
+            await LicenceStore.refreshIfDue(transport: racing, vault: raced, now: t0 + day)
+        }
+        c.expect(
+            raced.read()?.activationID, "ACT-0002",
+            "a refresh that started before an activation does not write over it")
+        c.expect(after, .pro, "and reports the licence that is actually stored")
+
+        print("\nNo licence, no calls")
+        let quiet = Recorder()
+        _ = try? runBlocking {
+            await LicenceStore.refreshIfDue(
+                transport: Stub(answers: [:], recorder: quiet), vault: MemoryVault(), now: t0)
+        }
+        c.expect(
+            quiet.endpoints, [],
+            "with nothing activated, nothing is sent to Polar at all")
+
+        print("\nWhen to re-check")
+        c.expect(good.isDueForCheck(now: t0 + 6 * day), false, "a working licence is left alone")
+        c.expect(good.isDueForCheck(now: t0 + 7 * day), true, "and asked about once a week")
+        c.expect(
+            offline.isDueForCheck(now: t0 + 31 * day), true,
+            "a licence that has fallen out of grace is asked at the next opportunity, "
+                + "so reconnecting fixes it")
+
+        print("\nEntitlement without a licence")
+        // Requirement 6: the trial is untouched by any of this, and works
+        // with no network and no key. The trial's own storage is checked in
+        // the `trial` section; this is the decision it feeds.
+        let started = t0
+        c.expect(
+            Entitlement.resolve(record: nil, trialStarted: started, now: started + day),
+            .trial(daysLeft: 29), "a fresh install with no key and no network is on the trial")
+        c.expect(
+            Entitlement.resolve(record: nil, trialStarted: started, now: started + 40 * day),
+            .free, "and after it, the free tier — not a lockout")
+        c.expect(
+            Entitlement.resolve(record: nil, trialStarted: nil, now: started), .free,
+            "and a Mac with no trial and no licence is simply free")
+
+        print("\nProFeature")
+        c.expect(
+            ProFeature.allCases.allSatisfy { !$0.label.isEmpty && !$0.blurb.isEmpty }, true,
+            "every Pro feature can say what it is, since the licence pane lists them")
+    }
+
+    /// The keychain half of the vault, on its own.
+    ///
+    /// Its own section because `SecItemAdd` blocks forever where there is no
+    /// login keychain, and a hang in the middle of the suite takes every
+    /// later check with it. Run it with
+    /// `selftest --keychain --only keychainVault` on a Mac with a real login
+    /// keychain — `--only` alone still skips it, since naming a section is not
+    /// a statement about the machine it is running on.
+    private func keychainVault(_ c: Checks) {
+        guard keychainOptIn("\nKeychainVault") else { return }
+        print("\nKeychainVault")
+        let vault = KeychainVault(service: "com.meetfacts.Meetfacts.selftest.licence")
+        vault.clear()
+        defer { vault.clear() }
+
+        let record = grantedRecord()
+        c.expect(vault.read() == nil, true, "nothing stored is no licence")
+        c.expect(vault.write(record), true, "a record is written")
+        c.expect(vault.read()?.activationID, record.activationID, "and comes back out")
+
+        // The update-in-place branch. `write` used to delete and then add, which
+        // meant a failed add left nothing behind at all; the happy path looks
+        // identical either way, so this only proves the replacement works — the
+        // data-loss path needs an injected keychain error and is covered
+        // structurally instead, by never deleting before the replacement lands.
+        var second = record
+        second.activationID = "ACT-0002"
+        c.expect(vault.write(second), true, "an existing record is replaced")
+        c.expect(vault.read()?.activationID, "ACT-0002", "with the new one")
+
+        vault.clear()
+        c.expect(vault.read() == nil, true, "and removing it takes it away")
+    }
+
+    private func loginItemPlist(_ c: Checks) {
+        print("\nLoginItem.plist")
+        // Pure: builds the dictionary, touches no disk. The menu-bar toggle and
+        // `install --launch-at-login` both go through this, so a drift here
+        // would silently give the two paths different agents.
+        let exe = "/Applications/meetfacts.app/Contents/MacOS/meetfacts"
+        let plist = LoginItem.plist(executable: exe, outLog: "/tmp/o", errLog: "/tmp/e")
+        c.expect(plist["Label"] as? String, LoginItem.label, "label")
+        c.expect(plist["ProgramArguments"] as? [String], [exe, "run"], "runs the daemon")
+        c.expect(plist["RunAtLoad"] as? Bool, true, "runs at load")
+        c.expect((plist["KeepAlive"] as? [String: Any])?["SuccessfulExit"] as? Bool, false,
+                 "restarts on a crash, not on a clean exit")
+    }
+
+    private func installerOutput(_ c: Checks) {
+        print("\nInstall.run")
+        let installer = Install()
+        for stream in ["stdout", "stderr"] {
+            let redirect = stream == "stderr" ? " >&2" : ""
+            // The watchdog makes a full-pipe deadlock fail instead of hanging CI.
+            let script = """
+                (sleep 3; kill -TERM $$ 2>/dev/null) &
+                watchdog=$!
+                i=0
+                while [ "$i" -lt 8192 ]; do
+                    printf 'installer-output-buffer-test\\n'\(redirect)
+                    i=$((i + 1))
+                done
+                exec 2>/dev/null
+                kill "$watchdog" 2>/dev/null
+                wait "$watchdog" 2>/dev/null
+                exit 7
+                """
+            let result = installer.run("/bin/sh", ["-c", script])
+            c.expect(result.status, 7, "drains \(stream) before waiting for exit")
+            c.expect(result.stderr.count, stream == "stderr" ? 237_568 : 0,
+                     "captures stderr and discards stdout")
+        }
+        c.expect(installer.run("/nonexistent-meetfacts-test", []).status, -1,
+                 "reports failure to launch a tool")
+    }
+
+    // MARK: -
+
+    /// The two pieces of pure logic the sessions window leans on. Both are
+    /// small and both decide something a user sees: which label gets renamed,
+    /// and whether a speaker still needs naming at all.
+    private func speakerNaming(_ c: Checks) {
+        print("\nInstall.usesTimestamp")
+        c.expect(
+            Install.usesTimestamp(identity: "Developer ID Application: Someone (TEAMID)"), true,
+            "a real certificate gets the secure timestamp notarization requires")
+        c.expect(
+            Install.usesTimestamp(identity: "meetfacts-dev"), false,
+            "a self-signed development certificate does not")
+        c.expect(
+            Install.usesTimestamp(identity: "-"), false,
+            "and ad-hoc signing cannot be timestamped at all")
+
+        print("\nSpeakerNaming.canonical")
+        c.expect(SpeakerNaming.canonical("2"), "them 2", "a bare number means a remote speaker")
+        c.expect(SpeakerNaming.canonical(" 3 "), "them 3", "surrounding space is not part of it")
+        c.expect(SpeakerNaming.canonical("them 1"), "them 1", "a full label passes through")
+        c.expect(SpeakerNaming.canonical("Andre"), "Andre", "a name is already canonical")
+
+        print("\nSessionStore.colorIndex")
+        c.expect(SessionStore.colorIndex(for: "me"), nil, "\"me\" takes the accent, not a palette slot")
+        c.expect(SessionStore.colorIndex(for: "Me"), nil, "and case does not change that")
+        c.expect(
+            SessionStore.colorIndex(for: "them 1") == SessionStore.colorIndex(for: "them 1"), true,
+            "a speaker keeps the same colour across calls")
+        c.expect(
+            SessionStore.colorIndex(for: "them 1") != SessionStore.colorIndex(for: "them 2"), true,
+            "different speakers get different colours")
+        c.expect(
+            (0..<SessionStore.speakerPalette).contains(
+                SessionStore.colorIndex(for: "Andre") ?? -1), true,
+            "a named speaker still lands inside the palette")
+
+        print("\nSessionStore.isNamed")
+        c.expect(SessionStore.isNamed("them 2"), false, "a diarized label is not a name")
+        c.expect(SessionStore.isNamed("them"), false, "the bare prefix is not a name either")
+        c.expect(SessionStore.isNamed("me"), false, "\"me\" is the local speaker, not a name")
+        c.expect(SessionStore.isNamed("Andre"), true, "a real name is a name")
+        c.expect(
+            SessionStore.isNamed("Themba"), true,
+            "a name that merely starts with \"them\" is still a name")
+    }
+
+    /// The two bits of pure logic behind how the sessions list and transcript
+    /// read. Both decide something visible and neither needs a window.
+    private func sessionPresentation(_ c: Checks) {
+        print("\nSessionStore.blocks")
+        let segments = [
+            Transcript.Segment(speaker: "them 1", start_ms: 0, end_ms: 1000, text: "Hallo."),
+            Transcript.Segment(speaker: "them 1", start_ms: 1000, end_ms: 2000, text: "Wie geht es?"),
+            Transcript.Segment(speaker: "me", start_ms: 2000, end_ms: 3000, text: "Gut."),
+            Transcript.Segment(speaker: "them 1", start_ms: 3000, end_ms: 4000, text: "Schön."),
+        ]
+        let blocks = SessionStore.blocks(from: segments)
+        c.expect(blocks.count, 3, "consecutive turns by one speaker merge into a block")
+        c.expect(blocks.first?.text, "Hallo. Wie geht es?", "merged lines are joined")
+        c.expect(blocks.first?.startMs, 0, "a block keeps the start of its first line")
+        c.expect(
+            blocks.last?.speaker, "them 1",
+            "the same speaker returning later starts a new block, not a merge")
+        c.expect(
+            SessionStore.blocks(from: [
+                Transcript.Segment(speaker: "me", start_ms: 0, end_ms: 1, text: "   ")
+            ]).isEmpty, true, "a blank segment contributes nothing")
+
+        print("\nSessionStore.correct")
+        let corrigible = [
+            Transcript.Segment(speaker: "them 1", start_ms: 0, end_ms: 1000, text: "Mietli"),
+            Transcript.Segment(speaker: "them 1", start_ms: 1000, end_ms: 2500, text: "oder von was"),
+            Transcript.Segment(speaker: "me", start_ms: 2500, end_ms: 3000, text: "Ja."),
+        ]
+        let merged = SessionStore.blocks(from: corrigible)
+        c.expect(merged.first?.segments, 0..<2, "a block records which segments it merged")
+        c.expect(merged.last?.segments, 2..<3, "and the next block starts where it left off")
+        // The write itself needs a session on disk; what matters here is that
+        // the range a correction would replace covers exactly the right
+        // segments and keeps the block's own span.
+        c.expect(merged.first?.startMs, 0, "a corrected block would keep the first start")
+        c.expect(
+            corrigible[(merged.first?.segments.upperBound ?? 1) - 1].end_ms, 2500,
+            "and the last end, so the replacement covers the same span")
+
+        print("\nSessionStore.speakerOrder")
+        c.expect(
+            SessionStore.speakerOrder(in: merged), ["them 1", "me"],
+            "speakers come back in the order they first talk, without repeats")
+
+        print("\nSessionStore.date(fromFolderName:)")
+        c.expect(
+            SessionStore.date(fromFolderName: "2026.09.15-1432") != nil, true,
+            "a session folder name is a timestamp")
+        c.expect(
+            SessionStore.date(fromFolderName: "2026.09.15-1432-2") != nil, true,
+            "a same-minute collision suffix still parses")
+        c.expect(
+            SessionStore.date(fromFolderName: "not-a-session"), nil,
+            "anything else is undated rather than wrong")
+    }
+
+    /// Ticking action items off, and which summary engine leads.
+    private func actionItems(_ c: Checks) throws {
+        print("\nMeetingSummary.ActionItem decoding")
+        let decoder = JSONDecoder()
+        let legacy = Data(#"{"task":"Send the deck","owner":"Kai"}"#.utf8)
+        let old = try decoder.decode(MeetingSummary.ActionItem.self, from: legacy)
+        c.expect(old.done, false, "a summary written before ticks existed still reads")
+        c.expect(old.task, "Send the deck", "and keeps its task")
+        let ticked = try decoder.decode(
+            MeetingSummary.ActionItem.self,
+            from: Data(#"{"task":"Send the deck","owner":null,"done":true}"#.utf8))
+        c.expect(ticked.done, true, "a tick round-trips")
+        c.expect(ticked.owner, nil, "an absent owner is absent, not empty")
+
+        print("\nMeetingSummary.rendered")
+        var summary = MeetingSummary(overview: "Short one.")
+        summary.actionItems = [
+            .init(task: "Send the deck", owner: "Kai", done: true),
+            .init(task: "Book the room", owner: nil),
+        ]
+        let markdown = summary.rendered(title: "Jour-Fixe")
+        c.expect(markdown.contains("- [x] Send the deck"), true, "a done item renders ticked")
+        c.expect(markdown.contains("- [ ] Book the room"), true, "an open one does not")
+
+        print("\nSummarizer.Stage")
+        c.expect(
+            Summarizer.Stage.condensing(part: 2, of: 5).label, "Condensing part 2 of 5…",
+            "the one stage whose length is known in advance says so")
+        c.expect(Summarizer.Stage.starting.label.isEmpty, false, "and every stage has a label")
+        c.expect(Summarizer.Stage.writing.label.isEmpty, false, "including the last one")
+
+        print("\nMeetingSummary.carryingProgress")
+        var before = MeetingSummary(overview: "First pass.")
+        before.actionItems = [
+            .init(task: "Send the deck", owner: "Kai", done: true, reminderID: "rem-1"),
+            .init(task: "Book the room", owner: nil, done: false),
+        ]
+        var after = MeetingSummary(overview: "Second pass, different words.")
+        after.actionItems = [
+            .init(task: "Send the deck", owner: "Kai"),
+            .init(task: "Reserve a meeting room", owner: nil),
+        ]
+        let merged = after.carryingProgress(from: before)
+        c.expect(
+            merged.actionItems[0].done, true,
+            "an item whose wording survived is the same commitment and keeps its tick")
+        c.expect(
+            merged.actionItems[0].reminderID, "rem-1",
+            "and keeps its reminder, so a re-summary does not orphan one and make a second")
+        c.expect(
+            merged.actionItems[1].done, false,
+            "a reworded item starts fresh — matching loosely would tick off something nobody did")
+        c.expect(
+            merged.overview, "Second pass, different words.",
+            "and the new summary is the one kept")
+
+        print("\nSessionStore.setActionItem")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-actions-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try summary.write(to: dir, title: "Jour-Fixe")
+
+        try SessionStore.setActionItem(at: 1, done: true, in: dir)
+        c.expect(
+            SessionStore.summary(in: dir)?.actionItems.map(\.done), [true, true],
+            "ticking one leaves the other alone")
+        try SessionStore.setActionItem(at: 0, done: false, in: dir)
+        c.expect(
+            SessionStore.summary(in: dir)?.actionItems.map(\.done), [false, true],
+            "and a tick can be taken back")
+        // An index past the end is what a stale list hands you; it must not
+        // throw or rewrite the file.
+        try SessionStore.setActionItem(at: 9, done: true, in: dir)
+        c.expect(
+            SessionStore.summary(in: dir)?.actionItems.count, 2,
+            "an index that no longer exists changes nothing")
+
+        print("\nSessionStore.actionItems")
+        let session = SessionStore.load(dir: dir)
+        c.expect(
+            SessionStore.actionItems(in: [session]).map(\.item.task), ["Send the deck"],
+            "the open list leaves out what is done")
+        c.expect(
+            SessionStore.actionItems(in: [session], includingDone: true).count, 2,
+            "and shows everything when asked")
+        c.expect(
+            SessionStore.actionItems(in: [session]).first?.index, 0,
+            "each item carries its position, since the text is not unique")
+
+        print("\nSummaryPrompt.title")
+        c.expect(SummaryPrompt.title("Budget review"), "Budget review", "a clean title passes through")
+        c.expect(
+            SummaryPrompt.title("\"Q4 planning\""), "Q4 planning",
+            "models quote it however firmly they are asked not to")
+        c.expect(
+            SummaryPrompt.title("Meeting: Pipeline security"), "Pipeline security",
+            "and prefix it with the word they were told to leave out")
+        c.expect(
+            SummaryPrompt.title("Recorder integration."), "Recorder integration",
+            "a trailing full stop is not part of a name")
+        c.expect(SummaryPrompt.title("   "), nil, "whitespace is not a title")
+        c.expect(SummaryPrompt.title(nil), nil, "neither is a missing field")
+        c.expect(
+            SummaryPrompt.title(String(repeating: "long ", count: 20)), nil,
+            "a paragraph means the model answered the wrong question — better a date")
+        c.expect(
+            SummaryPrompt.title("Two\nlines"), nil,
+            "and a name does not have a second line")
+
+        print("\nSummaryPrompt.parse carries the title")
+        let parsed = try SummaryPrompt.parse(
+            #"{"title":"Pipeline security","overview":"Talked it through.","keyPoints":[]}"#)
+        c.expect(parsed.title, "Pipeline security", "the title comes back with the summary")
+        let untitled = try SummaryPrompt.parse(#"{"overview":"Talked it through."}"#)
+        c.expect(untitled.title, nil, "a reply without one still parses")
+
+        print("\nSummarizer.engines — pinning Apple")
+        if #available(macOS 26.0, *) {
+            let pinned = Summarizer.engines(choice: Summarizer.appleChoice)
+            c.expect(pinned.count, 1, "pinned means pinned — no second engine to fall through to")
+            c.expect(
+                pinned.first?.name, AppleSummaryEngine().name,
+                "and the one engine is Apple's")
+        }
+
+        print("\nMeetingSummary.ActionItem reminderID")
+        let withReminder = try JSONDecoder().decode(
+            MeetingSummary.ActionItem.self,
+            from: Data(#"{"task":"Send the deck","owner":null,"reminderID":"x-apple-reminder:1"}"#.utf8))
+        c.expect(
+            withReminder.reminderID, "x-apple-reminder:1",
+            "a pushed item remembers where it went, so a second push cannot duplicate it")
+        let never = try JSONDecoder().decode(
+            MeetingSummary.ActionItem.self, from: Data(#"{"task":"Book the room"}"#.utf8))
+        c.expect(never.reminderID, nil, "and one written before this existed still reads")
+
+        print("\nSummarizer.engines")
+        c.expect(
+            Summarizer.engines(choice: "mlx-community/Qwen3-8B").first?.name.hasPrefix("oMLX"),
+            true, "a model named in the config leads")
+        if #available(macOS 26.0, *) {
+            c.expect(
+                Summarizer.engines(choice: nil).first?.name, AppleSummaryEngine().name,
+                "with nothing chosen, the engine that needs no download leads")
+            c.expect(
+                Summarizer.engines(choice: "mlx-community/Qwen3-8B").count, 2,
+                "and the other is still a fallback rather than being dropped")
+        }
+    }
+
+    /// The trial clock and the licence on disk.
+    ///
+    /// Both write real files and a real keychain item, so both are pointed at
+    /// disposable ones. Clobbering the live trial would silently hand this Mac
+    /// another thirty days, or take them away.
+    private func trial(_ c: Checks) throws {
+        #if !DEBUG
+            // The storage overrides this section relies on are DEBUG-only now,
+            // so in a release build it would write to this Mac's real trial —
+            // silently handing it another thirty days, or taking them away.
+            print("\nTrial — skipped: needs a debug build, because the storage overrides it")
+            print("  points at disposable files are compiled out of release builds.")
+            return
+        #endif
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-licence-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        print("\nTrial")
+        let trialFile = dir.appendingPathComponent("trial")
+        setenv("MEETFACTS_TRIAL", trialFile.path, 1)
+        setenv("MEETFACTS_TRIAL_SERVICE", "com.meetfacts.Meetfacts.selftest", 1)
+        defer {
+            if keychain { Trial.erase() }
+            unsetenv("MEETFACTS_TRIAL")
+            unsetenv("MEETFACTS_TRIAL_SERVICE")
+        }
+        // Everything in here goes through the keychain: `Trial` writes the start
+        // date to a keychain item as well as a file, which is the point of it.
+        var begun: Date?
+        if keychainOptIn("Trial storage") {
+            Trial.erase()
+            c.expect(Trial.started(), nil, "a Mac that has never run meetfacts has no trial")
+
+            let started = Trial.startIfNeeded()
+            begun = started
+            c.expect(Trial.started() != nil, true, "opening the app starts it")
+            c.expect(
+                Trial.startIfNeeded(now: started.addingTimeInterval(86_400)), started,
+                "and opening it again does not restart it")
+
+            // The whole point of the keychain half: deleting the app takes the
+            // support file with it and must not buy another thirty days.
+            try? FileManager.default.removeItem(at: trialFile)
+            c.expect(
+                Trial.started(), started,
+                "deleting the app leaves the keychain record, so a reinstall is not a fresh trial")
+            c.expect(Trial.startIfNeeded(), started, "and the file is written back from it")
+        }
+
+        // The arithmetic needs no storage at all, so it runs either way, from a
+        // fixed start rather than whatever `startIfNeeded` just wrote.
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        c.expect(Trial.daysLeft(from: start, now: start), 30, "day zero has the whole trial")
+        c.expect(
+            Trial.daysLeft(from: start, now: start.addingTimeInterval(29 * 86_400)), 1,
+            "the last day has one left")
+        c.expect(
+            Trial.daysLeft(from: start, now: start.addingTimeInterval(45 * 86_400)), 0,
+            "and it floors at zero rather than counting backwards")
+
+        // Counting day *boundaries* in the local timezone loses a day to the
+        // repeated hour when DST ends, so a 29-day-old trial read as "2 days
+        // left". The zone is pinned rather than inherited so this fails on a
+        // build machine in any timezone on any date — the checks above only
+        // straddle a transition by luck, and stop catching it next week.
+        let zone = NSTimeZone.default
+        NSTimeZone.default = TimeZone(identifier: "Europe/Berlin") ?? zone
+        // 2025-10-25T12:00:00Z, the day before Berlin's clocks go back.
+        let acrossDST = Date(timeIntervalSince1970: 1_761_393_600)
+        c.expect(
+            Trial.daysLeft(from: acrossDST, now: acrossDST.addingTimeInterval(29 * 86_400)), 1,
+            "a trial spanning a DST change still counts real days")
+        c.expect(
+            Entitlement.resolve(
+                record: nil, trialStarted: acrossDST,
+                now: acrossDST.addingTimeInterval(29 * 86_400)),
+            .trial(daysLeft: 1), "and the entitlement agrees, not just the counter")
+        NSTimeZone.default = zone
+
+        print("\nEntitlement")
+        // The licence side of this is checked against a stubbed Polar in the
+        // `licence` section; here it is only the trial's half of the same
+        // decision.
+        c.expect(
+            Entitlement.resolve(
+                record: nil, trialStarted: start, now: start.addingTimeInterval(86_400)),
+            .trial(daysLeft: 29), "inside the trial, with the days left")
+        c.expect(
+            Entitlement.resolve(
+                record: nil, trialStarted: start, now: start.addingTimeInterval(40 * 86_400)),
+            .free, "after it, the free tier — not a lockout")
+        c.expect(
+            Entitlement.resolve(
+                record: grantedRecord(), trialStarted: start, now: SelfTest.t0),
+            .pro, "a licence outranks an expired trial")
+        c.expect(Entitlement.lapsed.allowsPro, true, "because lapsed is not revoked")
+
+        print("\nAudioDevices.isPlumbing")
+        c.expect(
+            AudioDevices.isPlumbing(uid: "CADefaultDeviceAggregate-38903-4", name: "CADefaultDeviceAggregate-38903-4"),
+            true, "CoreAudio's own wrapper is not a microphone anyone meant to pick")
+        c.expect(
+            AudioDevices.isPlumbing(uid: "F1B2-...", name: "meetfacts-tap"), true,
+            "and neither is the aggregate the system tap runs on")
+        c.expect(
+            AudioDevices.isPlumbing(uid: "BuiltInMicrophoneDevice", name: "MacBook Pro Microphone"),
+            false, "a real microphone is left alone")
+        c.expect(
+            AudioDevices.isPlumbing(uid: "AppleUSBAudioEngine:Logitech", name: "Logitech StreamCam"),
+            false, "so is a USB one")
+
+        // `OMLXKey.store` is a keychain item too — that is how a typed key
+        // outranks the one in oMLX's own settings file.
+        if keychainOptIn("\nOMLXKey") {
+            print("\nOMLXKey")
+            let omlxDir = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("meetfacts-omlx-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: omlxDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: omlxDir) }
+            let settings = omlxDir.appendingPathComponent("settings.json")
+            setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
+            setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
+            defer {
+                OMLXKey.store(nil)
+                unsetenv("MEETFACTS_OMLX_SETTINGS")
+                unsetenv("MEETFACTS_OMLX_SERVICE")
+            }
+            OMLXKey.store(nil)
+
+            c.expect(OMLXKey.current, nil, "no file and no typed key is no key at all")
+            c.expect(OMLXKey.source, .none, "and nothing claims to be the source")
+
+            try Data(#"{"auth":{"api_key":"from-settings"}}"#.utf8).write(to: settings)
+            c.expect(OMLXKey.current, "from-settings", "oMLX's own settings supply it")
+            c.expect(OMLXKey.source, .omlxSettings, "and say so, since that is worth showing")
+
+            OMLXKey.store("typed-by-hand")
+            c.expect(
+                OMLXKey.current, "typed-by-hand",
+                "a key typed into Meetfacts wins — someone running oMLX elsewhere needs a way to say so")
+            c.expect(OMLXKey.source, .typed, "and that is reported as the source")
+            OMLXKey.store(nil)
+            c.expect(
+                OMLXKey.current, "from-settings", "clearing it falls back rather than to nothing")
+
+            // Every one of these is a reason to fall back quietly: the server may
+            // not want a key at all, and failing here would break a working setup.
+            try Data(#"{"auth":{}}"#.utf8).write(to: settings)
+            c.expect(OMLXKey.current, nil, "a settings file with no key is not an error")
+            try Data("not json".utf8).write(to: settings)
+            c.expect(OMLXKey.current, nil, "and neither is one that does not parse")
+        }
+
+        print("\nStudio.Theme")
+        c.expect(Studio.Theme.named(nil).id, "amber", "no theme stored is the brand one")
+        c.expect(Studio.Theme.named("banana").id, "amber", "and so is a name that no longer exists")
+        c.expect(Studio.Theme.named("ocean").id, "ocean", "a stored one is honoured")
+        c.expect(
+            Set(Studio.Theme.all.map(\.id)).count, Studio.Theme.all.count,
+            "every theme has a distinct id, since the id is what is stored")
+        // The pair of constraints a colour picker cannot know about: the light
+        // ink has to read as text on paper, the dark ink on graphite.
+        func luminance(_ hex: UInt32) -> Double {
+            let r = Double((hex >> 16) & 0xFF) / 255
+            let g = Double((hex >> 8) & 0xFF) / 255
+            let b = Double(hex & 0xFF) / 255
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        c.expect(
+            Studio.Theme.all.allSatisfy { luminance($0.inkLight) < 0.4 }, true,
+            "every light-mode ink is dark enough to read on a pale surface")
+        c.expect(
+            Studio.Theme.all.allSatisfy { luminance($0.inkDark) > 0.6 }, true,
+            "and every dark-mode ink is light enough to read on graphite")
+
+        print("\nConfig.systemAudioScope")
+        // Opinionated by default: music players are never what you meant to
+        // record into a meeting.
+        if case .excluding(let muted) = Config.systemAudioScope() {
+            c.expect(
+                muted.contains("com.spotify.client"), true,
+                "with nothing configured, Spotify is excluded rather than captured")
+        } else {
+            c.expect("everything", "excluding", "the default scope should exclude the players")
+        }
+        c.expect(
+            Config.defaultMuted.contains("com.google.Chrome"), false,
+            "a browser is never muted by default — every call happens in one")
+
+        print("\nLicenceStore.mayInstall")
+        // The update year now runs 365 days from the licence key's created_at,
+        // computed here rather than read off a signed field.
+        let licensed = MemoryVault()
+        licensed.write(grantedRecord())
+        let after = SelfTest.t0.addingTimeInterval(400 * 86_400)
+        c.expect(
+            LicenceStore.mayInstall(
+                publishedOn: after, securityFix: false, now: SelfTest.t0, in: licensed),
+            false, "a feature release past the update year is not offered")
+        c.expect(
+            LicenceStore.mayInstall(
+                publishedOn: after, securityFix: true, now: SelfTest.t0, in: licensed),
+            true, "a security fix always is")
+        c.expect(
+            LicenceStore.mayInstall(
+                publishedOn: after, securityFix: false, now: SelfTest.t0, in: MemoryVault()),
+            true, "and with no licence at all the free tier tracks the newest build")
+
+        print("\nGates")
+        // Every Pro feature routes through one predicate. Checking it here is
+        // what makes "it is gated" a fact rather than a claim about call sites
+        // nobody re-reads. Runs last, because it leaves this Mac unlicensed.
+        //
+        // `LicenceStore.entitlement` defaults to the keychain vault and reads
+        // `Trial.started()`, so it needs both the keychain and the disposable
+        // trial the storage block above wrote. The same decision is asserted
+        // purely under `Entitlement` either way.
+        if let begun {
+            c.expect(
+                LicenceStore.entitlement(now: begun.addingTimeInterval(40 * 86_400)), .free,
+                "past the trial with no licence, this Mac is free")
+            // Through the entitlement, because allowsPro reads the real clock and
+            // this Mac is inside its trial right now — which is the correct
+            // answer today and the wrong one to assert against.
+            c.expect(
+                LicenceStore.entitlement(now: begun.addingTimeInterval(40 * 86_400)).allowsPro,
+                false, "and Pro is refused there")
+        } else {
+            print("LicenceStore.entitlement — skipped with Trial storage above, same reason.")
+        }
+        c.expect(
+            ProFeature.allCases.map(\.rawValue).sorted(),
+            ["autoName", "autoSummary", "calendar", "meetingAlerts"],
+            "the Pro list names the four things gated, as the app names them")
+        c.expect(
+            ProFeature.allCases.allSatisfy { !$0.label.isEmpty && !$0.blurb.isEmpty }, true,
+            "and each can say what it is, since the licence pane lists them")
+    }
+
+    /// Naming a session, and the initials on a speaker's disc.
+    ///
+    /// The name lives in a file beside the audio, so this writes real files —
+    /// in a temp directory, never in the recordings folder.
+    private func sessionNaming(_ c: Checks) throws {
+        print("\nSessionStore.rename")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-name-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func session() -> Session { SessionStore.load(dir: dir) }
+
+        c.expect(session().name, nil, "a session with no name.txt has no name")
+        c.expect(
+            session().title, session().derivedTitle,
+            "and it is titled after its meeting or its date")
+
+        try SessionStore.rename(session(), to: "  Board review  ")
+        c.expect(session().name, "Board review", "a typed name is stored trimmed")
+        c.expect(session().title, "Board review", "and it wins over the derived title")
+        c.expect(session().listTitle, "Board review", "in the sidebar too")
+
+        try SessionStore.rename(session(), to: "   ")
+        c.expect(session().name, nil, "clearing the name removes the file")
+        c.expect(
+            session().title, session().derivedTitle,
+            "so the session goes back to its derived title rather than a blank one")
+        c.expect(
+            FileManager.default.fileExists(atPath: SessionStore.nameURL(in: dir).path), false,
+            "and nothing empty is left behind on disk")
+        // Clearing a name that was never set must not throw on the missing file.
+        try SessionStore.rename(session(), to: "")
+
+        print("\nSpeakerAvatar.initials")
+        c.expect(SpeakerAvatar.initials(of: "Jane Smith"), "JS", "two words give two letters")
+        c.expect(SpeakerAvatar.initials(of: "them 2"), "T2", "a diarized label reads as itself")
+        c.expect(SpeakerAvatar.initials(of: "me"), "M", "one word gives one letter")
+        c.expect(
+            SpeakerAvatar.initials(of: "Ada Byron Lovelace"), "AB",
+            "a third word does not make a third letter")
+        c.expect(SpeakerAvatar.initials(of: "   "), "?", "and nothing at all still renders")
+    }
+
+    /// Renaming and forgetting a remembered voice.
+    ///
+    /// Pointed at a disposable registry through MEETFACTS_SPEAKERS: these write,
+    /// and the live registry holds embeddings that cannot be recaptured
+    /// without the original audio.
+    private func speakerRegistryEditing(_ c: Checks) throws {
+        print("\nSpeakerRegistry.rename / forget")
+        // Both paths, read before the override is in place. The real profiles
+        // may still be sitting at the legacy path — `init()` migrates them on
+        // first use, and the first use on a given Mac could well be a test.
+        let live = SpeakerRegistry.url
+        let legacy = SpeakerRegistry.legacyURL
+        let before = (try? Data(contentsOf: live), try? Data(contentsOf: legacy))
+
+        let path = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-registry-\(UUID().uuidString).json")
+        setenv("MEETFACTS_SPEAKERS", path.path, 1)
+        defer {
+            unsetenv("MEETFACTS_SPEAKERS")
+            try? FileManager.default.removeItem(at: path)
+        }
+        // An empty registry, written before the first read: `init()` migrates
+        // ~/.config/meetfacts/speakers.json into whatever path is current, so
+        // pointing somewhere disposable is not on its own enough to start
+        // from nothing.
+        try Data("[]".utf8).write(to: path)
+
+        var registry = SpeakerRegistry()
+        try registry.learn(name: "them 2", embedding: [1, 0, 0])
+        try registry.learn(name: "Kai", embedding: [0, 1, 0])
+
+        try registry.rename("them 2", to: "Andres")
+        c.expect(
+            SpeakerRegistry().profiles.map(\.name).sorted(), ["Andres", "Kai"],
+            "a renamed voice keeps its place and loses its old name")
+        c.expect(
+            SpeakerRegistry().bestMatch(for: [1, 0, 0]), "Andres",
+            "and is still recognised by the embedding it was learned from")
+
+        // Renaming onto an existing name is a merge, which is the same
+        // operation as folding two voices together inside a session.
+        try registry.rename("Andres", to: "Kai")
+        c.expect(SpeakerRegistry().profiles.count, 1, "renaming onto an existing name merges")
+        c.expect(
+            SpeakerRegistry().bestMatch(for: [1, 1, 0]), "Kai",
+            "and the blend answers to both voices")
+
+        try registry.forget("Kai")
+        c.expect(SpeakerRegistry().profiles.isEmpty, true, "forgetting removes the profile")
+        try registry.forget("nobody")
+        c.expect(SpeakerRegistry().profiles.isEmpty, true, "forgetting an unknown name is a no-op")
+
+        c.expect((try? Data(contentsOf: live)) == before.0, true, "the real registry is untouched")
+        c.expect(
+            (try? Data(contentsOf: legacy)) == before.1, true,
+            "and so is the copy it may not have migrated from yet")
+    }
+
+    /// Sorting and search counting. Both are pure, and both are wrong in ways
+    /// that look plausible on screen — a miscount reads as a working search.
+    private func sessionTools(_ c: Checks) {
+        print("\nSessionStore.sorted")
+        func session(_ name: String, _ duration: TimeInterval?) -> Session {
+            Session(
+                dir: URL(fileURLWithPath: "/tmp/\(name)"), started: nil, duration: duration,
+                meeting: nil, hasTranscript: true, hasSummary: false, hasSpeakers: false)
+        }
+        let items = [
+            session("2026.09.11-1403", 2640),
+            session("2026.09.15-1432", 3660),
+            session("2026.09.07-1002", nil),
+        ]
+        c.expect(
+            SessionStore.sorted(items, by: .newest).first?.id, "2026.09.15-1432",
+            "newest first is the most recent folder")
+        c.expect(
+            SessionStore.sorted(items, by: .oldest).first?.id, "2026.09.07-1002",
+            "oldest first is the other end")
+        c.expect(
+            SessionStore.sorted(items, by: .longest).first?.id, "2026.09.15-1432",
+            "longest first is the longest recording")
+        c.expect(
+            SessionStore.sorted(items, by: .longest).last?.id, "2026.09.07-1002",
+            "a session with no duration sorts last, not as zero length")
+
+        print("\nSessionStore.occurrences")
+        c.expect(SessionStore.occurrences(of: "deal", in: "deal Deal DEAL"), 3, "matching ignores case")
+        c.expect(
+            SessionStore.occurrences(of: "aa", in: "aaaa"), 2,
+            "matches do not overlap, so counting cannot run away")
+        c.expect(SessionStore.occurrences(of: "nope", in: "hello"), 0, "no match counts zero")
+        c.expect(SessionStore.occurrences(of: "", in: "hello"), 0, "an empty term matches nothing")
+
+        print("\nSessionStore.ranges")
+        let text = "Deal, deal and DEAL."
+        let found = SessionStore.ranges(of: "deal", in: text)
+        c.expect(found.count, 3, "every match is returned, not just counted")
+        c.expect(
+            found.map { text.distance(from: text.startIndex, to: $0.lowerBound) }, [0, 6, 15],
+            "matches come back in reading order, at the right offsets")
+        c.expect(
+            SessionStore.ranges(of: "x", in: "hello").isEmpty, true,
+            "no match yields no ranges rather than an empty range")
+    }
+
+    /// Whose permissions a message is about. Getting this wrong is not
+    /// cosmetic: it sends someone to toggle the wrong row in a Privacy pane.
+    private func responsibleProcess(_ c: Checks) {
+        print("\nResponsible.appName(fromExecutablePath:)")
+        c.expect(
+            Responsible.appName(fromExecutablePath: "/Applications/iTerm.app/Contents/MacOS/iTerm2"),
+            "iTerm.app", "a plain app is itself")
+        c.expect(
+            Responsible.appName(
+                fromExecutablePath:
+                    "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper"),
+            "Claude.app",
+            "a nested helper collapses to the app macOS actually holds responsible")
+        c.expect(
+            Responsible.appName(fromExecutablePath: "/bin/zsh"), nil,
+            "a shell is not an app, and naming it helps nobody")
+        c.expect(
+            Responsible.appName(fromExecutablePath: "/usr/local/bin/meetfacts"), nil,
+            "neither is our own bare binary")
+        c.expect(
+            Responsible.appName(fromExecutablePath: "/Users/me/My.app.backup/bin/tool"), nil,
+            "a directory that merely ends in .app is not a bundle")
+    }
+
+    private func near(_ a: Float, _ b: Float) -> Bool { abs(a - b) < 1e-6 }
+
+    private func cosine(_ c: Checks) {
+        print("SpeakerRegistry.cosine")
+        c.expect(near(SpeakerRegistry.cosine([1, 2, 3], [1, 2, 3]), 1), true, "identical vectors match")
+        c.expect(
+            near(SpeakerRegistry.cosine([1, 2, 3], [10, 20, 30]), 1), true,
+            "similarity is scale-invariant")
+        c.expect(
+            near(SpeakerRegistry.cosine([1, 0], [0, 1]), 0), true, "orthogonal vectors score zero")
+        // Degenerate inputs must land on -1, never NaN — NaN loses every
+        // comparison in bestMatch and would silently drop a known speaker.
+        c.expect(SpeakerRegistry.cosine([1, 2], [1, 2, 3]), Float(-1), "length mismatch scores -1")
+        c.expect(SpeakerRegistry.cosine([], []), Float(-1), "empty vectors score -1")
+        c.expect(SpeakerRegistry.cosine([0, 0], [1, 1]), Float(-1), "a zero vector scores -1")
+    }
+
+    private func labeler(
+        _ turns: [(String, TimeInterval, TimeInterval)],
+        embeddings: [String: [Float]] = [:],
+        profiles: [SpeakerRegistry.Profile] = []
+    ) -> SpeakerLabeler {
+        SpeakerLabeler(
+            result: SpeakerDiarizer.Result(
+                turns: turns.map {
+                    SpeakerDiarizer.SpeakerTurn(speakerId: $0.0, start: $0.1, end: $0.2)
+                },
+                embeddings: embeddings
+            ),
+            registry: SpeakerRegistry(profiles: profiles)
+        )
+    }
+
+    private func labelling(_ c: Checks) {
+        print("\nSpeakerLabeler")
+        c.expect(
+            labeler([("s1", 0, 10)]).label(start: 1, end: 2), "them",
+            "a single remote voice stays plain \"them\"")
+
+        let two = labeler([("s1", 0, 5), ("s2", 5, 10)])
+        c.expect(two.label(start: 1, end: 2), "them 1", "voices are numbered by first appearance")
+        c.expect(two.label(start: 6, end: 7), "them 2", "the second voice gets the second number")
+        // 4.5–9.5 overlaps s1 by 0.5s and s2 by 4.5s.
+        c.expect(
+            two.label(start: 4.5, end: 9.5), "them 2",
+            "a straddling segment goes to the most-overlapping voice")
+
+        c.expect(
+            labeler([("s1", 0, 5), ("s2", 20, 25)]).label(start: 6, end: 6.5), "them 1",
+            "a segment in a coverage gap snaps to a turn within 2s")
+        c.expect(
+            labeler([("s1", 0, 5)]).label(start: 60, end: 61), String?.none,
+            "a segment far from every turn is left unlabelled")
+
+        let known = [SpeakerRegistry.Profile(name: "Andres", embedding: [1, 0, 0])]
+        c.expect(
+            labeler([("s1", 0, 5)], embeddings: ["s1": [1, 0, 0]], profiles: known)
+                .label(start: 1, end: 2), "Andres",
+            "a registered voice is named, not numbered")
+        c.expect(
+            labeler([("s1", 0, 5)], embeddings: ["s1": [0, 1, 0]], profiles: known)
+                .label(start: 1, end: 2), "them",
+            "an unfamiliar voice is not matched to a registered one")
+
+        // Numbering counts unnamed voices only — with Andres identified there
+        // is just one anonymous speaker left, so it is "them", not "them 1".
+        let mixed = labeler(
+            [("s1", 0, 5), ("s2", 5, 10)],
+            embeddings: ["s1": [1, 0, 0], "s2": [0, 1, 0]], profiles: known)
+        c.expect(mixed.label(start: 1, end: 2), "Andres", "the known voice keeps its name")
+        c.expect(
+            mixed.label(start: 6, end: 7), "them",
+            "the lone remaining stranger is not numbered")
+    }
+
+    private func transcode(_ c: Checks) throws {
+        print("\nTranscode")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-transcode-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("track.caf")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 24000.0,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+
+        // Scoped so the writer closes before anything reads the file back.
+        do {
+            let file = try AVAudioFile(
+                forWriting: url, settings: settings,
+                commonFormat: .pcmFormatFloat32, interleaved: false)
+            for block in 0..<100 {
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+                buffer.frameLength = 1024
+                let channel = buffer.floatChannelData![0]
+                for n in 0..<1024 {
+                    let t = Double(block * 1024 + n) / 24000.0
+                    channel[n] = Float(0.25 * sin(2.0 * Double.pi * 440.0 * t))
+                }
+                try file.write(from: buffer)
+            }
+        }
+
+        let lpcmSize = try FileManager.default
+            .attributesOfItem(atPath: url.path)[.size] as! Int
+        let lpcmFrames = try AVAudioFile(forReading: url).length
+        c.expect(lpcmFrames, 102_400, "the LPCM track holds every frame written")
+
+        c.expect(Transcode.toAAC(url), true, "compression succeeds")
+
+        let compressed = try AVAudioFile(forReading: url)
+        let formatID = compressed.fileFormat.streamDescription.pointee.mFormatID
+        c.expect(formatID, kAudioFormatMPEG4AAC, "the track is AAC afterwards")
+
+        // The encoder pads, so exact frame equality is the wrong assertion —
+        // what matters is that no audio was dropped.
+        let drift = abs(Double(compressed.length - lpcmFrames)) / 24000.0
+        c.expect(drift < 0.15, true, "duration survives the round trip (drift \(drift)s)")
+
+        let aacSize = try FileManager.default
+            .attributesOfItem(atPath: url.path)[.size] as! Int
+        c.expect(aacSize < lpcmSize / 4, true, "compression actually shrinks it")
+
+        // A failed compression must leave the original usable, never a stub.
+        let bogus = dir.appendingPathComponent("empty.caf")
+        try Data().write(to: bogus)
+        c.expect(Transcode.toAAC(bogus), false, "an unreadable track fails cleanly")
+        c.expect(
+            FileManager.default.fileExists(atPath: bogus.path), true,
+            "and leaves the original in place")
+    }
+
+    private func summaryParsing(_ c: Checks) {
+        print("\nSummaryPrompt.parse")
+        let good = """
+            {"overview": "We agreed the pipeline changes.",
+             "keyPoints": ["lead routing", "automation"],
+             "decisions": ["switch to the new pipeline"],
+             "actionItems": [{"task": "wire up routing", "owner": "Andres"},
+                             {"task": "check the numbers", "owner": null}]}
+            """
+        let parsed = try? SummaryPrompt.parse(good)
+        c.expect(parsed?.decisions.count, 1, "decisions are read")
+        c.expect(parsed?.actionItems.count, 2, "action items are read")
+        c.expect(parsed?.actionItems.first?.owner, "Andres", "an owner is kept")
+        c.expect(
+            parsed?.actionItems.last?.owner == nil, true,
+            "a null owner stays nil rather than becoming \"null\"")
+
+        // Models wrap JSON in prose and code fences however firmly they are
+        // told not to, so the object has to be found rather than assumed.
+        let fenced = "Sure! Here is the summary:\n```json\n" + good + "\n```\nHope that helps."
+        c.expect(
+            (try? SummaryPrompt.parse(fenced))?.decisions.count, 1,
+            "JSON is extracted from a fenced, chatty reply")
+
+        // Braces inside strings must not end the object early.
+        let braces = #"{"overview": "he said {done} twice", "decisions": ["ship it"]}"#
+        c.expect(
+            (try? SummaryPrompt.parse(braces))?.overview, "he said {done} twice",
+            "braces inside a string do not truncate the object")
+
+        var threw = false
+        do { _ = try SummaryPrompt.parse("I could not find anything to summarize.") } catch {
+            threw = true
+        }
+        c.expect(threw, true, "a reply with no JSON is an error, not an empty summary")
+
+        threw = false
+        do { _ = try SummaryPrompt.parse(#"{"overview": "", "decisions": []}"#) } catch {
+            threw = true
+        }
+        c.expect(threw, true, "an entirely empty summary is an error too")
+
+        print("\nSummarizer.chunks")
+        let lines = (1...50).map { "them: line \($0) of the conversation" }.joined(separator: "\n")
+        let chunks = Summarizer.chunks(of: lines, size: 200)
+        c.expect(chunks.count > 1, true, "a long transcript is split")
+        c.expect(
+            chunks.allSatisfy { $0.count <= 260 }, true,
+            "no chunk runs far past the budget")
+        // Splitting mid-turn would attribute half a sentence to the wrong
+        // speaker in the condensed notes.
+        c.expect(
+            chunks.allSatisfy { !$0.hasPrefix("line") }, true,
+            "chunks start on a speaker line, never mid-turn")
+        c.expect(
+            chunks.joined().replacingOccurrences(of: "\n", with: "").count,
+            lines.replacingOccurrences(of: "\n", with: "").count,
+            "no content is lost in the split")
+    }
+
+    private func meetingDetection(_ c: Checks) {
+        print("\nMeetingDetector.signal")
+        var meeting = MeetingContext()
+        meeting.title = "Weekly sync"
+        meeting.platform = "Google Meet"
+
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: [], calendarMeeting: nil) == nil, true,
+            "silence and no calendar is not a meeting")
+
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: ["us.zoom.xos"], calendarMeeting: nil),
+            .meetingApp("us.zoom.xos"),
+            "a dedicated meeting app is enough on its own")
+
+        // The signal that catches Meet in a browser with no calendar at all.
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: ["com.google.Chrome"], calendarMeeting: nil,
+                capturingBundleIDs: ["com.google.Chrome"]),
+            .callInProgress("com.google.Chrome"),
+            "a browser capturing the microphone is a call, calendar or not")
+
+        // holdfn holds the microphone open for its whole idle window, so its
+        // capture must never read as a meeting — this is why the check asks
+        // which app is capturing rather than whether the device is busy.
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: [], calendarMeeting: nil,
+                capturingBundleIDs: ["com.holdfn.HoldFn"]) == nil,
+            true, "holdfn capturing the microphone is not a meeting")
+        c.expect(
+            AudioProcesses.ownBundleIDs.contains("com.holdfn.HoldFn"), true,
+            "holdfn is excluded at the source too")
+        c.expect(
+            AudioProcesses.ownBundleIDs.contains("com.meetfacts.Meetfacts"), true,
+            "and so is meetfacts itself")
+
+        // The whole reason browsers are treated separately: Chrome playing
+        // audio is far more often a video than a call.
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: ["com.google.Chrome"], calendarMeeting: nil) == nil, true,
+            "a browser alone is not a meeting")
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: ["com.google.Chrome"], calendarMeeting: meeting),
+            .browserDuringEvent("com.google.Chrome"),
+            "a browser during a call-shaped calendar event is")
+
+        var noLink = MeetingContext()
+        noLink.title = "Focus time"
+        c.expect(
+            MeetingDetector.signal(
+                audibleBundleIDs: ["com.google.Chrome"], calendarMeeting: noLink) == nil, true,
+            "a calendar event with no call link does not promote a browser")
+
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: [], calendarMeeting: meeting),
+            .calendarOnly, "a call-shaped event alone is a weak signal, not nothing")
+
+        print("\nCalendarLookup.platform")
+        c.expect(
+            CalendarLookup.platform(inText: "join at https://meet.google.com/abc-defg-hij"),
+            "Google Meet", "a Meet link is recognised")
+        c.expect(
+            CalendarLookup.platform(inText: "https://acme.zoom.us/j/123"), "Zoom",
+            "a Zoom link on a vanity domain is recognised")
+        c.expect(
+            CalendarLookup.platform(inText: "Room 3, second floor") == nil, true,
+            "a physical location is not a platform")
+    }
+
+    private func audioProcesses(_ c: Checks) {
+        print("\nAudioProcesses.rootBundleID")
+        // Electron apps play audio from a helper process, never the main one.
+        // If this collapsing is wrong, picking "Google Chrome" scopes the tap
+        // to nothing and the meeting records silence — the whole feature hangs
+        // on it.
+        c.expect(
+            AudioProcesses.rootBundleID("com.google.Chrome.helper"), "com.google.Chrome",
+            "a Chrome helper resolves to Chrome")
+        c.expect(
+            AudioProcesses.rootBundleID("com.google.Chrome.helper.renderer"), "com.google.Chrome",
+            "a nested renderer helper resolves to Chrome too")
+        c.expect(
+            AudioProcesses.rootBundleID("com.tinyspeck.slackmacgap.helper"),
+            "com.tinyspeck.slackmacgap", "a Slack helper resolves to Slack")
+        c.expect(
+            AudioProcesses.rootBundleID("com.google.Chrome"), "com.google.Chrome",
+            "a plain bundle id is unchanged")
+        c.expect(
+            AudioProcesses.rootBundleID("net.whatsapp.WhatsApp"), "net.whatsapp.WhatsApp",
+            "an app with no helper is unchanged")
+        // ".helperton" must not be mistaken for a helper suffix boundary we
+        // care about — but a case difference must still match.
+        c.expect(
+            AudioProcesses.rootBundleID("com.example.App.Helper"), "com.example.App",
+            "matching is case-insensitive")
+    }
+
+    private func systemAudioScope(_ c: Checks) throws {
+        print("\nConfig.systemAudioScope")
+        // Against a throwaway file, never the real one. This used to overwrite
+        // the user's own settings and restore a copy afterwards, which held
+        // right up until something crashed in between.
+        let sandbox = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-selftest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        setenv("MEETFACTS_CONFIG", sandbox.appendingPathComponent("config.json").path, 1)
+        defer {
+            unsetenv("MEETFACTS_CONFIG")
+            try? FileManager.default.removeItem(at: sandbox)
+        }
+        func write(_ section: Any?) throws {
+            var object: [String: Any] = [:]
+            if let section { object["system_audio"] = section }
+            try FileManager.default.createDirectory(
+                at: Config.path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: Config.path)
+        }
+
+        try write(nil)
+        // Changed deliberately: with nothing configured the scope is no longer
+        // everything, it is everything except the music players. A meeting
+        // recording with someone's playlist mixed into it is worse than
+        // useless.
+        c.expect(
+            Config.systemAudioScope(), .excluding(Config.defaultMuted),
+            "no config excludes the players rather than capturing them")
+
+        try write(["mode": "only", "apps": ["com.google.Chrome"]])
+        c.expect(
+            Config.systemAudioScope(), .only(["com.google.Chrome"]), "only-mode is parsed")
+
+        try write(["mode": "exclude", "apps": ["com.spotify.client"]])
+        c.expect(
+            Config.systemAudioScope(), .excluding(["com.spotify.client"]),
+            "exclude-mode is parsed")
+
+        // A mode with no apps would scope the tap to nothing and silently
+        // record an empty meeting, so it must fall back to everything.
+        try write(["mode": "only", "apps": [String]()])
+        c.expect(
+            Config.systemAudioScope(), .everything, "only-mode with no apps records everything")
+
+        try write(["mode": "nonsense", "apps": ["com.google.Chrome"]])
+        c.expect(
+            Config.systemAudioScope(), .everything, "an unknown mode records everything")
+    }
+
+    private func crashRecovery(_ c: Checks) throws {
+        print("\nCrash recovery")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-recover-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let metaPath = dir.appendingPathComponent("meta.json")
+
+        // Nothing recorded: there is no session to rebuild.
+        TranscriptionCoordinator.recoverMeta(in: dir)
+        c.expect(
+            FileManager.default.fileExists(atPath: metaPath.path), false,
+            "an empty folder is left alone")
+
+        // A zero-byte track means capture never started — also not a session.
+        try Data().write(to: dir.appendingPathComponent("mic.caf"))
+        TranscriptionCoordinator.recoverMeta(in: dir)
+        c.expect(
+            FileManager.default.fileExists(atPath: metaPath.path), false,
+            "a zero-byte track is not treated as a recording")
+
+        // Real audio with no meta.json is exactly the interrupted-meeting case.
+        try Data(repeating: 7, count: 4096).write(to: dir.appendingPathComponent("mic.caf"))
+        TranscriptionCoordinator.recoverMeta(in: dir)
+        let meta = try SessionMeta.read(from: dir)
+        c.expect(meta.tracks.count, 1, "the surviving track is recovered")
+        c.expect(meta.tracks.first?.speaker, "me", "and keeps its speaker role")
+
+        let raw =
+            try JSONSerialization.jsonObject(with: Data(contentsOf: metaPath)) as? [String: Any]
+        c.expect(raw?["recovered"] as? Bool, true, "the session is marked as recovered")
+    }
+
+    /// Renaming and merging, against a session with no speakers.json.
+    ///
+    /// Deliberately without one: an entry there would send `learn` into
+    /// ~/.config/meetfacts/speakers.json and a test would edit the user's real
+    /// voice profiles. It did exactly that to me once before this was written.
+    private func speakerEditing(_ c: Checks) throws {
+        print("\nSpeakerNaming")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-speakers-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transcript = Transcript(
+            engine: "test", model: "test", created_at: "now",
+            segments: [
+                .init(speaker: "me", start_ms: 0, end_ms: 1000, text: "Ja, bitte."),
+                .init(speaker: "them 1", start_ms: 1000, end_ms: 2000, text: "Hallo."),
+                .init(speaker: "them 2", start_ms: 2000, end_ms: 3000, text: "Auch hallo."),
+                .init(speaker: "them", start_ms: 3000, end_ms: 4000, text: "Unattributed."),
+            ])
+        try transcript.write(to: dir)
+
+        // The bug: "me" is not in speakers.json, because only the system track
+        // is diarized, so naming yourself failed outright.
+        let renamed = try SpeakerNaming.rename("me", to: "Constantin", in: dir)
+        c.expect(renamed.previous, "me", "\"me\" can be renamed even with no voice profile")
+        c.expect(
+            renamed.voiceLearned, false,
+            "and it does not claim to have learned a voice it never had")
+        c.expect(
+            try Transcript.read(from: dir).segments.first?.speaker, "Constantin",
+            "the transcript carries the new name")
+
+        // Over-splitting is the common diarization failure, and the bare
+        // "them" bucket is audio it could not attribute at all.
+        try SpeakerNaming.merge("them", into: "them 1", in: dir)
+        let after = try Transcript.read(from: dir).segments
+        c.expect(
+            after.filter { $0.speaker == "them 1" }.count, 2,
+            "a merged speaker absorbs the other's lines")
+        c.expect(
+            after.contains { $0.speaker == "them" }, false,
+            "and the folded label is gone")
+
+        var threw = false
+        do {
+            try SpeakerNaming.merge("them 9", into: "them 1", in: dir)
+        } catch {
+            threw = true
+        }
+        c.expect(threw, true, "merging a label that is not there is an error, not a no-op")
+    }
+
+    private func sessionMeta(_ c: Checks) throws {
+        print("\nSessionMeta")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-selftest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func writeMeta(_ files: [String: String]) throws {
+            let data = try JSONSerialization.data(withJSONObject: ["files": files])
+            try data.write(to: dir.appendingPathComponent("meta.json"))
+        }
+
+        try writeMeta(["mic": "mic.caf", "system": "system.caf"])
+        let ok = try SessionMeta.read(from: dir)
+        c.expect(ok.tracks.count, 2, "a well-formed meta.json yields both tracks")
+        c.expect(ok.tracks.first?.speaker, "me", "the mic track is \"me\"")
+
+        // resumePending adopts any folder holding a meta.json, so a track name
+        // that escapes the session directory has to be refused, not joined.
+        for bad in ["../../../etc/passwd", "sub/dir.caf", "..", ""] {
+            try writeMeta(["mic": bad])
+            var refused = false
+            do { _ = try SessionMeta.read(from: dir) } catch { refused = true }
+            c.expect(refused, true, "refuses a track named \"\(bad)\"")
+        }
+    }
+
+    private func transcriptRendering(_ c: Checks) throws {
+        print("\nTranscript")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-selftest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try Transcript(
+            engine: "parakeet",
+            model: "parakeet-tdt-0.6b-v3-coreml",
+            created_at: "2026-01-01T00:00:00Z",
+            segments: [
+                .init(speaker: "me", start_ms: 1_000, end_ms: 2_000, text: "hello"),
+                .init(speaker: "Andres", start_ms: 3_725_000, end_ms: 3_726_000, text: "still here"),
+            ]
+        ).write(to: dir)
+
+        let reread = try Transcript.read(from: dir)
+        c.expect(reread.segments.count, 2, "transcript.json round-trips")
+        c.expect(reread.segments[0].speaker, "me", "speaker labels survive the round-trip")
+
+        let md = try String(contentsOf: dir.appendingPathComponent("transcript.md"), encoding: .utf8)
+        c.expect(md.contains("**[0:01] me:** hello"), true, "markdown renders a sub-minute timestamp")
+        // Past an hour the clock has to grow a third field, or 1:02:05 reads as 1:02.
+        c.expect(
+            md.contains("**[1:02:05] Andres:** still here"), true,
+            "markdown renders an hour-plus timestamp")
+    }
+}

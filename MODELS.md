@@ -1,6 +1,6 @@
 # Model weights
 
-quill **does not redistribute model weights**. They are downloaded by the user,
+Meetfacts **does not redistribute model weights**. They are downloaded by the user,
 on first use, directly from Hugging Face into FluidAudio's shared per-machine
 cache. This file records what those weights are licensed under, because "the
 user downloads it" shrinks the question to *"is commercial use permitted"* — it
@@ -22,9 +22,9 @@ and `-v2`). The diarization models derive from
 
 ## What this obliges us to do
 
-**CC-BY-4.0 requires attribution** on every model quill uses. Shipping quill —
+**CC-BY-4.0 requires attribution** on every model meetfacts uses. Shipping meetfacts —
 paid or free — means crediting NVIDIA and the pyannote/WeSpeaker authors
-somewhere the user can see it. The README and `quill doctor` are the
+somewhere the user can see it. The README and `meetfacts doctor` are the
 attribution surface. Do not remove it.
 
 ## Open item — read this before pricing diarization
@@ -34,16 +34,16 @@ longest licence chain of anything here:
 
     pyannote/speaker-diarization-community-1   (CC-BY-4.0, GATED)
         └── FluidInference/speaker-diarization-coreml   (CC-BY-4.0, not gated)
-                └── quill
+                └── meetfacts
 
-The copy quill downloads is **not** gated and is openly available. The upstream
+The copy meetfacts downloads is **not** gated and is openly available. The upstream
 it derives from **is** gated — Hugging Face requires accepting conditions
 before serving its files. CC-BY-4.0 permits the redistribution, so this is
 FluidInference's compliance surface rather than ours, and pyannote states the
 community pipeline "will always remain freely accessible".
 
 The exposure is availability, not licensing: if that redistribution is ever
-pulled, quill's paid tier loses its headline feature overnight. Before taking
+pulled, meetfacts's paid tier loses its headline feature overnight. Before taking
 money for diarization, either get that in writing from FluidInference or keep
 a mirror of the weights you are permitted to serve. pyannoteAI also sells a
 paid "Precision-2" pipeline, which is the commercial pressure that makes this

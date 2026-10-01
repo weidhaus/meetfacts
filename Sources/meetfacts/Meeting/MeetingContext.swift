@@ -1,0 +1,165 @@
+import EventKit
+import Foundation
+
+/// What meetfacts knows about the meeting a recording belongs to.
+///
+/// Written beside the transcript as meeting.json. Everything is optional: a
+/// recording with no calendar event and no recognised app is still a perfectly
+/// good recording, so nothing here is allowed to block one.
+struct MeetingContext: Codable, Equatable {
+    struct Attendee: Codable, Equatable {
+        let name: String
+        let email: String?
+        let isOrganizer: Bool
+    }
+
+    var title: String?
+    /// "Google Meet", "Zoom", "Microsoft Teams" … when it can be identified.
+    var platform: String?
+    var organizer: String?
+    var attendees: [Attendee] = []
+    var startedAt: Date?
+    var endsAt: Date?
+    /// Where this came from: "calendar", "audio", or both. Recorded so a
+    /// transcript never implies more certainty than it has.
+    var sources: [String] = []
+
+    var isEmpty: Bool {
+        title == nil && platform == nil && attendees.isEmpty
+    }
+
+    /// Names worth offering when labelling speakers — the other participants.
+    var speakerCandidates: [String] {
+        attendees.map(\.name).filter { !$0.isEmpty }
+    }
+}
+
+/// Reads the calendar for the meeting happening now.
+///
+/// Strictly opt-in: nothing here runs, and no permission is requested, unless
+/// `calendar_enabled` is true in config. Attendee names exist nowhere else —
+/// not in the audio, not in a window title — so this is the only way to get
+/// them, but a calendar is a lot to ask for and meetfacts works without one.
+enum CalendarLookup {
+    /// Meeting platforms recognised from a conference URL.
+    private static let platforms: [(needle: String, name: String)] = [
+        ("meet.google.com", "Google Meet"),
+        ("zoom.us", "Zoom"),
+        ("teams.microsoft.com", "Microsoft Teams"),
+        ("teams.live.com", "Microsoft Teams"),
+        ("webex.com", "Webex"),
+        ("whereby.com", "Whereby"),
+        ("discord.com", "Discord"),
+        ("slack.com", "Slack"),
+    ]
+
+    static func platform(inText text: String) -> String? {
+        let lower = text.lowercased()
+        return platforms.first { lower.contains($0.needle) }?.name
+    }
+
+    /// Current authorization, without asking for anything.
+    static var authorization: EKAuthorizationStatus {
+        EKEventStore.authorizationStatus(for: .event)
+    }
+
+    /// Readable name for a status, for diagnostics. The distinction that
+    /// matters is notDetermined (never recorded) versus denied (recorded no):
+    /// they need opposite advice and both print as "denied" otherwise.
+    static func name(of status: EKAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: return "not determined"
+        case .restricted: return "restricted"
+        case .denied: return "denied"
+        case .fullAccess: return "full access"
+        case .writeOnly: return "write only"
+        @unknown default: return "unknown (\(status.rawValue))"
+        }
+    }
+
+    /// Ask for calendar access. Returns false if denied or unavailable.
+    static func requestAccess() async -> Bool {
+        switch authorization {
+        case .fullAccess: return true
+        case .denied, .restricted: return false
+        default:
+            let store = EKEventStore()
+            return (try? await store.requestFullAccessToEvents()) ?? false
+        }
+    }
+
+    /// The meeting covering `date`, if any.
+    static func meeting(at date: Date = Date(), store: EKEventStore = EKEventStore())
+        -> MeetingContext?
+    {
+        guard authorization == .fullAccess else { return nil }
+        let predicate = store.predicateForEvents(
+            withStart: date.addingTimeInterval(-60 * 60),
+            end: date.addingTimeInterval(60 * 60),
+            calendars: nil)
+        let events = store.events(matching: predicate)
+            .filter { !$0.isAllDay }
+            .filter { $0.startDate <= date && $0.endDate >= date }
+        guard let event = bestEvent(events) else { return nil }
+        return context(from: event)
+    }
+
+    /// The next meeting starting within `within`, for the "about to start" nudge.
+    static func upcoming(
+        within: TimeInterval, from date: Date = Date(), store: EKEventStore = EKEventStore()
+    ) -> MeetingContext? {
+        guard authorization == .fullAccess else { return nil }
+        let predicate = store.predicateForEvents(
+            withStart: date, end: date.addingTimeInterval(within), calendars: nil)
+        let events = store.events(matching: predicate)
+            .filter { !$0.isAllDay }
+            .filter { $0.startDate >= date }
+            .sorted { $0.startDate < $1.startDate }
+        guard let event = bestEvent(events) else { return nil }
+        return context(from: event)
+    }
+
+    /// Score events so a real call beats an hour blocked out for focus time.
+    static func bestEvent(_ events: [EKEvent]) -> EKEvent? {
+        guard let best = events.max(by: { score($0) < score($1) }), score(best) > 0 else {
+            return nil
+        }
+        return best
+    }
+
+    private static func score(_ event: EKEvent) -> Int {
+        var score = 0
+        if conferenceText(event).flatMap(platform(inText:)) != nil { score += 3 }
+        if (event.attendees?.count ?? 0) > 1 { score += 2 }
+        if event.organizer != nil { score += 1 }
+        return score
+    }
+
+    /// Everywhere a meeting link hides.
+    private static func conferenceText(_ event: EKEvent) -> String? {
+        let parts = [event.url?.absoluteString, event.notes, event.location].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    static func context(from event: EKEvent) -> MeetingContext {
+        var context = MeetingContext()
+        context.title = event.title
+        context.startedAt = event.startDate
+        context.endsAt = event.endDate
+        context.platform = conferenceText(event).flatMap(platform(inText:))
+        context.organizer = event.organizer?.name
+        context.sources = ["calendar"]
+
+        let organizerName = event.organizer?.name
+        context.attendees = (event.attendees ?? []).compactMap { participant in
+            let mailto = participant.url.absoluteString
+                .replacingOccurrences(of: "mailto:", with: "")
+            let name = participant.name ?? mailto
+            guard !name.isEmpty else { return nil }
+            let email = participant.url.scheme == "mailto" ? mailto : nil
+            return MeetingContext.Attendee(
+                name: name, email: email, isOrganizer: name == organizerName)
+        }
+        return context
+    }
+}
