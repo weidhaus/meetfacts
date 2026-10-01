@@ -1,141 +1,279 @@
-# Licence format
+# Licensing
 
-Draft · 22 September 2026 · covers parrot and quill.
+30 September 2026 · covers meetfacts and holdfn · supersedes the offline
+signed-licence format described here before (WEI-68).
 
-A licence is a short JSON document and a signature over it. The app verifies
-the signature with a public key compiled into the binary. **No network call is
-involved at any point**, which is what lets the apps keep promising that
-nothing leaves the Mac — including the thing that decides whether you paid.
+A licence is a **Polar licence key**. The app activates it against Polar's
+customer-portal API once per Mac, then re-checks it about once a week. There
+is no signed block to paste and no public key in the binary any more.
 
-## The document
+This is a deliberate reversal of the previous design, which verified an
+Ed25519-signed licence entirely offline. The owner's call, 30 September 2026:
+the entitlement should be bound to a licence Polar actually issued and can
+revoke.
 
-```json
-{
-  "v": 1,
-  "id": "PQ-7F3A-91C4-2E08",
-  "name": "Justus-Constantin Weidhaus",
-  "email": "someone@example.com",
-  "products": ["parrot", "quill"],
-  "edition": "pro",
-  "issued": "2026-09-22",
-  "updatesUntil": "2027-09-22",
-  "majorVersion": 1
-}
+**What did not change:** recordings, transcripts, audio and dictated text
+never leave the Mac. The only thing that goes to a server is the licence key,
+the organisation id, this Mac's activation id, the app name and version, and
+the Mac's visible name. The licence pane shows that list before the first
+call.
+
+## The two calls
+
+Both endpoints are unauthenticated and documented by Polar as safe for a
+public desktop client. **No API secret ships in the app.** If a change here
+seems to need one, stop.
+
+### Activate — once per Mac
+
+```
+POST https://api.polar.sh/v1/customer-portal/license-keys/activate
+{ "key": "…", "organization_id": "…", "label": "<the Mac's name>",
+  "meta": { "app": "meetfacts", "version": "1.2.0" } }
 ```
 
-| Field | Why it exists |
+| Answer | What the app does |
 |---|---|
-| `v` | Format version. A future field that changes meaning needs a new number, not a guess. |
-| `id` | Human-readable order reference, for support. Not a secret — it is printed in the app. |
-| `name`, `email` | Shown in the app. A licence with the buyer's name on it is [social pressure not to share](https://en.wikipedia.org/wiki/Watermark), and costs nothing to implement. |
-| `products` | `["parrot"]`, `["quill"]`, or both for the bundle. One licence file covers whatever was bought, and **each app ignores entries it does not recognise** — so installing only one app is never a reason to need the other. |
-| `edition` | `pro` today. Room for a future tier without a format change. |
-| `issued` | Purchase date. |
-| `updatesUntil` | The last date whose releases this licence entitles. Twelve months from purchase; renewal moves it forward. |
-| `majorVersion` | The major version bought. `2.0` will be a paid upgrade, and this is what says whether the holder has it. |
+| `200` | Stores `id` as the activation id, then validates immediately to fill in the rest. |
+| `403` **with a Polar JSON error body** | Refused. Could be revoked, disabled, expired, unsupported, **or the activation limit**; Polar does not say which, so the message covers the likely case (limit reached) without asserting it. |
+| `404` **with a Polar JSON error body** | "Polar does not recognise that key." |
+| `403`/`404` with anything else | An outage — see [Who sent that refusal?](#who-sent-that-refusal) |
+| anything else / no answer | Treated as an outage. Nothing is stored and nothing changes. |
 
-Dates are `YYYY-MM-DD`, interpreted at **23:59:59 UTC** on that day. No times,
-no zones: a licence must not expire an hour early because the buyer flew
-somewhere.
-
-## The file
+### Validate — about once a week
 
 ```
------ BEGIN PATRONUM LICENCE -----
-eyJ2IjoxLCJpZCI6IlBRLTdGM0EtOTFDNC0yRTA4Iiwi...
-.
-3n8Kq2r5tYw9vB1cX4fG7hJ0kL6mN8pQ2sT5uV8wY1z...
------ END PATRONUM LICENCE -----
+POST https://api.polar.sh/v1/customer-portal/license-keys/validate
+{ "key": "…", "organization_id": "…", "activation_id": "…" }
 ```
 
-Base64url of the canonical JSON, a `.`, then base64url of the Ed25519
-signature. The armoured wrapper exists so the whole thing survives being
-pasted out of an email, and so a support request can quote it without a
-screenshot.
+| Answer | What the app does |
+|---|---|
+| `200` + `status: granted` | Pro, if `benefit_id` is one this build accepts. Refreshes the customer and the licence's `created_at`, and resets the last-good date and the clock anchor to **this Mac's** clock. |
+| `404` **with a Polar JSON error body** | Revoked. One code covers revocation, refund, disablement *and* a stale activation, so the message names both. Pro comes off once the refusal is confirmed. Sticky: a later outage does not undo it. |
+| `403` **with a Polar JSON error body** | This Mac's activation is not accepted. Same confirmation window. |
+| `403`/`404` with anything else | An outage — see [Who sent that refusal?](#who-sent-that-refusal) |
+| `400` | Unreachable in principle — we never send `increment_usage`. Reported as our bug and treated as an outage. |
+| `5xx`, timeout, DNS failure, unparseable body | An outage. **The entitlement does not change.** |
 
-The app also accepts a bare `payload.signature` string, because that is what
-someone will paste when the header lines get mangled.
+## Where each old field went
 
-## Canonicalisation
+| Old signed field | Now |
+|---|---|
+| `products` | `benefit_id`, checked against the constants in `PolarConfig`: this app's benefit and the bundle's. |
+| `edition: "pro"` | Implied by any granted key with an accepted benefit. |
+| `updatesUntil` | The licence key's `created_at` + 365 days, computed on this Mac. |
+| `majorVersion` | The accepted benefit set is per major version. v2 gets new Polar products with new benefits, and the v2 build ships only those. |
+| `name`, `email` | `customer.name` / `customer.email` from the validate response. |
+| `id` | Gone. The order reference lives in the customer portal. |
 
-The signature covers the **exact bytes** that were signed, carried in the file
-— not a re-serialisation of the parsed object. Re-encoding JSON is how
-signature checks quietly start failing: key order, spacing and unicode escapes
-all differ between encoders, and the first time it bites is on a customer's
-machine, not ours.
+**Polar's `expires_at` is never used as the licence end.** The published terms
+are "yours to keep", so the benefit must be configured with no expiry. A
+non-null value is a misconfigured product on our side: the app surfaces it as
+a diagnostic and leaves the entitlement alone. No Polar setting gets to
+silently end a perpetual licence somebody paid for.
 
-So: decode base64 → verify the signature over those bytes → *then* parse the
-JSON. Never parse first.
+**Polar's `last_validated_at` is not read at all.** It is an unauthenticated
+timestamp and the grace window is a deadline, so believing it let one response
+dated far in the future pin the window open forever — offline, surviving any
+later revocation. The window is measured against this Mac's own clock instead.
 
-## Keys
+## The rules the gate obeys
 
-Ed25519, and a **different keypair from the Sparkle appcast key**. Same
-primitive, same handling, separate blast radius: leaking the licence key must
-not let anyone ship a signed update, and vice versa.
+1. **Fail soft.** Only a `404` or `403` *that came from Polar* removes Pro,
+   and only after it has been seen for `PolarConfig.refusalConfirmationHours`
+   (48h). An outage at Polar must never take Pro from somebody who paid.
+2. **Offline grace: 30 days** from the last successful validation
+   (`PolarConfig.graceDays`, one constant — changing it is a one-line edit,
+   pending the owner's answer on WEI-2). Past it, the app degrades to free
+   and says so, naming the date of the last successful check. Never silently.
+3. **Re-check at most once every 7 days** (`PolarConfig.revalidateEveryDays`),
+   on launch, on a detached task. Never per feature use. The exception is a
+   licence that is already not granting Pro — revoked, or out of grace — which
+   is re-checked at the next opportunity so that reconnecting fixes it. An
+   outstanding refusal is also re-checked every launch, which is what makes the
+   confirmation window cost nothing.
+4. **Never block the UI.** 10-second timeout, background task, the pane
+   renders the cached entitlement immediately.
+5. **`lapsed` still permits everything.** A licence past its update year keeps
+   every Pro feature; only new releases stop, and security fixes always
+   install.
 
-- Private half: offline, backed up, never on a build machine.
-- Public half: `LicencePublicKey` in both apps.
+## Clocks
 
-Signing happens by hand at issuance. There is no licence server to compromise
-because there is no licence server.
+Both the trial and the grace window are counted by `Elapsed.days`, which
+measures **real elapsed time**, not local calendar days. `Calendar
+.dateComponents([.day],…)` counts day boundaries in the device's timezone, so
+a span across a DST change is off by one. Neither thing being counted starts
+at midnight, so calendar days were never the intent. One function, used for
+both, so they cannot disagree (WEI-46).
 
-## What the app does with it
+The record carries a **clock anchor**: the latest instant this Mac has ever
+observed. Grace is measured against `max(now, anchor)`, so winding the clock
+back does not hand out more grace.
 
-Verification answers exactly one question — *is this a genuine licence, and
-what does it entitle?* Everything else is policy, kept separate and testable:
+While offline the anchor only moves forward. A **successful validation resets
+it**, along with the last-good date, to this Mac's clock at that moment. That
+reset is load-bearing: without it the anchor only ever rose, so a forward jump
+left the gap between the anchor and the last validation stuck at the size of
+the jump *forever*, and no number of successful validations brought Pro back. A
+dead RTC battery or a restored VM snapshot dropped a paying customer to free
+until real time caught up (WEI-71, finding 1).
 
-```
-entitled(to: .summaries, on: today)     → free · trial · pro · lapsed
-mayInstall(update: publishedOn)         → yes if ≤ updatesUntil, or security fix
-```
+*Known limit:* a large **forward** clock jump on a Mac that is then
+permanently offline still ends the grace window early. One successful
+validation repairs it. Accepted rather than solved — the alternative is a
+trusted local clock, which does not exist. The trial is still measured against
+raw `now`, so winding the clock back does extend the *trial* even though it
+cannot extend licence grace; inconsistent, but trial abuse costs a sale that
+was probably never coming.
 
-`lapsed` still permits **everything the free tier permits**. A licence that
-ran out is not a licence that was revoked: recording and transcripts keep
-working forever, the paid features stop. Nothing recorded ever becomes
-unreadable because of a date.
+## Who sent that refusal?
 
-## Revocation, honestly
+A status code is not authenticated and not necessarily Polar's. `api.polar.sh`
+sits behind Cloudflare, which answers `403` with an **HTML** page for WAF
+rules, rate limiting, IP reputation and error 1020 — routinely, to real people
+on a VPN, on Tor, behind shared corporate NAT or on a grubby ISP range. A
+TLS-inspecting corporate proxy answers `403` or `404` for "domain not on the
+allowlist". None of those is Polar saying anything about a licence.
 
-There is none. An offline licence cannot be recalled, and a refunded licence
-keeps working.
+So `PolarClient.isPolarRefusal` only honours a `403`/`404` when the answer
+looks like Polar: a JSON content type **and** a body carrying an `error` or
+`detail` object. Anything else becomes `.unreachable`, which fails soft and
+spends grace instead of removing Pro (WEI-71, finding 2).
 
-That is a deliberate trade, not an oversight. Revocation requires the app to
-ask a server whether it is still allowed to run, which is precisely the
-behaviour the product promises not to have. The exposure is bounded by the
-refund window and the price; the cost of the alternative is the product's core
-claim.
+On top of that, a refusal that *does* look like Polar's has to persist for
+`PolarConfig.refusalConfirmationHours` before Pro actually goes off, re-checked
+on every launch. The costs are lopsided: believing one bad answer takes Pro
+from somebody who paid, while waiting a day to believe it costs a refunded
+customer one more day of an app they have stopped paying for. During the window
+the pane says the last check was not accepted and that Pro is still on, so
+nothing happens silently.
 
-If abuse ever becomes real, the lever is the **next major version** — a new
-`majorVersion`, issued only to licences in good standing — not a phone-home
-added to this one.
+## The local cache
+
+One keychain item (`com.meetfacts.Meetfacts.licence`, account `record`), holding the
+record as JSON with an HMAC-SHA256 checksum over it.
+
+That is **tamper-evident, not tamper-proof**, on purpose. It catches a
+truncated write and a hand edit. It would not survive somebody who found the
+salt in the binary. Nothing stored on a machine its owner controls is a
+defence; the defence is that Polar gets asked again every week. Do not spend
+more here.
+
+`write` **updates in place** and only adds when there is nothing to update. It
+used to delete and then add, so a failed add — locked keychain, declined
+prompt, `errSecInteractionNotAllowed` — destroyed the licence it was replacing
+and left the user on the free tier with nothing on screen explaining why. Never
+delete a record you have not replaced. `activate` checks the write result
+rather than discarding it, because reporting success while storing nothing also
+spent one of the key's activations at Polar.
+
+`kSecAttrAccessible` is set for intent only. macOS honours it for
+data-protection keychain items, and without `kSecUseDataProtectionKeychain`
+(which needs the keychain-access-group entitlement, and hides existing items)
+the item lands in the legacy keychain and the attribute is inert. Not worth the
+entitlement work for a licence key — so nothing here promises anything about
+lock state.
+
+Storage goes through the `LicenceVault` protocol. The app uses
+`KeychainVault`; the selftest uses an in-memory one, because `SecItemAdd`
+blocks forever wherever there is no login keychain and a hang is worse than a
+missing check.
 
 ## Trial
 
-The trial is not a licence and is not signed. It is a date written on first
-launch to two places:
+Unchanged, and it must stay that way: **no network, no key, no account**. A
+date written on first launch to two places:
 
 - `~/Library/Application Support/<app>/trial`
 - a keychain item, which survives dragging the app to the Trash
 
 Whichever is **earlier** wins, so reinstalling does not restart it. A
-determined person can still clear both. That is accepted: every offline scheme
-has this property, the alternative is a server, and the people who would
-bother were never going to pay.
+determined person can clear both. Accepted: the people who would bother were
+never going to pay.
 
-No email, no account, no sign-up. The trial starts because the app opened.
+## Configuration
 
-## Test vectors
+Everything that has to change when the Polar products exist is in one file,
+`Sources/<app>/PolarConfig.swift`:
 
-Committed alongside the verifier, because a signature check that has only ever
-been run against valid input has not been tested:
+- `organizationID`
+- `meetfactsBenefitID`, `holdfnBenefitID`, `bundleBenefitID`
+- `acceptedBenefitIDs` — this app's own plus the bundle's
 
-| Case | Must be |
-|---|---|
-| Known-good licence | valid, fields parsed |
-| One byte flipped in the payload | rejected |
-| One byte flipped in the signature | rejected |
-| Signed with the wrong key | rejected |
-| Truncated / empty / not base64 | rejected, no crash |
-| `updatesUntil` in the past | valid licence, updates declined |
-| Unknown product in `products` | ignored, other products still honoured |
-| Unknown `v` | rejected with a message that says to update the app |
+They currently hold `REPLACE-ME-…` placeholders. `PolarConfig.isConfigured`
+spots them, and activation refuses locally with "this build has no Polar
+product ids in it yet" rather than sending a request that can only fail.
+
+**A build must not ship with placeholders in it.** It would refuse every real
+key. That is the safe direction to fail, but it is still a broken build.
+
+## Running the checks
+
+```
+swift build
+.build/debug/meetfacts selftest --only licence
+```
+
+The `licence` section covers the whole matrix against a stubbed transport:
+granted, `404`, `403`, `500`, timeout, DNS failure, malformed body, the grace
+boundary at 29 and 31 days, an unaccepted benefit, the bundle benefit, a clock
+wound back 60 days, a non-null `expires_at`, and the exact field set of both
+request bodies.
+
+Since WEI-71 it also covers: a Cloudflare HTML `403`/`404` and a `403` with no
+content type (all outages, none recorded as a refusal); the 48-hour refusal
+confirmation window and a good answer clearing it; a clock three years ahead
+repaired by one successful validation; a `last_validated_at` a century out
+changing nothing; a keychain write that fails not being reported as an
+activation; and a background refresh not overwriting a licence activated while
+it was on the network.
+
+Each of those was checked against the unfixed code first — mutate the fix back
+and the named check goes red. The one exception is the keychain
+delete-before-add: its happy path is identical either way, so it is covered
+structurally rather than by a red test.
+
+### The keychain is opt-in
+
+Every check that reads or writes a real keychain item — the `keychainVault`
+section, and the `Trial` storage, `OMLXKey` and `LicenceStore.entitlement`
+blocks inside `trial` — runs only with `--keychain`:
+
+```
+swift build
+.build/debug/meetfacts selftest --keychain --only keychainVault
+.build/debug/meetfacts selftest --keychain --only trial
+```
+
+`--only` on its own does **not** imply it: naming a section says nothing about
+the machine it is running on. Without the flag each block prints a
+skipped-with-reason line and the run carries on.
+
+Off by default because where there is no login keychain — a headless runner, a
+non-GUI shell, an unsigned `.build` binary — `SecItemAdd` does not fail, it
+blocks forever and macOS puts up a **"Keychain Not Found"** modal offering to
+reset the keychain to defaults. `selftest` is run unattended by `make test`, so
+it must not be able to do that. Run `--keychain` by hand, on a Mac with a real
+login keychain, in a session someone is looking at.
+
+## What breaks first
+
+- **Placeholder ids in a shipped build** — every activation is refused with
+  "this build has no Polar product ids in it yet".
+- **A benefit reconfigured in Polar** — a new `benefit_id` is not in
+  `acceptedBenefitIDs`, so existing customers validate successfully and are
+  told their licence is "not for this app or this major version". Changing a
+  product's benefit in Polar is a breaking change for shipped builds.
+- **`expires_at` set on the benefit** — surfaced as a diagnostic and otherwise
+  ignored, but it means the product is misconfigured and needs fixing in
+  Polar.
+- **A long Polar outage** — nobody notices for 30 days, then everybody
+  degrades to free at once.
+- **Polar changing its error-body shape** — `isPolarRefusal` stops recognising
+  a genuine refusal, so revocations become outages and a revoked licence keeps
+  working for the length of the grace window. Fails in the generous direction,
+  but it is a real way for the gate to stop gating.
+- **A middlebox that answers `403` with a Polar-shaped JSON error** — would be
+  believed. Two launches 48 hours apart are needed, so it has to be persistent.

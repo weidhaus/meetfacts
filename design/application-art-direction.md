@@ -1,10 +1,10 @@
-# Quill + Parrot · Application art direction
+# Meetfacts + HoldFn · Application art direction
 
 ## The quiet instrument
 
 **Two distinctive Mac applications, built from the same material language: a conversation becomes a record; a thought becomes text.**
 
-Quill should feel like opening a carefully composed recording notebook. Parrot should feel like a precise instrument that appears when you speak and gets out of the way when you continue. Their shared identity comes from graphite, satin silver, disciplined typography, and a small amount of warm or sage colour. Their different silhouettes and working surfaces make them immediately distinguishable.
+Meetfacts should feel like opening a carefully composed recording notebook. HoldFn should feel like a precise instrument that appears when you speak and gets out of the way when you continue. Their shared identity comes from graphite, satin silver, disciplined typography, and a small amount of warm or sage colour. Their different silhouettes and working surfaces make them immediately distinguishable.
 
 Prepared 21 September 2026. Scope confirmed by the user: **application art direction, logo concepts, and UI concepts**. This package does not implement or install changes to either native app. The four generated images are concept plates, not screenshots of working software, final vector logo masters, or tested accessibility results.
 
@@ -12,12 +12,12 @@ This direction extends [the holdfn website art direction](/Users/cweidhaus/DEV/q
 
 ### The deliverables
 
-- [Shared identity board](/Users/cweidhaus/DEV/quill/design/application-assets/identity-board.png): logo and app-icon concepts for both products.
-- [Quill, dark transcript](/Users/cweidhaus/DEV/quill/design/application-assets/quill-dark-concept.png): proposed reading workspace.
-- [Quill, light summary](/Users/cweidhaus/DEV/quill/design/application-assets/quill-light-summary-concept.png): corresponding light appearance and summary composition.
-- [Parrot interface board](/Users/cweidhaus/DEV/quill/design/application-assets/parrot-concept.png): dictation overlay, proposed popover, and state studies.
-- [Quill interaction specification](/Users/cweidhaus/DEV/quill/design/quill-interaction-spec.md) and [Parrot interaction specification](/Users/cweidhaus/DEV/quill/design/parrot-interaction-spec.md): functional contracts and implementation boundaries.
-- [Exact generation prompts](/Users/cweidhaus/DEV/quill/design/application-assets/generation-prompts.md): reproducible creative intent and reference roles.
+- [Shared identity board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/identity-board.png): logo and app-icon concepts for both products.
+- [Meetfacts, dark transcript](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-dark-concept.png): proposed reading workspace.
+- [Meetfacts, light summary](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-light-summary-concept.png): corresponding light appearance and summary composition.
+- [HoldFn interface board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/holdfn-concept.png): dictation overlay, proposed popover, and state studies.
+- [Meetfacts interaction specification](/Users/cweidhaus/DEV/meetfacts/design/meetfacts-interaction-spec.md) and [HoldFn interaction specification](/Users/cweidhaus/DEV/meetfacts/design/holdfn-interaction-spec.md): functional contracts and implementation boundaries.
+- [Exact generation prompts](/Users/cweidhaus/DEV/meetfacts/design/application-assets/generation-prompts.md): reproducible creative intent and reference roles.
 
 ## 1. The design decision
 
@@ -31,7 +31,7 @@ The hierarchy is deliberate:
 2. **The state:** recording, processing, ready, or something that needs attention.
 3. **The identity:** recognisable marks, material contrast, colour, and consistent proportions.
 
-### What the supplied Quill screenshot tells us
+### What the supplied Meetfacts screenshot tells us
 
 The current split view is a useful foundation. It already gives the user a library, transcript, summary switch, and speaker controls. Its main visual weaknesses are a nearly uniform grey field, a saturated selection block that dominates the page, compressed document identity, and speaker colours competing with paragraph text. The long transcript turn also reveals the need for a deliberate reading width and more predictable spacing.
 
@@ -39,20 +39,20 @@ Retain the information architecture. Strengthen the title, separate navigation f
 
 ## 2. One family, two product identities
 
-![Quill and Parrot application identity concepts](/Users/cweidhaus/DEV/quill/design/application-assets/identity-board.png)
+![Meetfacts and HoldFn application identity concepts](/Users/cweidhaus/DEV/meetfacts/design/application-assets/identity-board.png)
 
-| Property | Quill | Parrot |
+| Property | Meetfacts | HoldFn |
 |---|---|---|
 | Product role | Meeting recording and searchable transcripts | Dictation into the application already in use |
 | Emotional character | Composed, attentive, durable | Immediate, expressive, unobtrusive |
-| Core mark | A split feather resolving into a writing stem | A parrot profile resolving into the letter P |
+| Core mark | A split feather resolving into a writing stem | A holdfn profile resolving into the letter P |
 | Brand accent | Warm amber | Pale sage |
 | Main surface | A resizable reading window | A small overlay and menu-bar controls |
 | Brand line | Keep the conversation. | Speak. Continue. |
 
 These lines belong in onboarding or brand presentations. Do not place a marketing slogan above every working transcript or inside the recording pill.
 
-### Quill logo: the split feather
+### Meetfacts logo: the split feather
 
 The silhouette runs from lower left to upper right. Two broad tapered vanes meet around one negative-space slit. The slit continues toward a slender writing stem. The mark communicates writing without relying on a stock pen-nib outline or detailed bird plumage.
 
@@ -60,17 +60,17 @@ Draw a clean vector master on a 64 × 64 unit grid. Keep the core silhouette ins
 
 For a 16-point menu-bar glyph, use an optical redraw inside a 16 × 16 frame: no bevel, no gradient, no shadow; two broad masses and an open cut of approximately 1.5 points at its narrowest intentional section. The exact curves must be tuned on actual 1× and 2× screens. This small master will necessarily be less delicate than the large icon.
 
-### Parrot logo: the speaking P
+### HoldFn logo: the speaking P
 
 The mark is a compact right-facing profile. A round upper bowl forms the head and the P; a short hooked beak makes the bird recognisable; the left stem terminates in a diagonal tail. An isolated circular eye supplies one clear identifying detail. Omit feet, decorative wings, rainbow plumage, and a cartoon expression.
 
-Use the same 64-unit master grid and comparable visual mass to Quill, not identical bounding-box dimensions. The top bowl should carry about two-thirds of the mark's visual weight. Separate the beak with a simple curved negative-space cut. Keep the eye comfortably open at medium sizes; simplify or omit it if necessary in the 16-point optical version. A dark dot that collapses into noise is worse than a slightly simpler silhouette.
+Use the same 64-unit master grid and comparable visual mass to Meetfacts, not identical bounding-box dimensions. The top bowl should carry about two-thirds of the mark's visual weight. Separate the beak with a simple curved negative-space cut. Keep the eye comfortably open at medium sizes; simplify or omit it if necessary in the 16-point optical version. A dark dot that collapses into noise is worse than a slightly simpler silhouette.
 
 The P association is secondary. Recognition as a compact speaking bird matters more than forcing a typographic puzzle.
 
 ### Wordmarks and clear space
 
-Use title case: **Quill** and **Parrot**. Use the same neutral grotesk family as the website for identity artwork, with medium weight and modest negative tracking. Retain its font licence. Native application labels use the system font; a custom wordmark must not turn every UI label into branded lettering.
+Use title case: **Meetfacts** and **HoldFn**. Use the same neutral grotesk family as the website for identity artwork, with medium weight and modest negative tracking. Retain its font licence. Native application labels use the system font; a custom wordmark must not turn every UI label into branded lettering.
 
 Set the mark-to-word gap to roughly half the wordmark cap height. Keep at least one quarter of the symbol's height clear on all sides in standalone applications. Do not add “AI”, a waveform, a microphone, or the holdfn key into either mark. A small “by holdfn” endorsement may appear in About or setup, not in the menu bar.
 
@@ -83,8 +83,8 @@ For a 1024-pixel concept render, use this starting art specification:
 | Element | Direction |
 |---|---|
 | Base | Graphite `#252B2E`, satin finish, gently convex impression |
-| Quill symbol | Warm silver `#DCDDD6`, amber restricted to reflected edge colour |
-| Parrot symbol | Sage silver `#C6D3C4`, no luminous green |
+| Meetfacts symbol | Warm silver `#DCDDD6`, amber restricted to reflected edge colour |
+| HoldFn symbol | Sage silver `#C6D3C4`, no luminous green |
 | Symbol coverage | About 55–63% of icon width; optically equal weight across the pair |
 | Relief | Shallow embossed appearance, roughly 8–12 px in the 1024 px artwork |
 | Bevel | Fine 2–4 px equivalent; no chrome outline |
@@ -104,7 +104,7 @@ Both repositories currently generate legacy `.icns` assets at install time. Pres
 
 ### Appearance and colour
 
-Default to the user's system appearance. Offer **System / Light / Dark** in the proposed appearance controls. Quill currently has accent selection, not this complete custom appearance system. Preserve existing stored accent preferences. Add a clearly named **Studio** brand-accent option rather than silently rewriting an existing preference.
+Default to the user's system appearance. Offer **System / Light / Dark** in the proposed appearance controls. Meetfacts currently has accent selection, not this complete custom appearance system. Preserve existing stored accent preferences. Add a clearly named **Studio** brand-accent option rather than silently rewriting an existing preference.
 
 The concept plates use Studio. Where the user chooses the system accent, use it for focus and selection while preserving the neutral material hierarchy. Semantic recording and error colours remain independent of the brand accent.
 
@@ -118,8 +118,8 @@ The concept plates use Studio. Where the user chooses the system accent, use it 
 | `text-secondary` | `#B5BEC2` | `#53636B` | Metadata, timestamps, helper text |
 | `line-subtle` | `#3C484E` | `#CFD7DA` | Decorative separators |
 | `control-border` | `#80929B` | `#687A84` | Essential control boundaries |
-| `quill-accent-ink` | `#E6BA85` | `#805019` | Active labels and focus |
-| `parrot-accent-ink` | `#B9D8C5` | `#355B47` | Active labels and focus |
+| `meetfacts-accent-ink` | `#E6BA85` | `#805019` | Active labels and focus |
+| `holdfn-accent-ink` | `#B9D8C5` | `#355B47` | Active labels and focus |
 | `on-accent-fill` | `#171A1B` | `#171A1B` | Text over amber/sage fills |
 | `recording-ink` | `#FFB3AA` | `#9A2D25` | Recording dot plus explicit label |
 | `error-ink` | `#FFB3AA` | `#9A2D25` | Error symbol and explanation |
@@ -136,7 +136,7 @@ Use native system typography for all interactive UI. Apple identifies the system
 
 | Role | Size / line height | Weight |
 |---|---|---|
-| Quill session title | 24 / 30; 28 / 34 on wide windows | Semibold |
+| Meetfacts session title | 24 / 30; 28 / 34 on wide windows | Semibold |
 | Popover product title | 17 / 22 | Semibold |
 | Transcript | 15 / 23 | Regular |
 | Summary body | 15 / 23 | Regular |
@@ -145,7 +145,7 @@ Use native system typography for all interactive UI. Apple identifies the system
 | Controls / menu content | 13 / 18 | Regular or medium |
 | Secondary metadata | 12 / 17 | Regular |
 | Timestamp | 11 / 16, monospaced digits | Regular |
-| Parrot preview | 14 / 20 | Medium |
+| HoldFn preview | 14 / 20 | Medium |
 | Small state helper | 12 / 16 | Regular |
 
 Do not use uppercase microtext for essential information. Month group labels can be uppercase at 11 points, but dates, durations, and state helpers remain ordinary readable text. Proposed reading-size controls should offer 14, 15, 17, and 19 points without enlarging toolbar controls or destroying the sidebar layout. This is an app preference, not a claim that macOS supplies automatic Dynamic Type behaviour.
@@ -156,15 +156,15 @@ Use a 4-point base spacing unit: 4, 8, 12, 16, 24, 32, and 40. Native control si
 
 The transcript is an open reading surface, not a stack of floating cards. Popovers and editors are raised because they perform a different task. Use at most one quiet shadow per floating surface. Material transparency is optional and restricted to secondary chrome; reading and preview text always have a reliable opaque backing.
 
-## 4. Quill: the conversation workspace
+## 4. Meetfacts: the conversation workspace
 
-![Quill dark transcript concept](/Users/cweidhaus/DEV/quill/design/application-assets/quill-dark-concept.png)
+![Meetfacts dark transcript concept](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-dark-concept.png)
 
 ### Composition
 
 Retain a two-column split view. Default window: **1000 × 640**; minimum: **760 × 460**. Sidebar: **260** ideal, **240–320** adjustable. Toolbar: approximately **52** high, with native window controls and sidebar toggle. The title moves into the reading area rather than being duplicated as a competing toolbar headline.
 
-The sidebar begins with a small flat mark and Quill label, followed by search, month groups, and session rows. Rows show the current title plus date/duration, using actual metadata and existing fallback titles. Do not invent polished meeting names if the recording has none. The concept's “Google Chrome call” is an existing title pattern, not a new editable naming feature.
+The sidebar begins with a small flat mark and Meetfacts label, followed by search, month groups, and session rows. Rows show the current title plus date/duration, using actual metadata and existing fallback titles. Do not invent polished meeting names if the recording has none. The concept's “Google Chrome call” is an existing title pattern, not a new editable naming feature.
 
 Use 56–60-point rows at normal density with a minimum 8-point gap between month groups. The selected row is warm but quiet. A footer may say “Stored on this Mac” as a modest file-location reminder; it must not imply encryption, a security certification, or a no-network guarantee.
 
@@ -184,19 +184,19 @@ The current library reloads when opened and after local edits; it is not yet a l
 
 ### The summary as a composed page
 
-![Quill light appearance and summary concept](/Users/cweidhaus/DEV/quill/design/application-assets/quill-light-summary-concept.png)
+![Meetfacts light appearance and summary concept](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-light-summary-concept.png)
 
 The Summary tab has the same session identity and reading width. Present overview, key points, decisions, and action items as an editorial document with clear headings and selective rules. Omit empty sections. An action item is readable prose with an optional owner; it is not a checkbox or a synchronised task.
 
 Expose actual engine provenance in a quiet footer. “Local summary” describes the available local path; it is not proof that every detail was captured. Summary generation is optional and needs an available local engine. Show a useful empty state, generation state, unavailable-engine explanation, or error instead of an empty sheet.
 
-The current Apple engine path can truncate long input at its character budget. The future UI should disclose a partial-input summary when that path is used; that disclosure requires new metadata from the summariser, not a styling-only change. The sample plate uses a short transcript and makes no completeness claim. See the [Quill interaction contract](/Users/cweidhaus/DEV/quill/design/quill-interaction-spec.md) for precise states.
+The current Apple engine path can truncate long input at its character budget. The future UI should disclose a partial-input summary when that path is used; that disclosure requires new metadata from the summariser, not a styling-only change. The sample plate uses a short transcript and makes no completeness claim. See the [Meetfacts interaction contract](/Users/cweidhaus/DEV/meetfacts/design/meetfacts-interaction-spec.md) for precise states.
 
-## 5. Parrot: the dictation instrument
+## 5. HoldFn: the dictation instrument
 
-![Parrot recording overlay, proposed popover, and state concepts](/Users/cweidhaus/DEV/quill/design/application-assets/parrot-concept.png)
+![HoldFn recording overlay, proposed popover, and state concepts](/Users/cweidhaus/DEV/meetfacts/design/application-assets/holdfn-concept.png)
 
-Parrot remains a menu-bar utility. It does not acquire a permanent dashboard simply to give the identity more screen space. Its signature experience is a readable sentence appearing beside a small, responsive waveform while focus remains in the application receiving the words.
+HoldFn remains a menu-bar utility. It does not acquire a permanent dashboard simply to give the identity more screen space. Its signature experience is a readable sentence appearing beside a small, responsive waveform while focus remains in the application receiving the words.
 
 ### The overlay
 
@@ -208,7 +208,7 @@ During ordinary recording the helper reads **Listening · Release Fn to finish**
 
 When the key is released, show **Transcribing** while final recognition runs. Retain the latest preview as context, without a premature checkmark. Once text is ready, attempt insertion through the existing workflow and dismiss quietly. The app cannot currently verify insertion into the destination; never present “Inserted successfully.” Only show “Copied” when a clipboard operation has confirmed success; propagating that result requires implementation work.
 
-The mockup's “Project notes” window represents another application. It is not a new Parrot editor. The dictated sentence remains in the overlay during capture and reaches the destination only after finalisation.
+The mockup's “Project notes” window represents another application. It is not a new HoldFn editor. The dictated sentence remains in the overlay during capture and reaches the destination only after finalisation.
 
 ### Proposed menu popover
 
@@ -216,9 +216,9 @@ The right-hand panel is **new presentation over existing functionality**, not th
 
 A current model's display name should come from the model catalogue. The concept's abbreviated “Parakeet” is presentation shorthand, not a complete technical model label. A selected replacement model needs separate loading and active states; keep the old usable engine available as the code already does.
 
-The Live preview and Clean up fillers toggles are proposed convenience controls. Those settings are currently captured when the app starts, so drawing toggles does not make them apply live. The implementation must either add safe runtime bindings or explicitly state and perform the necessary restart outside an active take. The [Parrot interaction contract](/Users/cweidhaus/DEV/quill/design/parrot-interaction-spec.md) defines the distinction.
+The Live preview and Clean up fillers toggles are proposed convenience controls. Those settings are currently captured when the app starts, so drawing toggles does not make them apply live. The implementation must either add safe runtime bindings or explicitly state and perform the necessary restart outside an active take. The [HoldFn interaction contract](/Users/cweidhaus/DEV/meetfacts/design/holdfn-interaction-spec.md) defines the distinction.
 
-The Last transcript area is singular. Parrot currently stores the latest result; it has no chronological history library. Long results should use a small scrollable or expandable text preview, not force an unbounded menu. Copy must remain available without accidentally starting another recording.
+The Last transcript area is singular. HoldFn currently stores the latest result; it has no chronological history library. Long results should use a small scrollable or expandable text preview, not force an unbounded menu. Copy must remain available without accidentally starting another recording.
 
 ### Settings and first use
 
@@ -232,11 +232,11 @@ Cinema comes from controlled lighting, a coherent sense of depth, and a legible 
 
 | Event | Proposed treatment | Duration / condition |
 |---|---|---|
-| Quill session change | Content opacity transition, stable outer layout | 100–140 ms; no staggered paragraph reveal |
+| Meetfacts session change | Content opacity transition, stable outer layout | 100–140 ms; no staggered paragraph reveal |
 | Transcript / Summary switch | Brief crossfade, retain title and controls | 120 ms |
 | Selected row change | Fill and leading indicator transition | 100 ms |
 | Editor/popover appearance | Native behaviour; restrained opacity if custom | 120–160 ms |
-| Parrot overlay appears | Opacity plus 4-point vertical settle | 160 ms |
+| HoldFn overlay appears | Opacity plus 4-point vertical settle | 160 ms |
 | First preview expands capsule | Animate width, keep baseline stable | 180–220 ms |
 | Microphone levels | Six bars follow actual captured amplitude | About 12–20 visible updates per second |
 | Final transcription begins | Meter swaps to progress indicator; text remains | 100 ms |
@@ -253,26 +253,26 @@ With Reduce Motion, remove movement and width interpolation; update states immed
 
 ### What is already real
 
-The design was checked against Quill `b4bcd9a` and Parrot `c877a8b`.
+The design was checked against Meetfacts `b4bcd9a` and HoldFn `c877a8b`.
 
 | Product | Existing capability | Primary evidence |
 |---|---|---|
-| Quill | Resizable sessions window, literal search, transcript and summary tabs | [SessionsWindow.swift](/Users/cweidhaus/DEV/quill/Sources/quill/UI/SessionsWindow.swift) |
-| Quill | Transcript correction, session data, speaker ordering | [SessionStore.swift](/Users/cweidhaus/DEV/quill/Sources/quill/SessionStore.swift) |
-| Quill | Recording controls, device/app selection, recording time and transcription status | [MenuBarController.swift](/Users/cweidhaus/DEV/quill/Sources/quill/UI/MenuBarController.swift) |
-| Quill | Optional local summaries, automatic engine resolution, and long-input handling | [Summarizer.swift](/Users/cweidhaus/DEV/quill/Sources/quill/Summary/Summarizer.swift) |
-| Parrot | Nonactivating click-through preview panel and amplitude display | [RecordingOverlay.swift](/Users/cweidhaus/DEV/parrot/Sources/parrot/UI/RecordingOverlay.swift) |
-| Parrot | Dictation lifecycle, startup settings, clipboard and insertion | [Parrot.swift](/Users/cweidhaus/DEV/parrot/Sources/parrot/Parrot.swift) |
-| Parrot | Hotkey, mic, model selection, permission guidance, copy last result | [MenuBarController.swift](/Users/cweidhaus/DEV/parrot/Sources/parrot/UI/MenuBarController.swift) |
-| Both | Install-time application icon generation | [Quill AppIcon.swift](/Users/cweidhaus/DEV/quill/Sources/quill/UI/AppIcon.swift), [Parrot AppIcon.swift](/Users/cweidhaus/DEV/parrot/Sources/parrot/UI/AppIcon.swift) |
+| Meetfacts | Resizable sessions window, literal search, transcript and summary tabs | [SessionsWindow.swift](/Users/cweidhaus/DEV/meetfacts/Sources/meetfacts/UI/SessionsWindow.swift) |
+| Meetfacts | Transcript correction, session data, speaker ordering | [SessionStore.swift](/Users/cweidhaus/DEV/meetfacts/Sources/meetfacts/SessionStore.swift) |
+| Meetfacts | Recording controls, device/app selection, recording time and transcription status | [MenuBarController.swift](/Users/cweidhaus/DEV/meetfacts/Sources/meetfacts/UI/MenuBarController.swift) |
+| Meetfacts | Optional local summaries, automatic engine resolution, and long-input handling | [Summarizer.swift](/Users/cweidhaus/DEV/meetfacts/Sources/meetfacts/Summary/Summarizer.swift) |
+| HoldFn | Nonactivating click-through preview panel and amplitude display | [RecordingOverlay.swift](/Users/cweidhaus/DEV/holdfn/Sources/holdfn/UI/RecordingOverlay.swift) |
+| HoldFn | Dictation lifecycle, startup settings, clipboard and insertion | [HoldFn.swift](/Users/cweidhaus/DEV/holdfn/Sources/holdfn/HoldFn.swift) |
+| HoldFn | Hotkey, mic, model selection, permission guidance, copy last result | [MenuBarController.swift](/Users/cweidhaus/DEV/holdfn/Sources/holdfn/UI/MenuBarController.swift) |
+| Both | Install-time application icon generation | [Meetfacts AppIcon.swift](/Users/cweidhaus/DEV/meetfacts/Sources/meetfacts/UI/AppIcon.swift), [HoldFn AppIcon.swift](/Users/cweidhaus/DEV/holdfn/Sources/holdfn/UI/AppIcon.swift) |
 
-Speech recognition runs locally after model setup. Required downloads can use the network. Quill saves recordings and transcripts locally; Parrot has clipboard and latest-transcript behaviour. Avoid absolute “nothing stored”, “works in every field”, “never uses the network”, or “perfect transcript” messages.
+Speech recognition runs locally after model setup. Required downloads can use the network. Meetfacts saves recordings and transcripts locally; HoldFn has clipboard and latest-transcript behaviour. Avoid absolute “nothing stored”, “works in every field”, “never uses the network”, or “perfect transcript” messages.
 
 ### Proposed changes that need behaviour work
 
-These are explicitly beyond swapping colours and images: Parrot's rich popover/settings window; runtime settings bindings; hands-free and failure overlay states; clearer microphone/permission status; Quill appearance and reading-size preferences; summary coverage metadata; accessible contextual editing; and any continuous library refresh. Implement them as individual functional changes with state tests.
+These are explicitly beyond swapping colours and images: HoldFn's rich popover/settings window; runtime settings bindings; hands-free and failure overlay states; clearer microphone/permission status; Meetfacts appearance and reading-size preferences; summary coverage metadata; accessible contextual editing; and any continuous library refresh. Implement them as individual functional changes with state tests.
 
-Keep Quill's `NavigationSplitView`/SwiftUI and AppKit window integration. Keep Parrot's `NSStatusItem` and nonactivating `NSPanel` unless a concrete migration benefit is demonstrated. SwiftUI can host rich menu content, but adopting a new scene structure is not required to achieve this design. Apple's `MenuBarExtra` is one supported rich menu-bar surface; it is a reference, not a migration instruction. [MenuBarExtra](https://developer.apple.com/documentation/swiftui/menubarextra)
+Keep Meetfacts's `NavigationSplitView`/SwiftUI and AppKit window integration. Keep HoldFn's `NSStatusItem` and nonactivating `NSPanel` unless a concrete migration benefit is demonstrated. SwiftUI can host rich menu content, but adopting a new scene structure is not required to achieve this design. Apple's `MenuBarExtra` is one supported rich menu-bar surface; it is a reference, not a migration instruction. [MenuBarExtra](https://developer.apple.com/documentation/swiftui/menubarextra)
 
 Nonactivating panels preserve the app-activation distinction, but the flag alone does not prove insertion focus remains correct. Test actual focus and keyboard behaviour during capture, processing, model changes, and returning from settings. [Nonactivating panel style](https://developer.apple.com/documentation/appkit/nswindow/stylemask-swift.struct/nonactivatingpanel)
 
@@ -288,8 +288,8 @@ Four high-resolution raster concept plates, this shared visual direction, two ap
 
 | Asset | Required versions |
 |---|---|
-| Quill mark | Vector master, black, white, warm-silver presentation, optical small-size glyph |
-| Parrot mark | Vector master, black, white, sage-silver presentation, optical small-size glyph |
+| Meetfacts mark | Vector master, black, white, warm-silver presentation, optical small-size glyph |
+| HoldFn mark | Vector master, black, white, sage-silver presentation, optical small-size glyph |
 | Wordmarks | Outlined identity artwork plus font/licence provenance |
 | Legacy app icons | Full existing `.iconset` size set and tested `.icns` for both apps |
 | Modern app icons | Layered source if packaging adopts the supported Composer workflow |
@@ -303,8 +303,8 @@ Create true vector paths for the marks instead of auto-tracing the soft edges of
 
 1. Finalise both logo silhouettes together; test them small before finishing large icon materials.
 2. Establish the shared visual tokens in each app, preserving system preferences and native controls.
-3. Restyle Quill's library, transcript, speaker actions, and summary without adding recording features.
-4. Refine Parrot's current overlay, including focus behaviour, compact sizing, and reduced motion.
+3. Restyle Meetfacts's library, transcript, speaker actions, and summary without adding recording features.
+4. Refine HoldFn's current overlay, including focus behaviour, compact sizing, and reduced motion.
 5. Add the proposed state presentation and settings surfaces with explicit runtime contracts.
 6. Validate both themes and accessibility settings; capture actual product screenshots for the website.
 
@@ -315,17 +315,17 @@ Do not introduce a shared UI package merely to share a handful of colour tokens 
 ### Visual acceptance
 
 - The marks are distinguishable without colour and remain legible at menu-bar and notification size.
-- Quill's content is the strongest visual element; the selected library row supports orientation without dominating.
+- Meetfacts's content is the strongest visual element; the selected library row supports orientation without dominating.
 - Both appearances have equally deliberate hierarchy. Light mode is a complete silver-and-paper environment.
-- Parrot looks like a small dictation instrument in the user's current workspace, not a second writing application.
+- HoldFn looks like a small dictation instrument in the user's current workspace, not a second writing application.
 - Actual rendered body text meets a 4.5:1 contrast target; essential non-text controls meet 3:1. Check composited surfaces and real focus states.
 - No working text is obscured by textures, fog, glare, or transparency.
 
 ### Functional acceptance for a future implementation
 
-- Quill remains usable at 760 × 460, 1000 × 640, and 1440 × 900, including long titles, long paragraphs, mixed German/English text, and many speakers.
+- Meetfacts remains usable at 760 × 460, 1000 × 640, and 1440 × 900, including long titles, long paragraphs, mixed German/English text, and many speakers.
 - Text selection, copying, corrections, speaker rename/merge, search navigation, and summary states still work by keyboard.
-- Parrot keeps destination focus through hold/release and hands-free recording; long previews do not clip or resize the screen-level panel unpredictably.
+- HoldFn keeps destination focus through hold/release and hands-free recording; long previews do not clip or resize the screen-level panel unpredictably.
 - Permission denial, unavailable model, disconnected microphone, no speech, and transcription failure each have an honest, recoverable state.
 - Clipboard recovery follows the user's preference, and success messaging never claims verified insertion without evidence.
 - Recording and processing UI follow actual lifecycle events; local inference is not slowed by decorative animation.
@@ -338,7 +338,7 @@ The interaction specifications supply the detailed app-specific cases. These are
 
 The images establish identity, material, hierarchy, and composition. They intentionally use a short readable sample rather than reproducing a private long meeting. Generated text and geometry are illustrative; native controls, source-backed labels, and the numeric specifications in this package govern implementation.
 
-For Quill, reduce the large presentation avatars to 20-point working identity cues; preserve the existing sort and sidebar-toggle actions even where the illustration omits them. For Parrot, distinguish the independent Ready popover study from the Listening overlay study: they are separate states shown together on a board, not a claim that the running app should report both simultaneously. The left editor is a destination-app illustration. Production typography must use real text and real control labels.
+For Meetfacts, reduce the large presentation avatars to 20-point working identity cues; preserve the existing sort and sidebar-toggle actions even where the illustration omits them. For HoldFn, distinguish the independent Ready popover study from the Listening overlay study: they are separate states shown together on a board, not a claim that the running app should report both simultaneously. The left editor is a destination-app illustration. Production typography must use real text and real control labels.
 
 The shared design principle is practical: **a memorable object at the moment of recognition, and a calm, precise tool at the moment of work.**
 

@@ -12,7 +12,10 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NAME="$(basename "$REPO")"
+# Stated, not derived from the directory name: the product is Meetfacts but
+# the checkout is still `quill`, because renaming the GitHub repository is a
+# separate decision. Everything below keys off this, not off the folder.
+NAME="meetfacts"
 BIN="$REPO/.build/release/$NAME"
 # ~/.local/bin, not /usr/local/bin. The CLI is a developer convenience — the
 # app bundle is the product, and the daemon runs that. /usr/local/bin is
@@ -20,13 +23,15 @@ BIN="$REPO/.build/release/$NAME"
 # maintain a copy nothing depended on.
 DEST="$HOME/.local/bin/$NAME"
 STALE="/usr/local/bin/$NAME"
-LABEL="com.patronum.$NAME"
+LABEL="com.meetfacts.Meetfacts"
 APP="/Applications/$NAME.app"
 # Installs before the move put the wrapper here. `install` relocates it
 # and deletes this one; the check below has to look in both places so a
 # machine mid-move still gets its wrapper refreshed.
 LEGACY_APP="$HOME/Applications/$NAME.app"
-FORMER_LABEL="com.digimata.$NAME"
+# Labels this app has shipped under. Both have to be booted out, or an old
+# job keeps a stale binary running beside the new one.
+FORMER_LABELS=(com.digimata.quill com.patronum.quill)
 
 bold() { printf '\033[1m%s\033[0m\n' "$1"; }
 dim()  { printf '\033[2m%s\033[0m\n' "$1"; }
@@ -57,8 +62,8 @@ if [ -z "$IDENTITY" ]; then
     # CSSMERR_TP_NOT_TRUSTED and is filtered out by -v, yet codesign signs with
     # it perfectly well. Trust matters for Gatekeeper verification, not for
     # signing — and stable identity is all we need to keep TCC grants.
-    if security find-certificate -c "quill-dev" >/dev/null 2>&1; then
-        IDENTITY="quill-dev"
+    if security find-certificate -c "meetfacts-dev" >/dev/null 2>&1; then
+        IDENTITY="meetfacts-dev"
     fi
 fi
 
@@ -89,21 +94,23 @@ else
     dim "  not signed — Privacy grants will reset on every rebuild."
     dim "  Fix once with a self-signed certificate:"
     dim "    Keychain Access → Certificate Assistant → Create a Certificate…"
-    dim "    name it \"quill-dev\", type \"Code Signing\", self-signed"
+    dim "    name it \"meetfacts-dev\", type \"Code Signing\", self-signed"
 fi
 
 # A running agent keeps executing the old code from memory until restarted.
 # An agent under the old label would keep a stale binary running beside the new.
-if launchctl print "gui/$UID/$FORMER_LABEL" >/dev/null 2>&1; then
-    dim "  retiring $FORMER_LABEL"
-    launchctl bootout "gui/$UID/$FORMER_LABEL" 2>/dev/null || true
-fi
-# Remove the plist whether or not the job was loaded: an unloaded orphan is
-# still picked up at the next login, quietly resurrecting the old label.
-if [ -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist" ]; then
-    dim "  removing stale $FORMER_LABEL.plist"
-    rm -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist"
-fi
+for FORMER_LABEL in "${FORMER_LABELS[@]}"; do
+    if launchctl print "gui/$UID/$FORMER_LABEL" >/dev/null 2>&1; then
+        dim "  retiring $FORMER_LABEL"
+        launchctl bootout "gui/$UID/$FORMER_LABEL" 2>/dev/null || true
+    fi
+    # Remove the plist whether or not the job was loaded: an unloaded orphan is
+    # still picked up at the next login, quietly resurrecting the old label.
+    if [ -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist" ]; then
+        dim "  removing stale $FORMER_LABEL.plist"
+        rm -f "$HOME/Library/LaunchAgents/$FORMER_LABEL.plist"
+    fi
+done
 
 # The agent runs out of /Applications/$NAME.app, not $DEST. Refreshing the
 # binary in /usr/local/bin therefore does NOT change what the daemon executes:
@@ -113,7 +120,7 @@ fi
 # The .app is the only binary now: the daemon runs it and $DEST links to it,
 # so it is built unconditionally rather than only when one already exists.
 # Quit a copy started from Finder before bootstrapping the agent, or both run
-# at once: two menu-bar icons, and for quill two CoreAudio process taps the
+# at once: two menu-bar icons, and for meetfacts two CoreAudio process taps the
 # moment either records. `osascript ... quit` rather than kill, so a recording
 # in progress is finalized instead of truncated.
 if pgrep -f "$APP/Contents/MacOS/$NAME" >/dev/null 2>&1; then
