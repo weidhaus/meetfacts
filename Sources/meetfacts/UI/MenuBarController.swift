@@ -9,6 +9,13 @@ final class MenuBarController: NSObject {
     private let statusItem: NSStatusItem
     private let stateLabel: NSMenuItem
     private let transcriptionLabel: NSMenuItem
+    /// Says the offline grace window is running out, while there is still time
+    /// to do something about it. Hidden until it is — see
+    /// `LicenceStore.offlineWarning`. In the menu rather than only in the
+    /// licence pane because somebody whose Mac has been off the network for
+    /// three weeks has no reason to open the pane, and the alternative is Pro
+    /// going off with nothing having said it was going to.
+    private let licenceHint: NSMenuItem
     private let toggleItem: NSMenuItem
     private let micMenu = NSMenu()
     private let systemAudioMenu = NSMenu()
@@ -55,6 +62,11 @@ final class MenuBarController: NSObject {
         transcriptionLabel.isEnabled = false
         transcriptionLabel.isHidden = true
         menu.addItem(transcriptionLabel)
+
+        licenceHint = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        licenceHint.isEnabled = false
+        licenceHint.isHidden = true
+        menu.addItem(licenceHint)
 
         menu.addItem(.separator())
 
@@ -377,6 +389,18 @@ extension MenuBarController: NSMenuDelegate {
         // blocking the menu on a round trip.
         notificationsItem.isHidden = !Notifications.isBundled || Notifications.isAuthorized
         Notifications.refresh()
+        refreshLicenceHint()
+    }
+
+    /// Say the grace window is nearly up, or say nothing. Read from the cached
+    /// record on every open, which is exactly when it can have gone stale.
+    private func refreshLicenceHint() {
+        guard let warning = LicenceStore.offlineWarning() else {
+            licenceHint.isHidden = true
+            return
+        }
+        licenceHint.isHidden = false
+        licenceHint.title = "⚠ \(warning)"
     }
 
     func rebuildAudioMenus() {
