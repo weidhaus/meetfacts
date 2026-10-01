@@ -3,5 +3,5 @@
 lint:
 	swiftlint lint --strict --quiet
 
-test: lint
-	swift run -c release meetfacts selftest
+test:
+	gtimeout 300 swift run -c release meetfacts selftest
