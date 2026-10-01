@@ -186,8 +186,49 @@ open.
 
 ## The local cache
 
-One keychain item (`com.meetfacts.Meetfacts.licence`, account `record`), holding the
-record as JSON with an HMAC-SHA256 checksum over it.
+One keychain item (`com.meetfacts.Meetfacts.licence`, account `record`), holding
+`{"body": "<the record as JSON>", "check": "<HMAC-SHA256 of those exact
+bytes>"}`.
+
+**The checksum is over the bytes that were stored, not over the record
+re-encoded by the build doing the reading.** That distinction is the whole
+point of the shape. Until WEI-90 `open` decoded the record and re-encoded it to
+recompute the MAC, which made the seal a seal over *the model as this build
+encodes it* — so adding, removing or renaming a field broke every record
+already written. `open` returns nil, the record reads as absent, Pro goes off,
+the pane says not activated, and re-activating spends another activation
+against the key's limit. Sealing the stored bytes instead means **the checksum
+no longer breaks on any field change at all**.
+
+It does not make the whole class impossible, and it is worth being exact about
+what is left, because the imprecise version of that sentence is what causes the
+recurrence. The tripwire moved from the MAC verify to the decode that follows
+it. One valid, untampered record, opened by four shapes of this build:
+
+| Change to `LicenceRecord` | Result |
+| --- | --- |
+| a field removed | opens |
+| an **optional** field added | opens |
+| a **required** field added | `nil` — breaks |
+| a field renamed on the wire | `nil` — breaks |
+
+`KeyedDecodingContainer.decode` throws `.keyNotFound` for an absent required
+key, `try?` swallows it, `open` returns nil — and the customer outcome is
+byte-for-byte the one above. So two rules hold:
+
+1. Every new field is `Optional`, or carries a default through a custom
+   `init(from:)`.
+2. Renames go through `CodingKeys` keeping the old wire name. Never rename the
+   wire key.
+
+The selftest pins all three directions — a removed field opens, an unknown key
+opens, an absent required key returns nil — so the boundary is visible rather
+than a surprise.
+
+The envelope *shape* is a different matter: `Sealed` carries no version field,
+so `open` cannot tell an old envelope from a corrupt one. That is free today
+because no record exists anywhere. If a third shape is ever needed after records
+are in the wild, a version discriminator has to land **before** it, not with it.
 
 That is **tamper-evident, not tamper-proof**, on purpose. It catches a
 truncated write and a hand edit. It would not survive somebody who found the
@@ -214,11 +255,11 @@ Two fields are worth calling out. `label` is the device label this Mac
 **actually sent**, stored rather than recomputed: the activation field is
 editable, so somebody who typed "Work laptop" has to be shown "Work laptop" and
 not this Mac's real name, which is usually their own. It is an `Optional` on
-purpose — the checksum is taken over the encoded record, so a `String` with a
-default would re-encode with a key the checksum was never taken over, fail the
-seal, and drop a paying customer to the free tier. A nil optional encodes to
-nothing, so a record written before the field existed still opens, and the pane
-falls back to this Mac's name for those.
+purpose, per rule 1 above: a required field added to `LicenceRecord` makes the
+decode throw `.keyNotFound` on every record written before it existed, which
+reads as absent and drops a paying customer to the free tier. A nil optional
+decodes from a body that never carried the key, so those records still open and
+the pane falls back to this Mac's name for them.
 
 There is no `lastError`. It held a `URLError.localizedDescription` "for the
 diagnostics list", which never read it, so a transport string sat in the
