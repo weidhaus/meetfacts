@@ -63,6 +63,14 @@ enum PolarConfig {
     /// constant so that answer is a one-line change.
     static let graceDays = 30
 
+    /// How close to the end of the grace window the menu bar starts saying so.
+    ///
+    /// Nothing mentions the grace window for weeks and then Pro goes off.
+    /// Saying "another 6 days" while there is still time to get this Mac online
+    /// turns a cliff into a deadline somebody can act on, which is the
+    /// difference between a support email and a refund request.
+    static let graceWarningDays = 7
+
     /// How often a working licence is re-checked. Never per feature use.
     static let revalidateEveryDays = 7
 
