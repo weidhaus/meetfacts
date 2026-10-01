@@ -316,6 +316,28 @@ struct SelfTest: ParsableCommand {
         }
     }
 
+    /// Every sentence the gate tried to put in front of the user.
+    ///
+    /// Stands in for the real Notification Center, which a check has no business
+    /// posting to — and counting is the point: the failure being guarded against
+    /// is both "said nothing" and "said it on every launch from now on".
+    private final class Spoken: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+
+        func say(_ line: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            lines.append(line)
+        }
+
+        var all: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return lines
+        }
+    }
+
     private static let t0 = Date(timeIntervalSince1970: 1_790_000_000)
     private static let aDay: TimeInterval = 86_400
     private static let testKey = "TEST-KEY-0001-0001"
@@ -425,7 +447,7 @@ struct SelfTest: ParsableCommand {
             }())!
         return LicenceRecord.make(
             key: SelfTest.testKey, activationID: "ACT-0001", validation: validation,
-            now: now)
+            label: "Test Mac", now: now)
     }
 
     /// Activation, validation and everything either of them can answer.
@@ -450,6 +472,9 @@ struct SelfTest: ParsableCommand {
             c.expect(record.customerEmail, "test@example.com", "the customer comes from validate")
             c.expect(record.customerName, "Test Buyer", "name and email are what the app shows")
             c.expect(record.lastOutcome, .granted, "and the licence is granted")
+            c.expect(
+                record.label, "Test Mac",
+                "the label this Mac sent is stored, so the pane can show what Polar was told")
             c.expect(
                 Entitlement.resolve(record: record, trialStarted: nil, now: t0), .pro,
                 "a granted key is Pro")
@@ -661,6 +686,89 @@ struct SelfTest: ParsableCommand {
             LicenceStore.diagnostics(for: offline, now: t0 + 20 * day).first?
                 .contains("another 10 days") ?? false, true,
             "inside the window it says how much is left")
+
+        print("\nThe cliff is visible before it arrives")
+        // The pane says how many days are left to anybody who opens it. This is
+        // for the menu bar, which is where somebody with no reason to open the
+        // pane will see it.
+        c.expect(
+            LicenceStore.offlineWarning(for: offline, now: t0 + 22 * day), nil,
+            "eight days out, the menu bar says nothing")
+        c.expect(
+            LicenceStore.offlineWarning(for: offline, now: t0 + 24 * day)?
+                .contains("another 6 days") ?? false, true,
+            "six days out, it says how long is left")
+        c.expect(
+            LicenceStore.offlineWarning(for: offline, now: t0 + 31 * day), nil,
+            "and past the cliff there is nothing to warn about — Pro is already off")
+        c.expect(
+            LicenceStore.offlineWarning(for: good, now: t0), nil,
+            "a licence checked today is not a warning")
+
+        print("\nDegrading loudly")
+        // Pro must not switch off in silence. Losing vocabulary, filler removal
+        // and sticky hold with nothing on screen reads as "the app broke", and
+        // the explanation only ever existed in Settings → Licence.
+        //
+        // This record is one day inside the grace window when it is last seen,
+        // and two days past it when the app next opens.
+        let cliff = MemoryVault()
+        var nearlyOut = good
+        nearlyOut.apply(validateWithStub(.unreachable("offline")), now: t0 + 29 * day)
+        cliff.write(nearlyOut)
+        let said = Spoken()
+        let fellOut = try? runBlocking {
+            await LicenceStore.refreshIfDue(
+                transport: Stub(answers: ["validate": .unreachable("still offline")]),
+                vault: cliff, now: t0 + 31 * day, trialStarted: nil,
+                announce: { said.say($0) })
+        }
+        c.expect(fellOut, .free, "falling out of grace does take Pro off")
+        c.expect(said.all.count, 1, "and says so, exactly once")
+        c.expect(
+            said.all.first?.contains("not been able to reach Polar") ?? false, true,
+            "with the sentence that already explains it, rather than new copy")
+
+        // The next launch, a day later. Nothing about the state has changed, so
+        // there is nothing to announce — a notification every launch from here
+        // would be worse than the silence it replaced.
+        _ = try? runBlocking {
+            await LicenceStore.refreshIfDue(
+                transport: Stub(answers: ["validate": .unreachable("still offline")]),
+                vault: cliff, now: t0 + 32 * day, trialStarted: nil,
+                announce: { said.say($0) })
+        }
+        c.expect(
+            said.all.count, 1,
+            "a record already out of grace on the previous launch says nothing more")
+
+        // The same transition by the other route: a refusal that becomes
+        // confirmed between launches. It has to name the actual reason, not the
+        // grace window.
+        let losing = MemoryVault()
+        losing.write(revoked)
+        let onRevocation = Spoken()
+        _ = try? runBlocking {
+            await LicenceStore.refreshIfDue(
+                transport: Stub(answers: ["validate": SelfTest.refusalBody(404)]),
+                vault: losing, now: confirmed, trialStarted: nil,
+                announce: { onRevocation.say($0) })
+        }
+        c.expect(onRevocation.all.count, 1, "a refusal that gets confirmed is announced too")
+        c.expect(
+            onRevocation.all.first?.contains("no longer recognises") ?? false, true,
+            "and says the licence was revoked, not that the network is down")
+
+        let steady = MemoryVault()
+        steady.write(good)
+        let quietRefresh = Spoken()
+        _ = try? runBlocking {
+            await LicenceStore.refreshIfDue(
+                transport: Stub(answers: ["validate": SelfTest.grantedBody()]),
+                vault: steady, now: t0 + 7 * day, trialStarted: nil,
+                announce: { quietRefresh.say($0) })
+        }
+        c.expect(quietRefresh.all, [], "a licence that is still good is not announced at all")
 
         print("\nClock handling")
         var wound = offline
@@ -888,6 +996,24 @@ struct SelfTest: ParsableCommand {
             "every Pro feature can say what it is, since the licence pane lists them")
     }
 
+    /// Whether this session has a login keychain a write could land in.
+    ///
+    /// Asked through `/usr/bin/security` rather than through the Security
+    /// framework because every framework call that would answer it is either
+    /// deprecated (`SecKeychainCopyDefault`) or the very thing that hangs
+    /// (`SecItemAdd`). The CLI returns in milliseconds with a non-zero status
+    /// where there is no default keychain, which is exactly the question.
+    private static func hasLoginKeychain() -> Bool {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        task.arguments = ["default-keychain"]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        do { try task.run() } catch { return false }
+        task.waitUntilExit()
+        return task.terminationStatus == 0
+    }
+
     /// The keychain half of the vault, on its own.
     ///
     /// Its own section because `SecItemAdd` blocks forever where there is no
@@ -897,7 +1023,20 @@ struct SelfTest: ParsableCommand {
     /// keychain — `--only` alone still skips it, since naming a section is not
     /// a statement about the machine it is running on.
     private func keychainVault(_ c: Checks) {
+        // Two separate gates, and both are needed. The flag stops a plain
+        // `selftest` reaching SecItemAdd at all; the keychain check stops an
+        // opted-in run failing four times on a session that has no login
+        // keychain to write to.
         guard keychainOptIn("\nKeychainVault") else { return }
+        guard SelfTest.hasLoginKeychain() else {
+            // Skipped rather than failed. A session with no login keychain
+            // cannot write one either — so these four checks used to report
+            // four failures on every headless `make test`, and a suite that is
+            // always red is a suite people stop reading.
+            print("\nKeychainVault — skipped: needs a login keychain, and this session has none.")
+            print("  Run it on a Mac with one: meetfacts selftest --keychain --only keychainVault")
+            return
+        }
         print("\nKeychainVault")
         let vault = KeychainVault(service: "com.meetfacts.Meetfacts.selftest.licence")
         vault.clear()
