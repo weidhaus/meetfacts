@@ -1342,13 +1342,11 @@ struct SelfTest: ParsableCommand {
         c.expect(untitled.title, nil, "a reply without one still parses")
 
         print("\nSummarizer.engines — pinning Apple")
-        if #available(macOS 26.0, *) {
-            let pinned = Summarizer.engines(choice: Summarizer.appleChoice)
-            c.expect(pinned.count, 1, "pinned means pinned — no second engine to fall through to")
-            c.expect(
-                pinned.first?.name, AppleSummaryEngine().name,
-                "and the one engine is Apple's")
-        }
+        let pinned = Summarizer.engines(choice: Summarizer.appleChoice)
+        c.expect(pinned.count, 1, "pinned means pinned — no second engine to fall through to")
+        c.expect(
+            pinned.first?.name, AppleSummaryEngine().name,
+            "and the one engine is Apple's")
 
         print("\nMeetingSummary.ActionItem reminderID")
         let withReminder = try JSONDecoder().decode(
@@ -1365,14 +1363,12 @@ struct SelfTest: ParsableCommand {
         c.expect(
             Summarizer.engines(choice: "mlx-community/Qwen3-8B").first?.name.hasPrefix("oMLX"),
             true, "a model named in the config leads")
-        if #available(macOS 26.0, *) {
-            c.expect(
-                Summarizer.engines(choice: nil).first?.name, AppleSummaryEngine().name,
-                "with nothing chosen, the engine that needs no download leads")
-            c.expect(
-                Summarizer.engines(choice: "mlx-community/Qwen3-8B").count, 2,
-                "and the other is still a fallback rather than being dropped")
-        }
+        c.expect(
+            Summarizer.engines(choice: nil).first?.name, AppleSummaryEngine().name,
+            "with nothing chosen, the engine that needs no download leads")
+        c.expect(
+            Summarizer.engines(choice: "mlx-community/Qwen3-8B").count, 2,
+            "and the other is still a fallback rather than being dropped")
     }
 
     /// The trial clock and the licence on disk.

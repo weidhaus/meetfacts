@@ -19,12 +19,8 @@ enum Summarizer {
     static let appleChoice = "apple"
 
     /// Takes the choice rather than reading it, so the rule can be tested
-    /// without a config file and on a Mac of either vintage.
+    /// without a config file.
     static func engines(choice: String? = Config.summaryModelChoice()) -> [SummaryEngine] {
-        guard #available(macOS 26.0, *) else {
-            // No Apple engine to pin or prefer; oMLX is all there is.
-            return [OMLXEngine(model: choice == appleChoice ? "" : (choice ?? ""))]
-        }
         // Pinned means pinned: no fallback. If Apple Intelligence is off, the
         // reason says so rather than a different model quietly answering.
         if choice == appleChoice { return [AppleSummaryEngine()] }
