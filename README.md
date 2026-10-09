@@ -183,7 +183,11 @@ about identity:
 
 The icon is drawn at install time from the same mark as the menu bar
 (`BrandMark.swift`, [Branding/brand.md](Branding/brand.md)), so there is still
-no resource bundle to ship next to the binary.
+no resource bundle to ship next to the binary. A binary built from this
+checkout also compiles `Branding/Meetfacts.icon` with Xcode's `actool` into
+the bundle's `Assets.car` (`CFBundleIconName`), the layered icon macOS 26 draws
+with its glass; `meetfacts.icns` stays as `CFBundleIconFile`. Without the
+checkout or `actool`, the wrapper carries the `.icns` alone and says so.
 
 ## Summaries
 

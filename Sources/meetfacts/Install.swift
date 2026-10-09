@@ -385,11 +385,11 @@ extension Install {
         info["CFBundleExecutable"] = "meetfacts"
         info["CFBundlePackageType"] = "APPL"
         info["LSUIElement"] = true
-        // Drawn from the same mark as the menu bar (BrandMark), so there is still no
-        // resource to ship alongside the binary.
-        if let icon = AppIcon.write(into: resources) {
-            info["CFBundleIconFile"] = icon
-        }
+        // Drawn from the same mark as the menu bar (BrandMark), so a bare binary
+        // needs no resource beside it; built from a checkout, the layered
+        // Assets.car comes too.
+        info.merge(AppIcon.bundle(into: resources, binary: binary,
+                                  minimumSystem: info["LSMinimumSystemVersion"] as? String ?? "15.0")) { $1 }
 
         let plist = try PropertyListSerialization.data(
             fromPropertyList: info, format: .xml, options: 0)
