@@ -12,7 +12,7 @@ Swift binary, menu-bar tray, no app bundle.
 
 ```sh
 cd quill                              # the repository is still named quill
-swift build -c release
+swift build -c release --arch arm64
 sudo cp .build/release/meetfacts /usr/local/bin/meetfacts
 meetfacts install --launch-at-login   # optional — runs in the background on login
 ```
