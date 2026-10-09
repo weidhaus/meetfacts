@@ -179,7 +179,7 @@ about identity:
   blank osascript badge instead of meetfacts's icon.
 - The bundle is signed with its designated requirement pinned to the
   identifier, so a reinstall is not "new code" to macOS and your Privacy grants
-  survive it. A Developer ID build also pins Apple's anchor and the team, so
+  survive it. A Developer ID build also pins Developer ID and the team, so
   code that merely claims the identifier is not accepted as an update.
   Signing picks the team's Developer ID by SHA-1; with more than one in the
   keychain, set `DEVELOPER_ID_SHA1` to choose.
