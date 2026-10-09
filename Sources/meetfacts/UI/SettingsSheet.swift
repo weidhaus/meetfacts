@@ -546,13 +546,7 @@ private struct AboutPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
                 HStack(spacing: Studio.Space.m) {
-                    if let feather = MenuBarController.featherImage() {
-                        Image(nsImage: feather)
-                            .renderingMode(.template)
-                            .resizable()
-                            .frame(width: 40, height: 40)
-                            .foregroundStyle(Studio.accentInk)
-                    }
+                    Image(nsImage: AppIcon.image(points: 40))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Meetfacts")
                             .font(.system(size: 22, weight: .semibold))

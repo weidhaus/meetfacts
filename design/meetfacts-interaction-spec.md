@@ -6,7 +6,7 @@
 
 **Existing:** Meetfacts records microphone and system audio from its menu bar, transcribes after recording ends, and exposes saved sessions in a separate native macOS window. Recording and queued transcription can run concurrently. Transcripts, summaries, audio, and meeting metadata remain local. Calendar context is optional.
 
-**Proposed:** make that reading workspace feel like a private editorial studio through composition, typography, a proprietary feather identity, and restrained material contrast. Preserve its actual job: find a conversation, understand it, correct its record, name its voices, and inspect its summary.
+**Proposed:** make that reading workspace feel like a private editorial studio through composition, typography, a proprietary identity, and restrained material contrast. Preserve its actual job: find a conversation, understand it, correct its record, name its voices, and inspect its summary.
 
 These concepts do not introduce live transcription, a waveform, input meters, recording controls in the window, cloud collaboration, or task management.
 
@@ -20,7 +20,7 @@ These concepts do not introduce live transcription, a waveform, input meters, re
 
 Place the document title once, in the content header: **24pt** at the default size, **28pt** for windows at least 1280pt wide. Suppress its duplicate visible toolbar title while retaining the native window’s accessible identity. Keep date, duration, and optional organizer below it. Use **15pt text / 23pt line height** for transcripts, **13pt** controls, and **11pt monospaced numerals** for timestamps. Native system typography provides predictable rendering and selection.
 
-Use a compact proprietary feather mark in the library header. The menu-bar mark must remain a clean monochrome template, readable at 16pt; the app icon may carry richer material treatment. Do not place large logo artwork behind conversation text.
+Use the compact lockup, the icon tile and the name, in the library header ([Branding/brand.md](../Branding/brand.md)). The menu-bar mark must remain a clean monochrome template, readable at 16pt; the app icon may carry richer material treatment. Do not place large logo artwork behind conversation text.
 
 ## 3. Appearance and movement
 
@@ -70,7 +70,7 @@ Differentiate initial loading, no summary, unavailable engine, active generation
 
 ## 8. Recording and refresh integration
 
-**Existing menu:** start/stop recording, microphone selection, audio-source scope, optional calendar access, summary settings, Sessions, Finder, and Quit. Recording turns the feather red; elapsed time appears inside the menu. Transcription status is independent of recording status. Preserve these distinctions.
+**Existing menu:** start/stop recording, microphone selection, audio-source scope, optional calendar access, summary settings, Sessions, Finder, and Quit. Recording turns the M heavy and red; elapsed time appears inside the menu. Transcription status is independent of recording status. Preserve these distinctions.
 
 **Existing limitation:** the sessions list reloads when the window is reopened or local edits trigger refresh. Selected transcripts and summaries are read into view state; the workspace does not continuously follow background processing.
 

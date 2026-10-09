@@ -347,24 +347,16 @@ private struct SessionsView: View {
         }
     }
 
-    /// A small flat mark and the product name, above search. The art
-    /// direction is explicit that large logo artwork does not belong behind
-    /// conversation text — this is the one place identity appears.
+    /// The small lockup, the icon tile and the product name, above search.
+    /// The art direction is explicit that large logo artwork does not belong
+    /// behind conversation text — this is the one place identity appears.
     private var libraryHeader: some View {
         HStack(spacing: Studio.Space.s) {
-            // The same feather the menu bar draws and the app icon is built
-            // from — one mark, drawn from the inline SVG rather than looked up
-            // in a bundle, so it renders whether this runs as meetfacts.app or
-            // straight out of .build. The SF Symbol that used to be here was
-            // named "feather", which is not a symbol that exists: it drew
-            // nothing at all, silently, for as long as it had been there.
-            if let feather = MenuBarController.featherImage() {
-                Image(nsImage: feather)
-                    .renderingMode(.template)
-                    .resizable()
-                    .frame(width: 22, height: 22)
-                    .foregroundStyle(Studio.accentInk)
-            }
+            // Drawn from BrandMark rather than looked up in a bundle, so it
+            // renders whether this runs as meetfacts.app or straight out of
+            // .build. The tile, not the bare mark: an M right before the name
+            // reads "M Meetfacts" (Branding/brand.md).
+            Image(nsImage: AppIcon.image(points: 28))
             Text("Meetfacts")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)

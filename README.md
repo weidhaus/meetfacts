@@ -24,10 +24,10 @@ transcription speed.
 ## How to use
 
 1. **Run it** (`meetfacts` in a terminal, or the LaunchAgent).
-2. **Click the feather in the menu bar → Start recording.** First use prompts
+2. **Click the M in the menu bar → Start recording.** First use prompts
    for microphone and System Audio Recording permissions. While recording, the
-   icon turns red with a running elapsed counter, and macOS shows the purple
-   recording indicator.
+   M turns heavy and red, the menu shows a running elapsed counter, and macOS
+   shows the purple recording indicator.
 3. **Click → Stop recording** when the meeting ends. Transcription starts
    automatically (the menu shows progress); a notification fires when the
    transcript is ready.
@@ -181,8 +181,9 @@ about identity:
   identifier, so a reinstall is not "new code" to macOS and your Privacy grants
   survive it.
 
-The icon is generated at install time from the same feather that sits in the
-menu bar, so there is still no resource bundle to ship next to the binary.
+The icon is drawn at install time from the same mark as the menu bar
+(`BrandMark.swift`, [Branding/brand.md](Branding/brand.md)), so there is still
+no resource bundle to ship next to the binary.
 
 ## Summaries
 

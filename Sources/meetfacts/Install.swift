@@ -385,7 +385,7 @@ extension Install {
         info["CFBundleExecutable"] = "meetfacts"
         info["CFBundlePackageType"] = "APPL"
         info["LSUIElement"] = true
-        // Generated from the same feather as the menu bar, so there is still no
+        // Drawn from the same mark as the menu bar (BrandMark), so there is still no
         // resource to ship alongside the binary.
         if let icon = AppIcon.write(into: resources) {
             info["CFBundleIconFile"] = icon

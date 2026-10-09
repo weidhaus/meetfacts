@@ -10,7 +10,7 @@ The [HoldFn concept](/Users/cweidhaus/DEV/meetfacts/design/application-assets/ho
 
 Use `#101315` for the base, `#1D2326` for popover/preview surfaces, `#293237` for elevated controls, `#F4F6F5` for primary text, and `#B5BEC2` for secondary text. HoldFn’s sage accent is `#B9D8C5`; use `#355B47` as its ink counterpart on light surfaces. System SF controls are 13 pt. Live preview is 14 pt with 20 pt line height, limited to two lines. Validate semantic foreground/background pairs in both appearances.
 
-The custom HoldFn mark should share Meetfacts’s construction discipline while remaining recognizably different: a compact bird profile with a decisive beak and open throat. Prepare a filled application icon and a simplified monochrome menu-bar template. Tiny sizes must retain recognition without color or a fragile outline. The existing Lucide bird is a placeholder identity, not the proposed final logo.
+The HoldFn mark shares Meetfacts’s construction discipline while remaining recognizably different: direction C, “The line continues”, two lines of text and an ocean-blue caret where the text continues (HoldFn’s own Branding/brand.md). It has a filled application icon and a simplified monochrome menu-bar template. Tiny sizes must retain recognition without color or a fragile outline.
 
 “Cinematic” means precise lighting, quiet depth, and motion driven by actual audio. Keep the working desktop dominant. No idle spectacle or decorative animation should compete with the text being written.
 
