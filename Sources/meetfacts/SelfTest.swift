@@ -75,6 +75,7 @@ struct SelfTest: ParsableCommand {
             ("sessionTools", sessionTools),
             ("responsibleProcess", responsibleProcess),
             ("installerOutput", installerOutput),
+            ("arm64Only", arm64Only),
             ("loginItemPlist", loginItemPlist),
             ("licence", licenceGate),
             ("keychainVault", keychainVault),
@@ -1073,6 +1074,23 @@ struct SelfTest: ParsableCommand {
         c.expect(plist["RunAtLoad"] as? Bool, true, "runs at load")
         c.expect((plist["KeepAlive"] as? [String: Any])?["SuccessfulExit"] as? Bool, false,
                  "restarts on a crash, not on a clean exit")
+    }
+
+    /// The bundle step refuses an Intel slice anywhere. A system tool ships
+    /// universal, so it stands in for a Sparkle that was copied unthinned.
+    private func arm64Only(_ c: Checks) throws {
+        print("\nInstall.nonArm64Binaries")
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-arch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try Data("<plist/>".utf8).write(to: tmp.appendingPathComponent("Info.plist"))
+        c.expect(Install.nonArm64Binaries(in: tmp), [], "a file that is not Mach-O is skipped")
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: "/usr/bin/true"), to: tmp.appendingPathComponent("true"))
+        c.expect(
+            Install.nonArm64Binaries(in: tmp).first?.contains("x86_64"), true,
+            "a universal binary is refused")
     }
 
     private func installerOutput(_ c: Checks) {
