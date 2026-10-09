@@ -1,6 +1,6 @@
 # Meetfacts application interaction specification
 
-**Status:** design handoff and concept direction; no application implementation. Read alongside the [shared art direction](/Users/cweidhaus/DEV/meetfacts/design/application-art-direction.md). The accompanying [dark transcript concept](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-dark-concept.png) and [light summary concept](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-light-summary-concept.png) illustrate the intended finish. Written behavior below governs where concept imagery is ambiguous.
+**Status:** design handoff and concept direction; no application implementation. Read alongside the [shared art direction](/Users/cweidhaus/DEV/meetfacts/design/application-art-direction.md). The accompanying [dark transcript concept](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-dark-concept.png) and [light summary concept](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-light-summary-concept.png) illustrate the intended finish of the window; their feather mark is superseded concept imagery, and the shipped mark is in [Branding/brand.md](../Branding/brand.md). Written behavior below governs where concept imagery is ambiguous.
 
 ## 1. Product boundary
 

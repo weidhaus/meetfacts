@@ -36,8 +36,7 @@ final class MenuBarController: NSObject {
 
     var onToggle: (() -> Void)?
     private var problemSettingsURL: String?
-    /// What the menu-bar glyph shows. Recording wins over transcribing: a
-    /// new recording can start while the last one is still transcribing.
+    /// What the menu-bar glyph shows (`BrandMark.State(recording:transcribing:)`).
     private var recording = false
     private var transcribing = false
     var onQuit: (() -> Void)?
@@ -165,10 +164,6 @@ final class MenuBarController: NSObject {
         }
     }
 
-    /// Reflect recording state in the glyph and menu item titles. The menu
-    /// bar shows only the mark (heavy and red while recording); the elapsed
-    /// counter lives in the menu's state label. Call once a second while
-    /// recording.
     /// Opening the devices can take a moment, and a menu that still says
     /// "Start recording" after you pressed it reads as a press that was lost.
     func updateStarting(_ starting: Bool) {
@@ -178,6 +173,10 @@ final class MenuBarController: NSObject {
         toggleItem.isEnabled = false
     }
 
+    /// Reflect recording state in the glyph and menu item titles. The menu
+    /// bar shows only the mark (heavy and red while recording); the elapsed
+    /// counter lives in the menu's state label. Call once a second while
+    /// recording.
     func update(recording: Bool, elapsed: String?) {
         toggleItem.isEnabled = true
         stateLabel.title = recording ? "● recording · \(elapsed ?? "0:00")" : "idle"
@@ -202,8 +201,7 @@ final class MenuBarController: NSObject {
     /// red adds to it while recording. The image is set before the tint
     /// because assigning an image drops contentTintColor.
     private func showState() {
-        let state: BrandMark.State = recording ? .recording : transcribing ? .transcribing : .idle
-        statusItem.button?.image = Self.glyphs[state]
+        statusItem.button?.image = Self.glyphs[BrandMark.State(recording: recording, transcribing: transcribing)]
         statusItem.button?.contentTintColor = recording ? .systemRed : nil
     }
 

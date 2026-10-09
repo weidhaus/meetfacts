@@ -30,7 +30,15 @@ struct BrandMark: Sendable {
     /// at y 13, diagonals 1.4 px, the dot 2.2 px at (8, 7), 1.3 px clear.
     static let small = BrandMark(axis: 8, half: 4, foot: 4, apex: 12, vertex: 7, stem: 2, diagonal: 1.4, dot: 2.2, gap: 1.3, roundFeet: false)
 
-    enum State: Sendable, CaseIterable { case idle, recording, transcribing }
+    enum State: Sendable, CaseIterable {
+        case idle, recording, transcribing
+
+        /// Recording wins over transcribing: a new recording can start while
+        /// the last one is still transcribing.
+        init(recording: Bool, transcribing: Bool) {
+            self = recording ? .recording : transcribing ? .transcribing : .idle
+        }
+    }
 
     /// The 18 pt menu-bar template, an optical redraw. Idle: a thin M with a
     /// small dot whose cuts close up at 1x. Recording: heavy, the cuts open, a

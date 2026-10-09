@@ -324,7 +324,7 @@ func drawBoard() -> CGImage {
                  String(format: "Diagonals %.1f, from the apex round toward V (%.0f, %.1f)", m.diagonal, m.axis, m.vertex),
                  String(format: "Straight cuts ⟂ the stroke, %.1f from V, %.1f apart", m.dot / 2 + m.gap, m.slit),
                  String(format: "Dot %.1f across, on V, %.1f clear of each cut", m.dot, m.gap),
-                 String(format: "Ink %.1f %% of the grid, as Chronato's C (16.7 %%)", cover * 100),
+                 String(format: "Ink %.2f %% of the grid, as Chronato's C (16.7 %%)", cover * 100),
                  "16 px: redrawn on whole pixels, dot 2.2 px at (8, 7)",
                  "Blue: the centre lines; dashed: the cuts' radius round V"]
     for (i, n) in notes.enumerated() { text(ctx, n, at: CGPoint(x: 290, y: 230 - CGFloat(i) * 20), size: 12) }

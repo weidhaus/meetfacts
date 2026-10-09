@@ -347,18 +347,23 @@ private struct SessionsView: View {
         }
     }
 
+    /// Drawn once: the header is rebuilt on every keystroke in search.
+    private static let headerIcon = AppIcon.image(points: 22)
+
     /// The small lockup, the icon tile and the product name, above search.
     /// The art direction is explicit that large logo artwork does not belong
     /// behind conversation text — this is the one place identity appears.
     private var libraryHeader: some View {
-        HStack(spacing: Studio.Space.s) {
+        HStack(spacing: 6) {
             // Drawn from BrandMark rather than looked up in a bundle, so it
             // renders whether this runs as meetfacts.app or straight out of
             // .build. The tile, not the bare mark: an M right before the name
-            // reads "M Meetfacts" (Branding/brand.md).
-            Image(nsImage: AppIcon.image(points: 28))
+            // reads "M Meetfacts" (Branding/brand.md). Half the cap height apart.
+            Image(nsImage: Self.headerIcon)
+                .accessibilityHidden(true)
             Text("Meetfacts")
                 .font(.system(size: 20, weight: .semibold))
+                .kerning(-0.3)
                 .foregroundStyle(Studio.textPrimary)
         }
         .padding(.horizontal, Studio.Space.m)

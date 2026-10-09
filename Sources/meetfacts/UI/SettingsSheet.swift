@@ -545,11 +545,15 @@ private struct AboutPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
-                HStack(spacing: Studio.Space.m) {
-                    Image(nsImage: AppIcon.image(points: 40))
+                // The tile about twice the cap height, half the cap height
+                // from the name (Branding/brand.md).
+                HStack(spacing: 6) {
+                    Image(nsImage: AppIcon.image(points: 32))
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Meetfacts")
                             .font(.system(size: 22, weight: .semibold))
+                            .kerning(-0.3)
                             .foregroundStyle(Studio.textPrimary)
                         Text("Version \(version)")
                             .font(.system(size: 12))
