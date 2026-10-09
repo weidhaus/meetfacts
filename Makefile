@@ -5,3 +5,4 @@ lint:
 
 test: lint
 	swift run -c release quill selftest
+	scripts/lib/identity.sh --selftest

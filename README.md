@@ -179,7 +179,10 @@ about identity:
   blank osascript badge instead of quill's icon.
 - The bundle is signed with its designated requirement pinned to the
   identifier, so a reinstall is not "new code" to macOS and your Privacy grants
-  survive it.
+  survive it. A Developer ID build also pins Developer ID and the team, so
+  code that merely claims the identifier is not accepted as an update.
+  Signing picks the team's Developer ID by SHA-1; with more than one in the
+  keychain the newest certificate wins, and `DEVELOPER_ID_SHA1` overrides.
 
 The icon is generated at install time from the same feather that sits in the
 menu bar, so there is still no resource bundle to ship next to the binary.
