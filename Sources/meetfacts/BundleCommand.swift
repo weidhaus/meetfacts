@@ -20,8 +20,8 @@ struct BundleCommand: ParsableCommand {
     @Option(
         name: .long,
         help: """
-            Signing identity (SHA-1 or name). Defaults to the team's one Developer ID \
-            (DEVELOPER_ID_SHA1 picks among several), else meetfacts-dev, else ad-hoc.
+            Signing identity (SHA-1 or name). Defaults to the team's newest Developer ID \
+            (DEVELOPER_ID_SHA1 overrides), else meetfacts-dev, else ad-hoc.
             """)
     var identity: String?
 

@@ -52,28 +52,13 @@ bold "→ building $NAME"
 # A Developer ID is preferred (it also satisfies Gatekeeper for distribution).
 # Failing that, a self-signed code-signing certificate works just as well for
 # this purpose: see the hint below for creating one.
-# The same rule as Install.developerIDs / chooseDeveloperID in the app: our
-# team's Developer IDs, once per SHA-1 (one certificate in two keychains is
-# listed twice), signed by SHA-1 because a name stops being unique the day a
-# second certificate is issued. One is used; several stop here unless
-# DEVELOPER_ID_SHA1 names one; none falls through to the dev certificate.
-# `|| true` is load bearing: with no Developer ID, grep matches nothing and
-# exits 1, and under `set -e` with pipefail a failing command substitution in
-# an assignment kills the script — silently, right after the build.
-TEAM="5SB3S8ESR3"
-DEVELOPER_IDS="$(security find-identity -v -p codesigning 2>/dev/null \
-    | sed -n "s/^ *[0-9]*) \([0-9A-F]\{40\}\) \"\(Developer ID Application: .* ($TEAM)\)\"\$/\1 \2/p" \
-    | sort -u || true)"
-if [ -n "${DEVELOPER_ID_SHA1:-}" ]; then
-    CHOSEN="$(printf '%s\n' "$DEVELOPER_IDS" | awk -v want="$(printf '%s' "$DEVELOPER_ID_SHA1" | tr a-f A-F)" '$1 == want')"
-    [ -n "$CHOSEN" ] || { red "DEVELOPER_ID_SHA1=$DEVELOPER_ID_SHA1 is not a Developer ID of team $TEAM here"; exit 1; }
-elif [ "$(printf '%s' "$DEVELOPER_IDS" | grep -c .)" -gt 1 ]; then
-    red "several Developer ID identities of team $TEAM; set DEVELOPER_ID_SHA1 to one of:"
-    printf '%s\n' "$DEVELOPER_IDS" | sed 's/^/  /' >&2
-    exit 1
-else
-    CHOSEN="$DEVELOPER_IDS"
-fi
+# The same rule as Install.developerIDs / chooseDeveloperID in the app, in
+# scripts/lib/identity.sh: our team's Developer IDs, once per SHA-1, signed by
+# SHA-1. Several: the newest certificate wins unless DEVELOPER_ID_SHA1 names
+# one. It stops the script, with the list, when it cannot choose; none prints
+# nothing and falls through to the dev certificate.
+source "$REPO/scripts/lib/identity.sh"
+CHOSEN="$(developer_id < <(security find-identity -v -p codesigning 2>/dev/null))"
 IDENTITY="${CHOSEN%% *}"
 IDENTITY_NAME="${CHOSEN#* }"
 if [ -z "$IDENTITY" ]; then
@@ -95,7 +80,7 @@ if [ -n "$IDENTITY" ]; then
     # Same requirement as the wrapper (Install.designatedRequirement): the
     # identifier alone for the dev certificate, plus Developer ID and our
     # team for a Developer ID.
-    REQUIREMENT="identifier \"$LABEL\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$TEAM\""
+    REQUIREMENT="identifier \"$LABEL\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$TEAM_ID\""
     case "$IDENTITY" in *-dev) TS="--timestamp=none"; REQUIREMENT="identifier \"$LABEL\"" ;; esac
     # Pin the identifier and the designated requirement to match the .app
     # wrapper exactly. TCC matches on the whole requirement, so a wrapper
