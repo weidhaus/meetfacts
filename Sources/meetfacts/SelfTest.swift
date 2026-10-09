@@ -1086,11 +1086,14 @@ struct SelfTest: ParsableCommand {
         defer { try? FileManager.default.removeItem(at: tmp) }
         try Data("<plist/>".utf8).write(to: tmp.appendingPathComponent("Info.plist"))
         c.expect(Install.nonArm64Binaries(in: tmp), [], "a file that is not Mach-O is skipped")
+        // This binary is built for the host, so on Apple silicon it is arm64 alone.
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]),
+            to: tmp.appendingPathComponent("meetfacts"))
+        c.expect(Install.nonArm64Binaries(in: tmp), [], "an arm64-only binary passes")
         try FileManager.default.copyItem(
             at: URL(fileURLWithPath: "/usr/bin/true"), to: tmp.appendingPathComponent("true"))
-        c.expect(
-            Install.nonArm64Binaries(in: tmp).first?.contains("x86_64"), true,
-            "a universal binary is refused")
+        c.expect(Install.nonArm64Binaries(in: tmp).count, 1, "a binary that is not arm64 alone is refused")
     }
 
     private func installerOutput(_ c: Checks) {
