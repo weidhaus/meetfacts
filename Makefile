@@ -5,3 +5,4 @@ lint:
 
 test: lint
 	swift run -c release meetfacts selftest
+	scripts/lib/identity.sh --selftest

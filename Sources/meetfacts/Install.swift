@@ -1,5 +1,7 @@
 import ArgumentParser
+import CryptoKit
 import Foundation
+import Security
 
 /// Manage meetfacts's LaunchAgent so the daemon starts at login.
 ///
@@ -488,7 +490,7 @@ extension Install {
         let description: String
     }
 
-    /// Our one Developer ID, else the self-signed identity, else ad-hoc.
+    /// Our newest Developer ID, else the self-signed identity, else ad-hoc.
     func defaultSigningIdentity() throws -> SigningIdentity { try signingIdentity() }
 
     private func signingIdentity() throws -> SigningIdentity {
@@ -546,14 +548,17 @@ extension Install {
         return found
     }
 
-    /// The Developer ID to sign with: the only one there is, or the one
-    /// `override` (DEVELOPER_ID_SHA1) names. nil when there is none, so the
-    /// caller falls back to a development identity. Several with no choice
-    /// made is an error rather than a guess — a guess is how the wrong
-    /// certificate ships.
-    static func chooseDeveloperID(_ found: [SigningIdentity], override: String?) throws
-        -> SigningIdentity?
-    {
+    /// The Developer ID to sign with: the only one there is, else the one
+    /// `override` (DEVELOPER_ID_SHA1) names, else the newest certificate
+    /// (latest notBefore) — several are all our team's, a renewal or a new
+    /// name. nil when there is none, so the caller falls back to a
+    /// development identity. Dates that cannot be read or that do not single
+    /// out the newest are an error rather than a guess — a guess is how the
+    /// wrong certificate ships.
+    static func chooseDeveloperID(
+        _ found: [SigningIdentity], override: String?,
+        notBefore: (String) -> Date? = certificateStart(sha1:)
+    ) throws -> SigningIdentity? {
         let listing = found.isEmpty
             ? "  (none)" : found.map { "  \($0.id)  \($0.name)" }.joined(separator: "\n")
         if let override, !override.isEmpty {
@@ -566,13 +571,44 @@ extension Install {
             }
             return chosen
         }
-        guard found.count < 2 else {
+        guard found.count > 1 else { return found.first }
+        let starts = found.map { notBefore($0.id) }
+        guard !starts.contains(nil), let newest = starts.compactMap({ $0 }).max(),
+            starts.filter({ $0 == newest }).count == 1,
+            let index = starts.firstIndex(of: newest)
+        else {
             throw SigningError(description: """
-                \(found.count) Developer ID identities of team \(teamID) in the keychain; \
-                set DEVELOPER_ID_SHA1 to the one to sign with:
+                \(found.count) Developer ID identities of team \(teamID) in the keychain \
+                and their dates do not tell them apart; set DEVELOPER_ID_SHA1 to the one to sign with:
                 \(listing)
                 """)
         }
-        return found.first
+        let chosen = found[index]
+        FileHandle.standardError.write(Data("""
+            using the newest of \(found.count) Developer ID identities: \(chosen.id) \(chosen.name) \
+            (set DEVELOPER_ID_SHA1 to choose another)
+
+            """.utf8))
+        return chosen
+    }
+
+    /// notBefore of the keychain certificate with this SHA-1, or nil when it
+    /// cannot be read.
+    static func certificateStart(sha1: String) -> Date? {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassCertificate, kSecMatchLimit: kSecMatchLimitAll, kSecReturnRef: true,
+        ]
+        var result: CFTypeRef?
+        let oid = kSecOIDX509V1ValidityNotBefore
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+            let certificate = (result as? [SecCertificate])?.first(where: {
+                Insecure.SHA1.hash(data: SecCertificateCopyData($0) as Data)
+                    .map { String(format: "%02X", $0) }.joined() == sha1
+            }),
+            let values = SecCertificateCopyValues(certificate, [oid] as CFArray, nil) as? [CFString: Any],
+            let field = values[oid] as? [CFString: Any],
+            let seconds = field[kSecPropertyKeyValue] as? NSNumber
+        else { return nil }
+        return Date(timeIntervalSinceReferenceDate: seconds.doubleValue)
     }
 }
