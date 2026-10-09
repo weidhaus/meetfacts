@@ -541,7 +541,7 @@ private struct SessionsView: View {
             ContentUnavailableView(
                 "No Recordings",
                 systemImage: "waveform",
-                description: Text("Start one from the feather in the menu bar."))
+                description: Text("Start one from the M in the menu bar."))
         } else {
             ContentUnavailableView(
                 "No Session Selected",
