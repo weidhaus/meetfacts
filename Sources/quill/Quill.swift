@@ -22,6 +22,15 @@ struct Run: ParsableCommand {
     var out: String?
 
     func run() throws {
+        // Meetfacts is this app under its new name. Once it is installed, quill
+        // steps aside so two recorders never share the audio. Exit 0 is the one
+        // the LaunchAgent's KeepAlive does not restart; nothing is removed, so
+        // without Meetfacts quill starts as before.
+        if MeetfactsNotice.isInstalled {
+            FileHandle.standardError.write(Data(
+                "Meetfacts is installed at \(MeetfactsNotice.installedApp.path) — quill is not starting\n".utf8))
+            return
+        }
         // Synchronous entry on purpose — see RunBlocking.swift. Awaiting
         // runMain instead would put NSApplication.run() inside a Task, which
         // leaves the main dispatch queue undrained for the life of the daemon.
@@ -79,7 +88,7 @@ struct Run: ParsableCommand {
         // Before anything can post: the delegate has to be in place for a
         // banner to be shown at all, and asking once here is what puts quill
         // in System Settings → Notifications.
-        Notifications.prepare()
+        Notifications.prepare(then: MeetfactsNotice.postOnce)
         // Checks the feed on its own schedule; Sparkle asks permission before
         // the first one, so nothing reaches the network unannounced.
         Updater.shared.start()

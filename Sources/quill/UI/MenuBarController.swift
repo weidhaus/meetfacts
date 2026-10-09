@@ -127,6 +127,14 @@ final class MenuBarController: NSObject {
         // news, and news belongs where it will be seen.
         menu.addItem(updateItem)
 
+        // This is the last quill release; the menu is where it says so for good.
+        let meetfacts = NSMenuItem(
+            title: "Meetfacts replaces Quill — Download…",
+            action: #selector(meetfactsClicked),
+            keyEquivalent: ""
+        )
+        menu.addItem(meetfacts)
+
         let settings = NSMenuItem(
             title: "Settings…",
             action: #selector(settingsClicked),
@@ -143,7 +151,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, calendarItem, notificationsItem, problemItem, updateItem, sessions, settings, quit] {
+        for item in [toggleItem, calendarItem, notificationsItem, problemItem, updateItem, meetfacts, sessions, settings, quit] {
             item.target = self
         }
 
@@ -347,6 +355,10 @@ final class MenuBarController: NSObject {
     /// routing it through Quill.swift would only add a hop.
     @objc private func checkForUpdatesClicked() {
         Updater.shared.checkForUpdates()
+    }
+
+    @objc private func meetfactsClicked() {
+        NSWorkspace.shared.open(MeetfactsNotice.downloadPage)
     }
 
     @objc private func sessionsClicked() {

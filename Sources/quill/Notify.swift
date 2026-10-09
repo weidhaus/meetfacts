@@ -95,7 +95,10 @@ enum Notifications {
     /// anything but yes. An unanswered request is not a denial — but it took
     /// the same branch, so every notification came out wearing Script Editor's
     /// icon and nothing ever said why.
-    static func prepare() {
+    ///
+    /// `ready` runs once the answer is in, so a notification posted from it
+    /// wears quill's icon instead of racing the request into the fallback.
+    static func prepare(then ready: (@Sendable () -> Void)? = nil) {
         guard isBundled else {
             FileHandle.standardError.write(Data(
                 "notifications: running outside the app bundle — alerts will use the generic script icon\n"
@@ -113,6 +116,7 @@ enum Notifications {
             registerCategories(on: center)
             center.requestAuthorization(options: [.alert, .sound]) { ok, error in
                 setAuthorized(ok)
+                ready?()
                 if let error {
                     FileHandle.standardError.write(Data(
                         "notifications: authorization failed — \(error.localizedDescription) — falling back to the generic script icon\n"
