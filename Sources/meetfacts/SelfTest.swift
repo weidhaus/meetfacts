@@ -2,6 +2,7 @@ import AVFoundation
 import ArgumentParser
 import CryptoKit
 import Foundation
+import Security
 
 /// Tiny assertion accumulator: prints one line per check and remembers how
 /// many failed, so `run()` can set the exit code.
@@ -49,6 +50,7 @@ struct SelfTest: ParsableCommand {
         sessionTools(c)
         responsibleProcess(c)
         installerOutput(c)
+        codeSigning(c)
         loginItemPlist(c)
         licenceVerification(c)
         featherFrames(c)
@@ -318,6 +320,62 @@ struct SelfTest: ParsableCommand {
         }
         c.expect(installer.run("/nonexistent-meetfacts-test", []).status, -1,
                  "reports failure to launch a tool")
+    }
+
+    /// What a signed bundle demands of whatever claims to be its next version,
+    /// and which certificate signs it. Sparkle installs an update whose
+    /// signature satisfies the installed copy's designated requirement, and
+    /// TCC keys the Microphone grant on it, so an identifier-only requirement
+    /// on a release build hands both to any code that claims the identifier.
+    private func codeSigning(_ c: Checks) {
+        print("\nInstall.designatedRequirement")
+        let identifier = "identifier \"com.meetfacts.Meetfacts\""
+        let team = "anchor apple generic and certificate leaf[subject.OU] = \"5SB3S8ESR3\""
+        let sha1 = String(repeating: "A", count: 40)
+        // A SHA-1 is what a Developer ID is signed by; a name is what
+        // `bundle --identity` may still be handed.
+        for (identity, what) in [(sha1, "by SHA-1"), ("Developer ID Application: X (5SB3S8ESR3)", "by name")] {
+            let requirement = Install.designatedRequirement(identity: identity)
+            c.expect(requirement.contains(identifier) && requirement.contains(team), true,
+                     "a Developer ID \(what) pins the identifier, Apple's anchor and the team")
+            var compiled: SecRequirement?
+            c.expect(SecRequirementCreateWithString(requirement as CFString, [], &compiled), errSecSuccess,
+                     "and the requirement compiles")
+        }
+        c.expect(Install.designatedRequirement(identity: "meetfacts-dev"), identifier,
+                 "the self-signed dev certificate pins the identifier only, so grants survive rebuilds")
+        c.expect(Install.designatedRequirement(identity: "-"), identifier, "and so does ad-hoc")
+
+        print("\nInstall.developerIDs")
+        let old = String(repeating: "A", count: 40), new = String(repeating: "B", count: 40)
+        let duplicate = """
+              1) \(old) "Developer ID Application: Old Name (5SB3S8ESR3)"
+              2) \(old) "Developer ID Application: Old Name (5SB3S8ESR3)"
+            """
+        let listing = duplicate + """
+
+              3) \(new) "Developer ID Application: New Name (5SB3S8ESR3)"
+              4) \(String(repeating: "C", count: 40)) "Apple Development: Someone (RP4AXPC5H3)"
+              5) \(String(repeating: "D", count: 40)) "Developer ID Application: Other (OTHERTEAM1)"
+                 5 valid identities found
+            """
+        let found = Install.developerIDs(in: listing)
+        c.expect(found.map(\.id), [old, new], "one entry per certificate, our team's Developer IDs only")
+        c.expect(found.first?.name, "Developer ID Application: Old Name (5SB3S8ESR3)", "keeps the name for logs")
+
+        func choose(_ ids: [Install.SigningIdentity], _ override: String? = nil) -> String {
+            do { return try Install.chooseDeveloperID(ids, override: override)?.id ?? "fallback" } catch {
+                return "error: \(error)"
+            }
+        }
+        c.expect(choose(Install.developerIDs(in: duplicate)), old,
+                 "one certificate in two keychains is one identity, not an ambiguity")
+        c.expect(choose([]), "fallback", "none falls back to the development identity")
+        let ambiguous = choose(found)
+        c.expect(ambiguous.hasPrefix("error:") && ambiguous.contains(old) && ambiguous.contains(new), true,
+                 "two distinct certificates stop and list both rather than guess")
+        c.expect(choose(found, new.lowercased()), new, "DEVELOPER_ID_SHA1 picks one")
+        c.expect(choose(found, "0123").hasPrefix("error:"), true, "an override that names none is an error")
     }
 
     // MARK: -

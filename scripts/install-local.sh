@@ -52,11 +52,30 @@ bold "→ building $NAME"
 # A Developer ID is preferred (it also satisfies Gatekeeper for distribution).
 # Failing that, a self-signed code-signing certificate works just as well for
 # this purpose: see the hint below for creating one.
+# The same rule as Install.developerIDs / chooseDeveloperID in the app: our
+# team's Developer IDs, once per SHA-1 (one certificate in two keychains is
+# listed twice), signed by SHA-1 because a name stops being unique the day a
+# second certificate is issued. One is used; several stop here unless
+# DEVELOPER_ID_SHA1 names one; none falls through to the dev certificate.
 # `|| true` is load bearing: with no Developer ID, grep matches nothing and
 # exits 1, and under `set -e` with pipefail a failing command substitution in
 # an assignment kills the script — silently, right after the build.
-IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
-    | grep 'Developer ID Application' | head -1 | sed 's/.*"\(.*\)"/\1/' || true)"
+TEAM="5SB3S8ESR3"
+DEVELOPER_IDS="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n "s/^ *[0-9]*) \([0-9A-F]\{40\}\) \"\(Developer ID Application: .* ($TEAM)\)\"\$/\1 \2/p" \
+    | sort -u || true)"
+if [ -n "${DEVELOPER_ID_SHA1:-}" ]; then
+    CHOSEN="$(printf '%s\n' "$DEVELOPER_IDS" | grep -i "^$DEVELOPER_ID_SHA1 " || true)"
+    [ -n "$CHOSEN" ] || { red "DEVELOPER_ID_SHA1=$DEVELOPER_ID_SHA1 is not a Developer ID of team $TEAM here"; exit 1; }
+elif [ "$(printf '%s' "$DEVELOPER_IDS" | grep -c .)" -gt 1 ]; then
+    red "several Developer ID identities of team $TEAM; set DEVELOPER_ID_SHA1 to one of:"
+    printf '%s\n' "$DEVELOPER_IDS" | sed 's/^/  /' >&2
+    exit 1
+else
+    CHOSEN="$DEVELOPER_IDS"
+fi
+IDENTITY="${CHOSEN%% *}"
+IDENTITY_NAME="${CHOSEN#* }"
 if [ -z "$IDENTITY" ]; then
     # Deliberately not `find-identity -v`: a self-signed certificate reports
     # CSSMERR_TP_NOT_TRUSTED and is filtered out by -v, yet codesign signs with
@@ -64,15 +83,20 @@ if [ -z "$IDENTITY" ]; then
     # signing — and stable identity is all we need to keep TCC grants.
     if security find-certificate -c "meetfacts-dev" >/dev/null 2>&1; then
         IDENTITY="meetfacts-dev"
+        IDENTITY_NAME="$IDENTITY"
     fi
 fi
 
 if [ -n "$IDENTITY" ]; then
-    bold "→ signing as $IDENTITY"
+    bold "→ signing as $IDENTITY_NAME"
     # --timestamp needs Apple's timestamp authority, which a self-signed
     # identity has no business contacting; it matters only for notarization.
     TS="--timestamp"
-    case "$IDENTITY" in *-dev) TS="--timestamp=none" ;; esac
+    # Same requirement as the wrapper (Install.designatedRequirement): the
+    # identifier alone for the dev certificate, plus Apple's anchor and our
+    # team for a Developer ID.
+    REQUIREMENT="identifier \"$LABEL\" and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM\""
+    case "$IDENTITY" in *-dev) TS="--timestamp=none"; REQUIREMENT="identifier \"$LABEL\"" ;; esac
     # Pin the identifier and the designated requirement to match the .app
     # wrapper exactly. TCC matches on the whole requirement, so a wrapper
     # pinned to the identifier and a bare binary pinned to identifier + cert
@@ -87,7 +111,7 @@ if [ -n "$IDENTITY" ]; then
     # directory, never distributed.
     codesign --force $TS \
         --identifier "$LABEL" \
-        --requirements "=designated => identifier \"$LABEL\"" \
+        --requirements "=designated => $REQUIREMENT" \
         --sign "$IDENTITY" "$BIN" 2>&1 | sed 's/^/  /' || true
     codesign --verify --verbose=1 "$BIN" 2>&1 | sed 's/^/  /' || true
 else
