@@ -1,4 +1,8 @@
-# Meetfacts
+<p align="center">
+  <img src="Branding/logo-1024.png" width="128" alt="Meetfacts app icon: a silver M whose two halves stop just short of an amber dot, on a dark graphite tile">
+</p>
+
+<h1 align="center">Meetfacts</h1>
 
 A minimal, fully local macOS meeting recorder + transcriber. One menu-bar
 click records your mic and all system audio as two separate tracks; when you
@@ -374,3 +378,5 @@ Licence. It stays MIT: anyone may fork from that commit under those terms.
 
 Third-party code licences are in [NOTICE](NOTICE). Model weight terms — and
 what CC-BY-4.0 obliges us to credit — are in [MODELS.md](MODELS.md).
+
+Brand assets and rules are in [Branding/](Branding/brand.md).
