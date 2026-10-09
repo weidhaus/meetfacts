@@ -636,7 +636,13 @@ final class AppController {
             let outcome: Result<RecordingSession, Error> = await Task.detached {
                 do {
                     let session = try RecordingSession(root: root, consent: record)
-                    try session.start()
+                    do {
+                        try session.start()
+                    } catch {
+                        // Nothing was recorded; don't leave an empty row in Sessions.
+                        try? FileManager.default.removeItem(at: session.dir)
+                        throw error
+                    }
                     return .success(session)
                 } catch {
                     return .failure(error)
