@@ -4,8 +4,8 @@ import Foundation
 /// Build a distributable .app, without installing anything.
 ///
 /// The same wrapper the installer makes — same Info.plist, same generated
-/// icon, same identifier-pinned designated requirement — put somewhere of your
-/// choosing and signed with whatever identity you name. A release artifact has
+/// icon, same designated requirement — put somewhere of your choosing and
+/// signed with whatever identity you name. A release artifact has
 /// to be the bundle the daemon actually runs; rebuilding an approximation of
 /// it in a shell script is how the two quietly drift apart.
 struct BundleCommand: ParsableCommand {
@@ -19,7 +19,10 @@ struct BundleCommand: ParsableCommand {
 
     @Option(
         name: .long,
-        help: "Signing identity. Defaults to the local development certificate.")
+        help: """
+            Signing identity (SHA-1 or name). Defaults to the team's one Developer ID \
+            (DEVELOPER_ID_SHA1 picks among several), else meetfacts-dev, else ad-hoc.
+            """)
     var identity: String?
 
     func run() throws {
@@ -32,13 +35,16 @@ struct BundleCommand: ParsableCommand {
         let destination = directory.appendingPathComponent("meetfacts.app", isDirectory: true)
 
         let installer = Install()
-        let identity = self.identity ?? installer.defaultSigningIdentity()
+        let identity = try self.identity.map { Install.SigningIdentity(id: $0, name: $0) }
+            ?? installer.defaultSigningIdentity()
         _ = try installer.makeAppBundle(
-            binary: binary, destination: destination, identity: identity)
+            binary: binary, destination: destination, identity: identity.id)
 
         print("✓ \(destination.path)")
-        print("  signed by: \(identity)")
-        if !Install.usesTimestamp(identity: identity) {
+        print("  signed by: \(identity.name)")
+        if identity.id != identity.name { print("  sha-1:     \(identity.id)") }
+        print("  requires:  \(Install.designatedRequirement(identity: identity.id))")
+        if !Install.usesTimestamp(identity: identity.id) {
             print("  ! not timestamped — notarization needs a Developer ID identity")
         }
     }
