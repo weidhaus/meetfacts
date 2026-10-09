@@ -27,8 +27,8 @@ transcription speed.
 2. **Click the feather in the menu bar → Start recording.** Every recording
    starts with a small panel holding the question to read out to the others
    (Deutsch Sie, Deutsch du or English); nothing records until **Everyone
-   Agreed**, and for ten seconds after that it shows the follow-up question, so
-   their yes is on the recording. First use prompts
+   Agreed**, and once the recording runs it shows the follow-up question for
+   ten seconds, so their yes is on the recording. First use prompts
    for microphone and System Audio Recording permissions. While recording, the
    icon turns red with a running elapsed counter, and macOS shows the purple
    recording indicator.
