@@ -65,7 +65,7 @@ DEVELOPER_IDS="$(security find-identity -v -p codesigning 2>/dev/null \
     | sed -n "s/^ *[0-9]*) \([0-9A-F]\{40\}\) \"\(Developer ID Application: .* ($TEAM)\)\"\$/\1 \2/p" \
     | sort -u || true)"
 if [ -n "${DEVELOPER_ID_SHA1:-}" ]; then
-    CHOSEN="$(printf '%s\n' "$DEVELOPER_IDS" | grep -i "^$DEVELOPER_ID_SHA1 " || true)"
+    CHOSEN="$(printf '%s\n' "$DEVELOPER_IDS" | awk -v want="$(printf '%s' "$DEVELOPER_ID_SHA1" | tr a-f A-F)" '$1 == want')"
     [ -n "$CHOSEN" ] || { red "DEVELOPER_ID_SHA1=$DEVELOPER_ID_SHA1 is not a Developer ID of team $TEAM here"; exit 1; }
 elif [ "$(printf '%s' "$DEVELOPER_IDS" | grep -c .)" -gt 1 ]; then
     red "several Developer ID identities of team $TEAM; set DEVELOPER_ID_SHA1 to one of:"
@@ -93,9 +93,9 @@ if [ -n "$IDENTITY" ]; then
     # identity has no business contacting; it matters only for notarization.
     TS="--timestamp"
     # Same requirement as the wrapper (Install.designatedRequirement): the
-    # identifier alone for the dev certificate, plus Apple's anchor and our
+    # identifier alone for the dev certificate, plus Developer ID and our
     # team for a Developer ID.
-    REQUIREMENT="identifier \"$LABEL\" and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM\""
+    REQUIREMENT="identifier \"$LABEL\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$TEAM\""
     case "$IDENTITY" in *-dev) TS="--timestamp=none"; REQUIREMENT="identifier \"$LABEL\"" ;; esac
     # Pin the identifier and the designated requirement to match the .app
     # wrapper exactly. TCC matches on the whole requirement, so a wrapper

@@ -330,14 +330,19 @@ struct SelfTest: ParsableCommand {
     private func codeSigning(_ c: Checks) {
         print("\nInstall.designatedRequirement")
         let identifier = "identifier \"com.meetfacts.Meetfacts\""
-        let team = "anchor apple generic and certificate leaf[subject.OU] = \"5SB3S8ESR3\""
+        // Developer ID markers too: OU alone also admits the team's Apple
+        // Development certificates.
+        let team = "anchor apple generic"
+            + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+            + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            + " and certificate leaf[subject.OU] = \"5SB3S8ESR3\""
         let sha1 = String(repeating: "A", count: 40)
         // A SHA-1 is what a Developer ID is signed by; a name is what
         // `bundle --identity` may still be handed.
         for (identity, what) in [(sha1, "by SHA-1"), ("Developer ID Application: X (5SB3S8ESR3)", "by name")] {
             let requirement = Install.designatedRequirement(identity: identity)
-            c.expect(requirement.contains(identifier) && requirement.contains(team), true,
-                     "a Developer ID \(what) pins the identifier, Apple's anchor and the team")
+            c.expect(requirement, "\(identifier) and \(team)",
+                     "a Developer ID \(what) pins the identifier, Developer ID and the team")
             var compiled: SecRequirement?
             c.expect(SecRequirementCreateWithString(requirement as CFString, [], &compiled), errSecSuccess,
                      "and the requirement compiles")
