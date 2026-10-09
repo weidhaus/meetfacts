@@ -72,6 +72,10 @@ struct BundleCommand: ParsableCommand {
 
         print("✓ \(destination.path)")
         print("  signed by: \(identity)")
+        let info = NSDictionary(contentsOf: destination.appendingPathComponent("Contents/Info.plist"))
+        print(info?["CFBundleIconName"] == nil
+            ? "  ! icon: meetfacts.icns only, no Assets.car (see above)"
+            : "  icon: Assets.car (\(info?["CFBundleIconName"] ?? "")) + \(info?["CFBundleIconFile"] ?? "")")
         if !Install.usesTimestamp(identity: identity) {
             print("  ! not timestamped — notarization needs a Developer ID identity")
         }

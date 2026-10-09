@@ -193,8 +193,24 @@ struct SelfTest: ParsableCommand {
         }
         c.expect(BrandMark.master.slit >= 5.5, true, "the master's cuts stay open")
         c.expect(BrandMark.master.gap > 0 && BrandMark.small.gap > 0, true, "the cuts never touch the dot")
+        c.expect(Set(BrandMark.State.allCases.map { MenuBarController.glyph($0).accessibilityDescription }).count,
+                 BrandMark.State.allCases.count, "each glyph tells VoiceOver its state")
         let icon = BrandMark.icon(16)
         c.expect(icon.width == 16 && icon.height == 16, true, "16 px icon renders")
+
+        // The bundle's Info.plist names what was written: the .icns always, and
+        // Assets.car exactly when actool made one (from this checkout, with Xcode).
+        let fm = FileManager.default
+        let resources = fm.temporaryDirectory.appendingPathComponent("meetfacts-selftest-\(UUID().uuidString)")
+        try? fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: resources) }
+        let keys = AppIcon.bundle(into: resources, binary: Bundle.main.executablePath ?? CommandLine.arguments[0],
+                                  minimumSystem: Bundle.main.infoDictionary?["LSMinimumSystemVersion"] as? String ?? "15.0")
+        c.expect(keys["CFBundleIconFile"], "meetfacts.icns", "the bundle names its .icns")
+        c.expect(fm.fileExists(atPath: resources.appendingPathComponent("meetfacts.icns").path), true, "and carries it")
+        c.expect(keys["CFBundleIconName"] == "Meetfacts",
+                 fm.fileExists(atPath: resources.appendingPathComponent("Assets.car").path),
+                 "it names the layered icon exactly when it carries Assets.car (\(keys["CFBundleIconName"] == nil ? "not here" : "here"))")
     }
 
     // MARK: - The licence gate
