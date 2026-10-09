@@ -2242,9 +2242,22 @@ struct SelfTest: ParsableCommand {
         c.expect(Consent.Language.preferred(["de-DE", "en-GB"]), .deSie, "a German Mac asks in Sie")
         c.expect(Consent.Language.preferred(["fr-FR", "de-AT"]), .deSie, "the first language with wording wins")
         c.expect(Consent.Language.preferred(["fr-FR", "ja"]), .en, "otherwise English")
+        // §4 word for word, so an accidental edit fails here; a deliberate one
+        // (D11) changes both.
+        let opening =
+            "Bevor wir anfangen: Ich würde unser Gespräch gern aufnehmen, damit ich es später als Text "
+            + "und Zusammenfassung nachlesen kann. Die Aufnahme bleibt bei mir und geht an niemanden weiter. "
+        c.expect(Consent.Language.deSie.question, opening + "Sind Sie damit einverstanden?", "wording: Sie")
+        c.expect(Consent.Language.deDu.question, opening + "Bist du einverstanden?", "wording: du")
         c.expect(
-            Consent.Language.deDu.question.hasSuffix("Bist du einverstanden?"), true,
-            "du asks in du")
+            Consent.Language.en.question,
+            "Before we start: I’d like to record this conversation so I can read it back later as text "
+                + "and a summary. The recording stays with me and isn’t shared with anyone. "
+                + "Is that all right with you?",
+            "wording: English")
+        c.expect(Consent.Language.deSie.afterStart, "Die Aufnahme läuft – sind alle einverstanden?", "wording: after start, Sie")
+        c.expect(Consent.Language.deDu.afterStart, "Die Aufnahme läuft – sind alle einverstanden?", "wording: after start, du")
+        c.expect(Consent.Language.en.afterStart, "We’re recording now – is everyone OK with that?", "wording: after start, English")
 
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("meetfacts-consent-\(UUID().uuidString)", isDirectory: true)

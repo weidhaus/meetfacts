@@ -118,11 +118,13 @@ struct ConsentView: View {
         Group {
             VStack(alignment: .leading, spacing: Studio.Space.xs) {
                 Text("Meetfacts isn’t recording yet.").font(.headline)
+                    .accessibilityAddTraits(.isHeader)
                 Text("In Germany, recording someone without their agreement is an offence (§ 201 StGB). Ask first.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text("Ask").font(.headline).padding(.top, Studio.Space.s)
+                .accessibilityAddTraits(.isHeader)
             Picker("Language", selection: $model.language) {
                 ForEach(Consent.Language.allCases) { Text($0.label).tag($0) }
             }
@@ -137,6 +139,8 @@ struct ConsentView: View {
                 Button("Cancel", role: .cancel) { model.onClose() }
                     .keyboardShortcut(.cancelAction)
                 Button("Everyone Agreed") {
+                    // A second press before the view changes must not start a second session.
+                    guard model.phase == .asking else { return }
                     model.phase = .starting
                     model.onAgreed(Consent.Record(confirmedAt: Date(), language: model.language))
                 }
@@ -155,18 +159,26 @@ struct ConsentView: View {
                     Image(systemName: "circle.fill").imageScale(.small).foregroundStyle(Studio.recordingInk)
                 }
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                Text("Ask:").font(.headline).padding(.top, Studio.Space.s)
+                    .accessibilityAddTraits(.isHeader)
+                question(model.language.afterStart)
+                Text("Wait for the yes.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             } else {
+                // No question yet: it says the recording runs, and opening the
+                // devices has stalled for seconds before; asked now, the yes
+                // would land before the file starts.
                 Text("Starting…").font(.headline)
+                    .accessibilityAddTraits(.isHeader)
             }
-            Text("Ask:").font(.headline).padding(.top, Studio.Space.s)
-            question(model.language.afterStart)
-            Text("Wait for the yes.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
             HStack {
                 Spacer()
+                // Dismisses, doesn't confirm: a second Return after "Everyone
+                // Agreed" must not hide the question before it is shown.
                 Button("Close") { model.onClose() }
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(.top, Studio.Space.s)
         }
@@ -234,7 +246,8 @@ final class ConsentPanel {
     private func makePanel() -> NSPanel {
         let panel = NSPanel(
             contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = "Start Recording"
+        // Neutral: the same panel stays up once the recording runs.
+        panel.title = "Recording Consent"
         panel.isFloatingPanel = true
         // Stays up while the owner clicks back into the call to read it out.
         panel.hidesOnDeactivate = false
