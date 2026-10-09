@@ -1,6 +1,7 @@
 import AVFoundation
 import ArgumentParser
 import Foundation
+import Security
 
 /// Tiny assertion accumulator: prints one line per check and remembers how
 /// many failed, so `run()` can set the exit code.
@@ -75,6 +76,7 @@ struct SelfTest: ParsableCommand {
             ("sessionTools", sessionTools),
             ("responsibleProcess", responsibleProcess),
             ("installerOutput", installerOutput),
+            ("codeSigning", codeSigning),
             ("loginItemPlist", loginItemPlist),
             ("licence", licenceGate),
             ("keychainVault", keychainVault),
@@ -1101,6 +1103,89 @@ struct SelfTest: ParsableCommand {
         }
         c.expect(installer.run("/nonexistent-meetfacts-test", []).status, -1,
                  "reports failure to launch a tool")
+    }
+
+    /// What a signed bundle demands of whatever claims to be its next version,
+    /// and which certificate signs it. Sparkle installs an update whose
+    /// signature satisfies the installed copy's designated requirement, and
+    /// TCC keys the Microphone grant on it, so an identifier-only requirement
+    /// on a release build hands both to any code that claims the identifier.
+    private func codeSigning(_ c: Checks) {
+        print("\nInstall.designatedRequirement")
+        let identifier = "identifier \"com.meetfacts.Meetfacts\""
+        // Developer ID markers too: OU alone also admits the team's Apple
+        // Development certificates.
+        let team = "anchor apple generic"
+            + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+            + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            + " and certificate leaf[subject.OU] = \"5SB3S8ESR3\""
+        let sha1 = String(repeating: "A", count: 40)
+        // A SHA-1 is what a Developer ID is signed by; a name is what
+        // `bundle --identity` may still be handed.
+        for (identity, what) in [(sha1, "by SHA-1"), ("Developer ID Application: X (5SB3S8ESR3)", "by name")] {
+            let requirement = Install.designatedRequirement(identity: identity)
+            c.expect(requirement, "\(identifier) and \(team)",
+                     "a Developer ID \(what) pins the identifier, Developer ID and the team")
+            var compiled: SecRequirement?
+            c.expect(SecRequirementCreateWithString(requirement as CFString, [], &compiled), errSecSuccess,
+                     "and the requirement compiles")
+        }
+        c.expect(Install.designatedRequirement(identity: "meetfacts-dev"), identifier,
+                 "the self-signed dev certificate pins the identifier only, so grants survive rebuilds")
+        c.expect(Install.designatedRequirement(identity: "-"), identifier, "and so does ad-hoc")
+
+        print("\nInstall.developerIDs")
+        let old = String(repeating: "A", count: 40), new = String(repeating: "B", count: 40)
+        let duplicate = """
+              1) \(old) "Developer ID Application: Old Name (5SB3S8ESR3)"
+              2) \(old) "Developer ID Application: Old Name (5SB3S8ESR3)"
+            """
+        let listing = duplicate + """
+
+              3) \(new) "Developer ID Application: New Name (5SB3S8ESR3)"
+              4) \(String(repeating: "C", count: 40)) "Apple Development: Someone (RP4AXPC5H3)"
+              5) \(String(repeating: "D", count: 40)) "Developer ID Application: Other (OTHERTEAM1)"
+                 5 valid identities found
+            """
+        let found = Install.developerIDs(in: listing)
+        c.expect(found.map(\.id), [old, new], "one entry per certificate, our team's Developer IDs only")
+        c.expect(found.first?.name, "Developer ID Application: Old Name (5SB3S8ESR3)", "keeps the name for logs")
+
+        // Stands in for the keychain: old 2026-09-20, new 2026-10-09, and
+        // two that share a day. Anything else has no readable date.
+        let sameDay = Date(timeIntervalSince1970: 1_700_000_000)
+        let starts = [
+            old: Date(timeIntervalSince1970: 1_789_912_963), new: Date(timeIntervalSince1970: 1_791_533_783),
+            "E": sameDay, "F": sameDay,
+        ]
+        func choose(_ ids: [Install.SigningIdentity], _ override: String? = nil) -> String {
+            do {
+                return try Install.chooseDeveloperID(ids, override: override, notBefore: { starts[$0] })?.id
+                    ?? "fallback"
+            } catch {
+                return "error: \(error)"
+            }
+        }
+        func stops(_ result: String, listing ids: [Install.SigningIdentity]) -> Bool {
+            result.hasPrefix("error:") && ids.allSatisfy { result.contains($0.id) }
+        }
+        func identity(_ id: String) -> Install.SigningIdentity { .init(id: id, name: id) }
+        c.expect(choose(Install.developerIDs(in: duplicate)), old,
+                 "one certificate in two keychains is one identity, not an ambiguity")
+        c.expect(choose([]), "fallback", "none falls back to the development identity")
+        c.expect(choose(found), new, "of two distinct certificates the newest wins")
+        c.expect(choose(found.reversed()), new, "whatever order the keychain lists them in")
+        let undated = found + [identity("G")]
+        c.expect(stops(choose(undated), listing: undated), true,
+                 "a date that cannot be read stops and lists them rather than guess")
+        let tied = [identity("E"), identity("F")]
+        c.expect(stops(choose(tied), listing: tied), true, "so do two sharing the newest date")
+        c.expect(choose(tied + [found[0]]), old, "a shared date below the newest does not matter")
+        c.expect(choose(found, old.lowercased()), old, "DEVELOPER_ID_SHA1 picks one, in any case, even the older")
+        c.expect(choose(found, String(repeating: "D", count: 40)).hasPrefix("error:"), true,
+                 "DEVELOPER_ID_SHA1 of another team's certificate is an error")
+        c.expect(choose([found[0]], new).hasPrefix("error:"), true,
+                 "and so is one that is not in the keychain")
     }
 
     // MARK: -
