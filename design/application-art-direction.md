@@ -45,28 +45,16 @@ Retain the information architecture. Strengthen the title, separate navigation f
 |---|---|---|
 | Product role | Meeting recording and searchable transcripts | Dictation into the application already in use |
 | Emotional character | Composed, attentive, durable | Immediate, expressive, unobtrusive |
-| Core mark | A split feather resolving into a writing stem | A holdfn profile resolving into the letter P |
+| Core mark | An M whose two halves stop just short of an amber dot | Two lines of text and a caret where the text continues |
 | Brand accent | Warm amber | Pale sage |
 | Main surface | A resizable reading window | A small overlay and menu-bar controls |
 | Brand line | Keep the conversation. | Speak. Continue. |
 
 These lines belong in onboarding or brand presentations. Do not place a marketing slogan above every working transcript or inside the recording pill.
 
-### Meetfacts logo: the split feather
+### The marks
 
-The silhouette runs from lower left to upper right. Two broad tapered vanes meet around one negative-space slit. The slit continues toward a slender writing stem. The mark communicates writing without relying on a stock pen-nib outline or detailed bird plumage.
-
-Draw a clean vector master on a 64 × 64 unit grid. Keep the core silhouette inside an approximately 46 × 52 unit area, with optical rather than mathematical centring. Aim for a roughly 42-degree diagonal. Use two confident outer curves and one open internal cut; avoid a row of decorative barbs. Preserve a visibly tapered stem, but widen it for the smallest sizes.
-
-For a 16-point menu-bar glyph, use an optical redraw inside a 16 × 16 frame: no bevel, no gradient, no shadow; two broad masses and an open cut of approximately 1.5 points at its narrowest intentional section. The exact curves must be tuned on actual 1× and 2× screens. This small master will necessarily be less delicate than the large icon.
-
-### HoldFn logo: the speaking P
-
-The mark is a compact right-facing profile. A round upper bowl forms the head and the P; a short hooked beak makes the bird recognisable; the left stem terminates in a diagonal tail. An isolated circular eye supplies one clear identifying detail. Omit feet, decorative wings, rainbow plumage, and a cartoon expression.
-
-Use the same 64-unit master grid and comparable visual mass to Meetfacts, not identical bounding-box dimensions. The top bowl should carry about two-thirds of the mark's visual weight. Separate the beak with a simple curved negative-space cut. Keep the eye comfortably open at medium sizes; simplify or omit it if necessary in the 16-point optical version. A dark dot that collapses into noise is worse than a slightly simpler silhouette.
-
-The P association is secondary. Recognition as a compact speaking bird matters more than forcing a typographic puzzle.
+The split feather and the speaking P were concepts, superseded on 9 October 2026 by marks built the way Chronato's is (graphite tile, white into satin silver, one small accent). Meetfacts is **Meeting point**, an M whose two halves stop just short of an amber dot: construction, sizes, menu-bar glyph and usage in [Branding/brand.md](../Branding/brand.md). HoldFn is **The line continues**, two lines of text and an ocean-blue caret, in HoldFn's own Branding/brand.md.
 
 ### Wordmarks and clear space
 
@@ -76,7 +64,7 @@ Set the mark-to-word gap to roughly half the wordmark cap height. Keep at least 
 
 ### Icon family and material recipe
 
-The concept board shows the intended material character: a graphite base and a shallow, sculpted silver symbol. The object feels tangible because of a broad highlight, a dark contact edge, and a restrained bevel. The logo must still work as a completely flat one-colour silhouette.
+The shipped icons use Chronato's flatter recipe instead (a soft top light, no bevel or baked relief; [Branding/brand.md](../Branding/brand.md)); what follows is kept as the concept record. The concept board shows the intended material character: a graphite base and a shallow, sculpted silver symbol. The object feels tangible because of a broad highlight, a dark contact edge, and a restrained bevel. The logo must still work as a completely flat one-colour silhouette.
 
 For a 1024-pixel concept render, use this starting art specification:
 

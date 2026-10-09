@@ -36,14 +36,10 @@ final class MenuBarController: NSObject {
 
     var onToggle: (() -> Void)?
     private var problemSettingsURL: String?
-    /// Drives the feather while recording; nil when still.
-    private var writeTimer: Timer?
-    private var writeFrame = 0
-    /// Re-applied on every frame swap. Assigning a new image to the button
-    /// drops contentTintColor, so the animation turned the recording feather
-    /// from red back to plain template white — the state was still in the
-    /// menu, but the glance the animation was added for said nothing.
-    private var iconTint: NSColor?
+    /// What the menu-bar glyph shows. Recording wins over transcribing: a
+    /// new recording can start while the last one is still transcribing.
+    private var recording = false
+    private var transcribing = false
     var onQuit: (() -> Void)?
     /// Re-run the startup checks; a permission can be granted while meetfacts runs.
     var onMenuOpen: (() -> Void)?
@@ -164,13 +160,13 @@ final class MenuBarController: NSObject {
         rebuildAudioMenus()
 
         if let button = statusItem.button {
-            button.image = Self.featherImage()
+            button.image = Self.glyphs[.idle]
             button.imagePosition = .imageLeft
         }
     }
 
-    /// Reflect recording state in the icon tint and menu item titles. The
-    /// menu bar shows only the feather (red while recording); the elapsed
+    /// Reflect recording state in the glyph and menu item titles. The menu
+    /// bar shows only the mark (heavy and red while recording); the elapsed
     /// counter lives in the menu's state label. Call once a second while
     /// recording.
     /// Opening the devices can take a moment, and a menu that still says
@@ -186,107 +182,58 @@ final class MenuBarController: NSObject {
         toggleItem.isEnabled = true
         stateLabel.title = recording ? "● recording · \(elapsed ?? "0:00")" : "idle"
         toggleItem.title = recording ? "Stop recording" : "Start recording"
-        iconTint = recording ? .systemRed : nil
-        statusItem.button?.contentTintColor = iconTint
-        setWriting(recording)
-    }
-
-    /// Animate the feather while recording, so the state is readable from the
-    /// menu bar at a glance rather than only after opening the menu.
-    ///
-    /// Called once a second by the elapsed-time ticker, so it must be cheap
-    /// and idempotent — starting a second timer every tick would animate at
-    /// increasing speed and never stop.
-    private func setWriting(_ writing: Bool) {
-        guard writing else {
-            writeTimer?.invalidate()
-            writeTimer = nil
-            writeFrame = 0
-            statusItem.button?.image = Self.featherImage()
-            statusItem.button?.contentTintColor = iconTint
-            return
-        }
-        guard writeTimer == nil else { return }
-
-        // Reduce Motion is a real preference, not a suggestion: the red tint
-        // already says "recording", so honouring it costs no information.
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-            !Self.writingFrames.isEmpty
-        else { return }
-
-        // .common, not the default mode: a status-item menu puts the run loop
-        // into event tracking, and a default-mode timer stops dead the moment
-        // the menu opens — exactly when someone is looking at it.
-        let timer = Timer(timeInterval: 0.09, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.writeFrame = (self.writeFrame + 1) % Self.writingFrames.count
-                self.statusItem.button?.image = Self.writingFrames[self.writeFrame]
-                self.statusItem.button?.contentTintColor = self.iconTint
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        writeTimer = timer
+        self.recording = recording
+        showState()
     }
 
     /// Show transcription progress/failure as a second status line in the
-    /// menu; nil hides it. Independent of recording state — a new recording
-    /// can run while the last one transcribes.
-    func updateTranscription(_ text: String?) {
+    /// menu; nil hides it. `transcribing` is whether a transcript is being
+    /// made (the model loading counts; a failure does not), which the glyph
+    /// shows. Independent of recording state — a new recording can run while
+    /// the last one transcribes.
+    func updateTranscription(_ text: String?, transcribing: Bool) {
         transcriptionLabel.title = text ?? ""
         transcriptionLabel.isHidden = text == nil
+        self.transcribing = transcribing
+        showState()
     }
 
-    // Inlined Lucide feather SVG. Keeping it in source means the executable
-    // has no separate resource bundle to install alongside it — true
-    // single-binary.
-    private static let featherPaths = """
-    <path d="M12.67 19a2 2 0 0 0 1.416-.588l6.154-6.172a6 6 0 0 0-8.49-8.49L5.586 9.914A2 2 0 0 0 5 11.328V18a1 1 0 0 0 1 1z"/>\
-    <path d="M16 8 2 22"/>\
-    <path d="M17.5 15H9"/>
-    """
-
-    /// The feather, optionally tipped a few degrees about its nib.
-    ///
-    /// The pivot is the writing tip rather than the centre: a meetfacts rotating
-    /// around its middle looks like it is being waved, one rotating about the
-    /// nib looks like it is being written with.
-    static func featherSVG(rotation: Double = 0) -> String {
-        let body =
-            rotation == 0
-            ? featherPaths
-            : "<g transform=\"rotate(\(String(format: "%.2f", rotation)) 3 21)\">"
-                + featherPaths + "</g>"
-        return """
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" \
-            viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" \
-            stroke-linecap="round" stroke-linejoin="round">\(body)</svg>
-            """
+    /// Static glyphs, no animation: the shape says the state at a glance, and
+    /// red adds to it while recording. The image is set before the tint
+    /// because assigning an image drops contentTintColor.
+    private func showState() {
+        let state: BrandMark.State = recording ? .recording : transcribing ? .transcribing : .idle
+        statusItem.button?.image = Self.glyphs[state]
+        statusItem.button?.contentTintColor = recording ? .systemRed : nil
     }
 
-    static func featherImage(rotation: Double = 0) -> NSImage? {
-        guard let data = featherSVG(rotation: rotation).data(using: .utf8),
-              let image = NSImage(data: data)
-        else { return nil }
-        // Menu-bar status icons are nominally 18pt tall; size the SVG to match.
-        image.size = NSSize(width: 16, height: 16)
+    /// Each state's glyph, drawn once.
+    private static let glyphs = Dictionary(uniqueKeysWithValues: BrandMark.State.allCases.map { ($0, glyph($0)) })
+
+    /// 18 pt template image for the menu bar, an optical redraw of the mark
+    /// (`BrandMark.glyph`): idle a thin M, recording heavy with the cuts open
+    /// and a big dot, transcribing the thin M round a hollow ring. A
+    /// different shape and weight, so the state reads without colour, at 1x too.
+    /// The handler is `@Sendable` because AppKit calls it on whatever thread
+    /// draws the image; otherwise Swift 6 pins it to the main actor and traps.
+    nonisolated static func glyph(_ state: BrandMark.State) -> NSImage {
+        let mark = BrandMark.glyph(state)
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { @Sendable _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.addPath(mark.lines)
+            ctx.addPath(mark.dotPath)
+            ctx.setFillColor(.black)
+            ctx.fillPath()
+            return true
+        }
         image.isTemplate = true
+        image.accessibilityDescription = switch state {
+        case .idle: "Meetfacts"
+        case .recording: "Meetfacts, recording"
+        case .transcribing: "Meetfacts, transcribing"
+        }
         return image
     }
-
-    /// One writing stroke, as frames.
-    ///
-    /// Rasterised once and reused: swapping a prepared NSImage costs nothing,
-    /// while re-rendering the SVG several times a second would not be free for
-    /// something that runs for the length of a meeting. A sine gives the sweep
-    /// an ease at both ends, so it reads as a stroke rather than a twitch.
-    static let writingFrames: [NSImage] = {
-        let count = 12
-        return (0..<count).compactMap { i in
-            let phase = Double(i) / Double(count) * 2 * .pi
-            return featherImage(rotation: sin(phase) * 7)
-        }
-    }()
 
     /// Ask for calendar access as meetfacts itself, then remember it.
     /// macOS will not re-prompt once notifications are denied, so this opens
@@ -317,16 +264,6 @@ final class MenuBarController: NSObject {
     @objc private func openProblemSettings() {
         guard let string = problemSettingsURL, let url = URL(string: string) else { return }
         NSWorkspace.shared.open(url)
-    }
-
-    /// Force the frames to exist, and to have been drawn once.
-    ///
-    /// Building the NSImages is cheap; rasterising them is not, and NSImage
-    /// defers that until first draw — so touching the array is not enough.
-    static func warmWritingFrames() {
-        for frame in writingFrames {
-            _ = frame.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        }
     }
 
     /// Show that an update is waiting. The menu is where it stays visible —
