@@ -6,18 +6,20 @@
 
 Meetfacts should feel like opening a carefully composed recording notebook. HoldFn should feel like a precise instrument that appears when you speak and gets out of the way when you continue. Their shared identity comes from graphite, satin silver, disciplined typography, and a small amount of warm or sage colour. Their different silhouettes and working surfaces make them immediately distinguishable.
 
-Prepared 21 September 2026. Scope confirmed by the user: **application art direction, logo concepts, and UI concepts**. This package does not implement or install changes to either native app. The four generated images are concept plates, not screenshots of working software, final vector logo masters, or tested accessibility results.
+Prepared 21 September 2026. Scope confirmed by the user: **application art direction, logo concepts, and UI concepts**. This package does not implement or install changes to either native app. The generated images are concept plates, not screenshots of working software, final vector logo masters, or tested accessibility results.
 
 This direction extends [the holdfn website art direction](/Users/cweidhaus/DEV/quill-parrot-website/art-direction-v2.md). The website can take the visitor through a cinematic environment; the applications express that environment through their icons, quiet depth, and purposeful transitions. All measurements below are proposed design values in macOS points unless explicitly labelled pixels.
 
 ### The deliverables
 
-- [Shared identity board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/identity-board.png): superseded concept imagery (9 October 2026), kept as the record. The shipped marks are in [Branding/brand.md](../Branding/brand.md).
+- [Family board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/identity-board.png): Chronato, HoldFn and Meetfacts with their icons, wordmarks, lines and idle menu-bar glyphs, rendered from the apps' own marks on 9 October 2026. It replaces the generated identity concept board.
 - [Meetfacts, dark transcript](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-dark-concept.png): proposed reading workspace.
 - [Meetfacts, light summary](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-light-summary-concept.png): corresponding light appearance and summary composition.
 - [HoldFn interface board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/holdfn-concept.png): dictation overlay, proposed popover, and state studies.
 - [Meetfacts interaction specification](/Users/cweidhaus/DEV/meetfacts/design/meetfacts-interaction-spec.md) and [HoldFn interaction specification](/Users/cweidhaus/DEV/meetfacts/design/holdfn-interaction-spec.md): functional contracts and implementation boundaries.
 - [Exact generation prompts](/Users/cweidhaus/DEV/meetfacts/design/application-assets/generation-prompts.md): reproducible creative intent and reference roles.
+
+The marks in the three concept plates (the split feather and the speaking P) are obsolete; for every mark, icon and menu-bar glyph, the apps' brand guides govern (§2).
 
 ## 1. The design decision
 
@@ -39,7 +41,7 @@ Retain the information architecture. Strengthen the title, separate navigation f
 
 ## 2. One family, two product identities
 
-![Meetfacts brand board: the Meeting point mark, app icon, menu-bar glyphs and colours](../Branding/brand-board.png)
+![The family: Chronato, HoldFn and Meetfacts icons, wordmarks, idle menu-bar glyphs and accents](application-assets/identity-board.png)
 
 | Property | Meetfacts | HoldFn |
 |---|---|---|
@@ -54,39 +56,31 @@ These lines belong in onboarding or brand presentations. Do not place a marketin
 
 ### The marks
 
-The split feather and the speaking P were concepts, superseded on 9 October 2026 by marks built the way Chronato's is (graphite tile, white into satin silver, one small accent). Meetfacts is **Meeting point**, an M whose two halves stop just short of an amber dot: construction, sizes, menu-bar glyph and usage in [Branding/brand.md](../Branding/brand.md). HoldFn is **The line continues**, two lines of text and an ocean-blue caret, in HoldFn's own Branding/brand.md.
+Meetfacts and HoldFn sit in the menu bar and the Dock beside **Chronato**, the third member of the family, and their marks are built the way Chronato's is:
+
+- **Chronato: Progress C.** A thick ring cut into a C, with a tomato dot on the ring just ahead of the arc's head: the time tracked, and now.
+- **HoldFn: The line continues.** Two lines of text and an ocean-blue caret standing just past the short lower line, where the next words land.
+- **Meetfacts: Meeting point.** An M whose two halves stop just short of an amber dot, the fact the meeting lands on.
+
+All three share the graphite tile (`#30333A` → `#141518`), a mark of white into satin silver (`#FFFFFF` → `#D9DCE0`) and one small accent that colours that piece and nothing else. They draw the same way: round outer ends, a straight cut, and a gap before the accent. Each has an 18 pt template glyph in the menu bar, an optical redraw rather than a scaled copy, whose states differ by shape and weight so they read without colour.
+
+**The family accent rule:** the accent's top stop is about 1.4:1 against the mark's silver `#D9DCE0` and its bottom stop about 2:1, so at 16 to 32 px it parts from the mark by brightness, not only by hue. Meetfacts' amber (`#EBB06A` → `#D98E3A`) is 1.39 → 1.94:1, HoldFn's ocean (`#78ADFA` → `#5E9BF5`) 1.67 → 2.04:1, Chronato's tomato (`#F2705A` → `#E5533D`) 2.11 → 2.71:1. The icon accent is not the UI accent: it is used only in the mark, and each app's Studio tokens below stay as they are.
+
+Each app's `Branding/brand.md` is the source of truth for construction, sizes, colours, menu-bar states and usage: Meetfacts' is [Branding/brand.md](../Branding/brand.md) in this repository, HoldFn's and Chronato's are `Branding/brand.md` in weidhaus/holdfn and weidhaus/Chronato. Where this document and a brand guide disagree, the brand guide wins.
 
 ### Wordmarks and clear space
 
-Use title case: **Meetfacts** and **HoldFn**. Use the same neutral grotesk family as the website for identity artwork, with medium weight and modest negative tracking. Retain its font licence. Native application labels use the system font; a custom wordmark must not turn every UI label into branded lettering.
+Use title case: **Meetfacts** and **HoldFn**. The wordmark is the system font, SF Pro Semibold with slight negative tracking, as Chronato's; native application labels use the system font too. The lockup is the icon tile, then the name, never the bare mark directly before the word.
 
-Set the mark-to-word gap to roughly half the wordmark cap height. Keep at least one quarter of the symbol's height clear on all sides in standalone applications. Do not add “AI”, a waveform, a microphone, or the holdfn key into either mark. A small “by holdfn” endorsement may appear in About or setup, not in the menu bar.
+Make the tile about twice the wordmark cap height and set it roughly half the cap height from the word. Keep at least one quarter of the symbol's height clear on all sides in standalone applications. Do not add “AI”, a waveform, a microphone, or an Fn keycap into either mark. A small maker endorsement may appear in About or setup, not in the menu bar.
 
 ### Icon family and material recipe
 
-The shipped icons use Chronato's flatter recipe instead (a soft top light, no bevel or baked relief; [Branding/brand.md](../Branding/brand.md)); what follows is kept as the concept record. The concept board shows the intended material character: a graphite base and a shallow, sculpted silver symbol. The object feels tangible because of a broad highlight, a dark contact edge, and a restrained bevel. The logo must still work as a completely flat one-colour silhouette.
-
-For a 1024-pixel concept render, use this starting art specification:
-
-| Element | Direction |
-|---|---|
-| Base | Graphite `#252B2E`, satin finish, gently convex impression |
-| Meetfacts symbol | Warm silver `#DCDDD6`, amber restricted to reflected edge colour |
-| HoldFn symbol | Sage silver `#C6D3C4`, no luminous green |
-| Symbol coverage | About 55–63% of icon width; optically equal weight across the pair |
-| Relief | Shallow embossed appearance, roughly 8–12 px in the 1024 px artwork |
-| Bevel | Fine 2–4 px equivalent; no chrome outline |
-| Main light | Broad upper-left softbox, warm neutral, dominant over fill |
-| Fill | Cool neutral, about one-third of the main light's visual strength |
-| Camera | Almost front-on; no perspective that makes one edge substantially smaller |
-| Grain | Barely visible at large presentation size; absent in small app assets |
-| Shadow | Tight under the symbol; avoid a second dramatic baked outer drop shadow |
-
-These are art-production starting points, not renderer-independent physical light values. The generated board overstates the grain and has a soft halo around some flat marks; neither belongs in the vector masters. The written construction rules take precedence over generation artefacts.
+The icons use Chronato's recipe: the graphite tile, the mark in white into satin silver, and the accent, each a soft top light only, with no bevel, relief or baked shadow. In the Icon Composer documents the fills are flat and the system adds glass, light and shadow. The logo must still work as a completely flat one-colour silhouette. Colours and the light variant for print are in each brand guide.
 
 Use a separate path for the tiny menu-bar glyph and the large app icon. Apple’s current layered-icon workflow uses square, unmasked artwork and system-applied treatments; keep the recognisable silhouette across its appearances. [Apple app-icon guidance](https://developer.apple.com/design/human-interface-guidelines/app-icons)
 
-Meetfacts ships both. The .app always carries the `.icns` it draws at install time. Built from a checkout with Xcode, it also carries `Assets.car`, compiled by actool from the Icon Composer document `Branding/Meetfacts.icon`. A release bundle refuses to build without it. Compatibility on the minimum system (macOS 15) still has to be checked on a macOS 15 Mac; see Files in [Branding/brand.md](../Branding/brand.md). [Icon Composer documentation](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)
+Meetfacts ships both. The .app always carries the `.icns` it draws at install time. Built from a checkout with Xcode, it also carries `Assets.car`, compiled by actool from the Icon Composer document `Branding/Meetfacts.icon`. A release bundle refuses to build without it. Compatibility on the minimum system (macOS 15) still has to be checked on a macOS 15 Mac; see Files in [Branding/brand.md](../Branding/brand.md). HoldFn bundles its own `HoldFn.icon` the same way. [Icon Composer documentation](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)
 
 ## 3. Shared visual system
 
@@ -152,7 +146,7 @@ The transcript is an open reading surface, not a stack of floating cards. Popove
 
 Retain a two-column split view. Default window: **1000 × 640**; minimum: **760 × 460**. Sidebar: **260** ideal, **240–320** adjustable. Toolbar: approximately **52** high, with native window controls and sidebar toggle. The title moves into the reading area rather than being duplicated as a competing toolbar headline.
 
-The sidebar begins with a small flat mark and Meetfacts label, followed by search, month groups, and session rows. Rows show the current title plus date/duration, using actual metadata and existing fallback titles. Do not invent polished meeting names if the recording has none. The concept's “Google Chrome call” is an existing title pattern, not a new editable naming feature.
+The sidebar begins with the compact lockup (the icon tile and the Meetfacts label), followed by search, month groups, and session rows. Rows show the current title plus date/duration, using actual metadata and existing fallback titles. Do not invent polished meeting names if the recording has none. The concept's “Google Chrome call” is an existing title pattern, not a new editable naming feature.
 
 Use 56–60-point rows at normal density with a minimum 8-point gap between month groups. The selected row is warm but quiet. A footer may say “Stored on this Mac” as a modest file-location reminder; it must not imply encryption, a security certification, or a no-network guarantee.
 
@@ -200,7 +194,7 @@ The mockup's “Project notes” window represents another application. It is no
 
 ### Proposed menu popover
 
-The right-hand panel is **new presentation over existing functionality**, not the current native menu. Target width 328–360 points and content-driven height. Keep a flat mark, product name, and actual state at the top. Follow with shortcut, microphone, model, preview, and cleanup; then last-transcript recovery and Settings/Quit.
+The right-hand panel is **new presentation over existing functionality**, not the current native menu. Target width 328–360 points and content-driven height. Keep the icon tile, product name, and actual state at the top. Follow with shortcut, microphone, model, preview, and cleanup; then last-transcript recovery and Settings/Quit.
 
 A current model's display name should come from the model catalogue. The concept's abbreviated “Parakeet” is presentation shorthand, not a complete technical model label. A selected replacement model needs separate loading and active states; keep the old usable engine available as the code already does.
 
@@ -270,22 +264,22 @@ For this scope, leave the transcription engines, recording pipeline, local stora
 
 ### Delivered now
 
-Four high-resolution raster concept plates, this shared visual direction, two app-specific interaction specifications, and the exact image prompts. Images were created with the built-in image generation tool and saved into this repository. They are suitable for evaluating the direction and guiding production artwork; their pixels are not to be embedded as application UI.
+Four high-resolution raster concept plates (the identity board among them, since replaced by the rendered family board), this shared visual direction, two app-specific interaction specifications, and the exact image prompts. Images were created with the built-in image generation tool and saved into this repository. They are suitable for evaluating the direction and guiding production artwork; their pixels are not to be embedded as application UI.
 
 ### Production assets to create after direction selection
 
 | Asset | Required versions |
 |---|---|
-| Meetfacts mark | Vector master, black, white, warm-silver presentation, optical small-size glyph |
-| HoldFn mark | Vector master, black, white, sage-silver presentation, optical small-size glyph |
-| Wordmarks | Outlined identity artwork plus font/licence provenance |
+| Meetfacts mark | Vector master, black, white, satin-silver presentation, optical small-size glyph |
+| HoldFn mark | Vector master, black, white, satin-silver presentation, optical small-size glyph |
+| Wordmarks | The system font (SF Pro Semibold) in the lockup; no outlined artwork |
 | Legacy app icons | Full existing `.iconset` size set and tested `.icns` for both apps |
 | Modern app icons | Layered source if packaging adopts the supported Composer workflow |
 | Menu-bar glyphs | Template assets, 1×/2×, idle and meaningful state variants where implemented |
 | Interface tokens | Native semantic colour assets, spacing/type rules, appearance mappings |
 | Final product imagery | Actual screenshots from built apps in both appearances |
 
-Create true vector paths for the marks instead of auto-tracing the soft edges of a rendered concept. Compare black silhouettes at 16, 20, 32, 64, and 128 pixels before approving the sculpted 1024-pixel versions. Confirm both are identifiable in monochrome and at ordinary Dock size.
+Create true vector paths for the marks instead of auto-tracing the soft edges of a rendered concept. Compare black silhouettes at 16, 20, 32, 64, and 128 pixels before approving the 1024-pixel versions. Confirm both are identifiable in monochrome and at ordinary Dock size.
 
 ### Recommended sequence
 
