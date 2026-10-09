@@ -68,6 +68,7 @@ struct SelfTest: ParsableCommand {
             ("systemAudioScope", systemAudioScope),
             ("crashRecovery", crashRecovery),
             ("sessionMeta", sessionMeta),
+            ("consent", consent),
             ("speakerEditing", speakerEditing),
             ("transcriptRendering", transcriptRendering),
             ("speakerNaming", speakerNaming),
@@ -2232,6 +2233,49 @@ struct SelfTest: ParsableCommand {
             do { _ = try SessionMeta.read(from: dir) } catch { refused = true }
             c.expect(refused, true, "refuses a track named \"\(bad)\"")
         }
+    }
+
+    /// The consent record has to reach meta.json from both writers: the clean
+    /// stop, and the rebuild after a crash, which knows only what is on disk.
+    private func consent(_ c: Checks) throws {
+        print("\nConsent")
+        c.expect(Consent.Language.preferred(["de-DE", "en-GB"]), .deSie, "a German Mac asks in Sie")
+        c.expect(Consent.Language.preferred(["fr-FR", "de-AT"]), .deSie, "the first language with wording wins")
+        c.expect(Consent.Language.preferred(["fr-FR", "ja"]), .en, "otherwise English")
+        c.expect(
+            Consent.Language.deDu.question.hasSuffix("Bist du einverstanden?"), true,
+            "du asks in du")
+
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-consent-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let agreed = Date(timeIntervalSince1970: 1_790_000_000)
+        let record = Consent.Record(confirmedAt: agreed, language: .deSie)
+
+        // Never started, so no device is opened; stop() still writes meta.json.
+        let session = try RecordingSession(root: root, consent: record)
+        c.expect(
+            FileManager.default.fileExists(
+                atPath: session.dir.appendingPathComponent(Consent.fileName).path), true,
+            "the record is on disk before any audio")
+        session.stop()
+        func consentIn(_ dir: URL) throws -> [String: String]? {
+            let meta = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: dir.appendingPathComponent("meta.json"))) as? [String: Any]
+            return meta?["consent"] as? [String: String]
+        }
+        let written = try consentIn(session.dir)
+        c.expect(
+            written?["confirmed_at"], ISO8601DateFormatter().string(from: agreed),
+            "meta.json: consent.confirmed_at")
+        c.expect(written?["language"], "de-Sie", "meta.json: consent.language")
+        c.expect(written?["wording"], Consent.Language.deSie.question, "meta.json: consent.wording")
+
+        // Interrupted mid-recording: audio, the record, no meta.json.
+        try FileManager.default.removeItem(at: session.dir.appendingPathComponent("meta.json"))
+        try Data(repeating: 7, count: 4096).write(to: session.dir.appendingPathComponent("mic.caf"))
+        TranscriptionCoordinator.recoverMeta(in: session.dir)
+        c.expect(try consentIn(session.dir), written, "a rebuilt meta.json keeps the consent")
     }
 
     private func transcriptRendering(_ c: Checks) throws {

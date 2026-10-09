@@ -24,7 +24,11 @@ transcription speed.
 ## How to use
 
 1. **Run it** (`meetfacts` in a terminal, or the LaunchAgent).
-2. **Click the feather in the menu bar → Start recording.** First use prompts
+2. **Click the feather in the menu bar → Start recording.** Every recording
+   starts with a small panel holding the question to read out to the others
+   (Deutsch Sie, Deutsch du or English); nothing records until **Everyone
+   Agreed**, and for ten seconds after that it shows the follow-up question, so
+   their yes is on the recording. First use prompts
    for microphone and System Audio Recording permissions. While recording, the
    icon turns red with a running elapsed counter, and macOS shows the purple
    recording indicator.
@@ -42,7 +46,8 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 |---|---|
 | `mic.caf` | your side (LPCM while recording, AAC once stopped) |
 | `system.caf` | everything the Mac played — the other side of the call (same) |
-| `meta.json` | start/end timestamps, duration, per-track start offsets |
+| `meta.json` | start/end timestamps, duration, per-track start offsets, `consent` |
+| `consent.json` | the owner's "Everyone Agreed": `confirmed_at`, `language`, `wording` — written before any audio |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
 | `meeting.json` | title, platform, organiser and attendees, when known |
