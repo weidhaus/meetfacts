@@ -17,9 +17,8 @@ sudo cp .build/release/meetfacts /usr/local/bin/meetfacts
 meetfacts install --launch-at-login   # optional — runs in the background on login
 ```
 
-**Requires:** macOS 15+ (Core Audio process taps for system audio — no
-virtual device, no kernel extension). Apple Silicon recommended for
-transcription speed.
+**Requires:** macOS 26+ on Apple Silicon (Core Audio process taps for system
+audio — no virtual device, no kernel extension). There is no Intel build.
 
 ## How to use
 
