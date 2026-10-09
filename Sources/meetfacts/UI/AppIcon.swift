@@ -80,10 +80,15 @@ enum AppIcon {
             "--minimum-deployment-target", minimumSystem, "--app-icon", "Meetfacts",
             "--output-partial-info-plist", out.appendingPathComponent("partial.plist").path,
         ])
-        guard actool.status == 0, (try? fm.copyItem(at: out.appendingPathComponent("Assets.car"),
-                                                    to: resources.appendingPathComponent("Assets.car"))) != nil
-        else {
+        guard actool.status == 0 else {
             note("xcrun actool exited \(actool.status) on \(source.path): \(actool.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+            return keys
+        }
+        // actool reports most errors on stdout and still exits 0.
+        guard (try? fm.copyItem(at: out.appendingPathComponent("Assets.car"),
+                                to: resources.appendingPathComponent("Assets.car"))) != nil
+        else {
+            note("xcrun actool made no Assets.car from \(source.path); run it by hand to see why (Branding/brand.md)")
             return keys
         }
         keys["CFBundleIconName"] = "Meetfacts"
@@ -94,15 +99,19 @@ enum AppIcon {
         FileHandle.standardError.write(Data("! no Assets.car, the icon is meetfacts.icns alone: \(why)\n".utf8))
     }
 
-    /// The icon `points` wide, for the lockup beside the name (About, the
-    /// library header). Drawn at whatever scale the screen has, and never the
-    /// bare mark: an M right before "Meetfacts" reads "M Meetfacts".
+    /// The icon's tile `points` wide, for the lockup beside the name (About,
+    /// the library header). The canvas's transparent margin (100 of 1024 a
+    /// side) falls outside the image, so the tile's edge is the image's edge
+    /// and lines up with the text beside and below it. Drawn at whatever scale
+    /// the screen has, and never the bare mark: an M right before "Meetfacts"
+    /// reads "M Meetfacts".
     /// The handler is `@Sendable` because AppKit calls it on whatever thread
     /// draws the image; otherwise Swift 6 pins it to the main actor and traps.
     static func image(points: CGFloat) -> NSImage {
         NSImage(size: NSSize(width: points, height: points), flipped: false) { @Sendable rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            BrandMark.drawIcon(ctx, in: rect)
+            let margin = rect.width * 100 / 824
+            BrandMark.drawIcon(ctx, in: rect.insetBy(dx: -margin, dy: -margin))
             return true
         }
     }

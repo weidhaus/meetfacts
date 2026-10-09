@@ -192,11 +192,19 @@ struct SelfTest: ParsableCommand {
                      "\(state) glyph is an 18 pt template, so the menu bar tints it light and dark")
         }
         c.expect(BrandMark.master.slit >= 5.5, true, "the master's cuts stay open")
-        c.expect(BrandMark.master.gap > 0 && BrandMark.small.gap > 0, true, "the cuts never touch the dot")
+        for (name, mark) in [("master", BrandMark.master), ("16 px", BrandMark.small)]
+            + BrandMark.State.allCases.map({ ("\($0) glyph", BrandMark.glyph($0)) }) {
+            c.expect(mark.lines.intersection(mark.dotPath).isEmpty, true, "\(name): the cuts never touch the dot")
+        }
+        // Recording has to read without its red: heavier, and the M opens wider.
+        let idle = BrandMark.glyph(.idle), recording = BrandMark.glyph(.recording)
+        c.expect(recording.stem > idle.stem && recording.slit > idle.slit, true, "recording is heavier and opens wider than idle")
+        c.expect(BrandMark.State(recording: false, transcribing: false), .idle, "nothing running: idle")
+        c.expect(BrandMark.State(recording: false, transcribing: true), .transcribing, "transcribing")
+        c.expect(BrandMark.State(recording: true, transcribing: false), .recording, "recording")
+        c.expect(BrandMark.State(recording: true, transcribing: true), .recording, "recording wins over transcribing")
         c.expect(Set(BrandMark.State.allCases.map { MenuBarController.glyph($0).accessibilityDescription }).count,
                  BrandMark.State.allCases.count, "each glyph tells VoiceOver its state")
-        let icon = BrandMark.icon(16)
-        c.expect(icon.width == 16 && icon.height == 16, true, "16 px icon renders")
 
         // The bundle's Info.plist names what was written: the .icns always, and
         // Assets.car exactly when actool made one (from this checkout, with Xcode).

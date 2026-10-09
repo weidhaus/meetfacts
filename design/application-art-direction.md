@@ -12,7 +12,7 @@ This direction extends [the holdfn website art direction](/Users/cweidhaus/DEV/q
 
 ### The deliverables
 
-- [Shared identity board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/identity-board.png): logo and app-icon concepts for both products.
+- [Shared identity board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/identity-board.png): superseded concept imagery (9 October 2026), kept as the record. The shipped marks are in [Branding/brand.md](../Branding/brand.md).
 - [Meetfacts, dark transcript](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-dark-concept.png): proposed reading workspace.
 - [Meetfacts, light summary](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-light-summary-concept.png): corresponding light appearance and summary composition.
 - [HoldFn interface board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/holdfn-concept.png): dictation overlay, proposed popover, and state studies.
@@ -39,14 +39,14 @@ Retain the information architecture. Strengthen the title, separate navigation f
 
 ## 2. One family, two product identities
 
-![Meetfacts and HoldFn application identity concepts](/Users/cweidhaus/DEV/meetfacts/design/application-assets/identity-board.png)
+![Meetfacts brand board: the Meeting point mark, app icon, menu-bar glyphs and colours](../Branding/brand-board.png)
 
 | Property | Meetfacts | HoldFn |
 |---|---|---|
 | Product role | Meeting recording and searchable transcripts | Dictation into the application already in use |
 | Emotional character | Composed, attentive, durable | Immediate, expressive, unobtrusive |
 | Core mark | An M whose two halves stop just short of an amber dot | Two lines of text and a caret where the text continues |
-| Brand accent | Warm amber | Pale sage |
+| Mark accent | Amber, the dot only | Ocean, the caret only |
 | Main surface | A resizable reading window | A small overlay and menu-bar controls |
 | Brand line | Keep the conversation. | Speak. Continue. |
 
@@ -82,11 +82,11 @@ For a 1024-pixel concept render, use this starting art specification:
 | Grain | Barely visible at large presentation size; absent in small app assets |
 | Shadow | Tight under the symbol; avoid a second dramatic baked outer drop shadow |
 
-These are art-production starting points, not renderer-independent physical light values. The generated board overstates the grain and thin feather tip slightly. Reduce grain in final artwork and open the feather cut at small sizes. The board also has a soft halo around some flat marks; remove that from the vector masters. The written construction rules take precedence over generation artefacts.
+These are art-production starting points, not renderer-independent physical light values. The generated board overstates the grain and has a soft halo around some flat marks; neither belongs in the vector masters. The written construction rules take precedence over generation artefacts.
 
 Use a separate path for the tiny menu-bar glyph and the large app icon. Apple’s current layered-icon workflow uses square, unmasked artwork and system-applied treatments; keep the recognisable silhouette across its appearances. [Apple app-icon guidance](https://developer.apple.com/design/human-interface-guidelines/app-icons)
 
-Both repositories currently generate legacy `.icns` assets at install time. Preserve that working route for their supported systems. Do not replace it with an Icon Composer-only dependency in a visual refresh. A future Xcode packaging workflow can add layered icons and generated fallbacks, with compatibility verified on the apps' minimum systems. [Icon Composer documentation](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)
+Meetfacts ships both. The .app always carries the `.icns` it draws at install time. Built from a checkout with Xcode, it also carries `Assets.car`, compiled by actool from the Icon Composer document `Branding/Meetfacts.icon`. A release bundle refuses to build without it. Compatibility on the minimum system (macOS 15) still has to be checked on a macOS 15 Mac; see Files in [Branding/brand.md](../Branding/brand.md). [Icon Composer documentation](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)
 
 ## 3. Shared visual system
 

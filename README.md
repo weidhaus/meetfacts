@@ -191,7 +191,8 @@ no resource bundle to ship next to the binary. A binary built from this
 checkout also compiles `Branding/Meetfacts.icon` with Xcode's `actool` into
 the bundle's `Assets.car` (`CFBundleIconName`), the layered icon macOS 26 draws
 with its glass; `meetfacts.icns` stays as `CFBundleIconFile`. Without the
-checkout or `actool`, the wrapper carries the `.icns` alone and says so.
+checkout or `actool`, the wrapper carries the `.icns` alone and says so; a
+release `meetfacts bundle` refuses instead.
 
 ## Summaries
 
