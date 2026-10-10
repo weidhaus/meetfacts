@@ -1,0 +1,249 @@
+import AVFoundation
+import CoreAudio
+import Foundation
+
+/// Records all system audio output to a file via a Core Audio process tap
+/// (macOS 14.2+). No virtual device, no kernel extension — the tap mixes every
+/// process's output to stereo and hands us buffers through a private aggregate
+/// device. First use triggers the one-time "System Audio Recording" TCC prompt
+/// and lights the purple recording indicator while active.
+final class SystemAudioRecorder {
+    enum RecorderError: Error, CustomStringConvertible {
+        case tapCreationFailed(OSStatus)
+        case tapFormatUnreadable(OSStatus)
+        case aggregateCreationFailed(OSStatus)
+        case ioProcCreationFailed(OSStatus)
+        case deviceStartFailed(OSStatus)
+        case fileCreationFailed(Error)
+
+        var description: String {
+            switch self {
+            case .tapCreationFailed(let s):
+                return "process tap creation failed (OSStatus \(s)) — check System Settings → Privacy & Security → Screen & System Audio Recording"
+            case .tapFormatUnreadable(let s): return "couldn't read tap stream format (OSStatus \(s))"
+            case .aggregateCreationFailed(let s): return "aggregate device creation failed (OSStatus \(s))"
+            case .ioProcCreationFailed(let s): return "IO proc creation failed (OSStatus \(s))"
+            case .deviceStartFailed(let s): return "device start failed (OSStatus \(s))"
+            case .fileCreationFailed(let e): return "output file creation failed: \(e)"
+            }
+        }
+    }
+
+    private var tapID = AudioObjectID(kAudioObjectUnknown)
+    private var aggregateID = AudioObjectID(kAudioObjectUnknown)
+    private var procID: AudioDeviceIOProcID?
+    private let queue = DispatchQueue(label: "com.meetfacts.Meetfacts.system-tap")
+    private(set) var isRecording = false
+
+    /// `file` and `firstBufferAt` cross between the main thread (start/stop/
+    /// cleanup) and the IO proc block running on `queue`, so they live behind
+    /// this lock — cleanup() niling the file mid-write is otherwise a race.
+    private let lock = NSLock()
+    private var _file: AVAudioFile?
+    private var _firstBufferAt: Date?
+
+    private var file: AVAudioFile? {
+        get { lock.lock(); defer { lock.unlock() }; return _file }
+        set { lock.lock(); defer { lock.unlock() }; _file = newValue }
+    }
+
+    /// Wall-clock time of the first captured buffer — the track's true start,
+    /// used to offset-align the two tracks' transcript timestamps.
+    private(set) var firstBufferAt: Date? {
+        get { lock.lock(); defer { lock.unlock() }; return _firstBufferAt }
+        set { lock.lock(); defer { lock.unlock() }; _firstBufferAt = newValue }
+    }
+
+    private func markFirstBuffer() {
+        lock.lock()
+        defer { lock.unlock() }
+        if _firstBufferAt == nil { _firstBufferAt = Date() }
+    }
+
+    /// Start capturing system audio, encoding AAC into `url` (use a .caf
+    /// extension — CAF needs no finalization pass, so a crash mid-meeting
+    /// loses nothing already written).
+    /// Which of the Mac's audio to capture.
+    ///
+    /// A global tap records notification chimes, music, and whatever is playing
+    /// in another tab, all of which lands in the transcript. Scoping the tap is
+    /// the fix.
+    enum Scope: Equatable {
+        /// Everything the Mac plays.
+        case everything
+        /// Only these apps, by bundle id.
+        case only([String])
+        /// Everything except these apps.
+        case excluding([String])
+    }
+
+    /// Set before `start()`. Bundle ids are resolved to live audio processes at
+    /// record start, never earlier — Electron apps retire and respawn helper
+    /// processes constantly, so ids captured sooner would be stale.
+    var scope: Scope = .everything
+
+    func start(writingTo url: URL) throws {
+        guard !isRecording else { return }
+
+        let description = try tapDescription()
+        description.name = "meetfacts system tap"
+        description.isPrivate = true
+        description.muteBehavior = .unmuted
+
+        var newTapID = AudioObjectID(kAudioObjectUnknown)
+        let status = AudioHardwareCreateProcessTap(description, &newTapID)
+        guard status == noErr else { throw RecorderError.tapCreationFailed(status) }
+        tapID = newTapID
+
+        do {
+            let format = try tapStreamFormat()
+            try createAggregateDevice(tapUUID: description.uuid)
+            file = try makeFile(url: url, format: format)
+            try installIOProc(format: format)
+        } catch {
+            cleanup()
+            throw error
+        }
+
+        isRecording = true
+    }
+
+    /// Build the tap for the configured scope, resolving bundle ids now.
+    private func tapDescription() throws -> CATapDescription {
+        switch scope {
+        case .everything:
+            return CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+
+        case .excluding(let bundleIDs):
+            let ids = AudioProcesses.objectIDs(forBundleIDs: bundleIDs)
+            if ids.isEmpty, !bundleIDs.isEmpty {
+                // Nothing to exclude is a normal state — the app simply is not
+                // playing anything — so this records everything, as asked.
+                FileHandle.standardError.write(Data(
+                    "  none of the excluded apps are playing audio; recording everything\n"
+                        .utf8))
+            }
+            return CATapDescription(stereoGlobalTapButExcludeProcesses: ids)
+
+        case .only(let bundleIDs):
+            let ids = AudioProcesses.objectIDs(forBundleIDs: bundleIDs)
+            guard !ids.isEmpty else {
+                // A tap scoped to nothing records silence for the whole
+                // meeting. Recording too much beats recording nothing.
+                FileHandle.standardError.write(Data(
+                    "  none of \(bundleIDs.joined(separator: ", ")) are playing audio yet — recording everything instead. Start playback first to scope the tap.\n"
+                        .utf8))
+                return CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+            }
+            return CATapDescription(stereoMixdownOfProcesses: ids)
+        }
+    }
+
+    /// Stop capturing and finalize the file. Idempotent.
+    func stop() {
+        guard isRecording else { return }
+        isRecording = false
+        if let procID, aggregateID != kAudioObjectUnknown {
+            AudioDeviceStop(aggregateID, procID)
+        }
+        cleanup()
+    }
+
+    // MARK: -
+
+    private func tapStreamFormat() throws -> AVAudioFormat {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var asbd = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        let status = AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &asbd)
+        guard status == noErr, let format = AVAudioFormat(streamDescription: &asbd) else {
+            throw RecorderError.tapFormatUnreadable(status)
+        }
+        return format
+    }
+
+    private func createAggregateDevice(tapUUID: UUID) throws {
+        let desc: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "meetfacts-tap",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceSubDeviceListKey: [] as [[String: Any]],
+            kAudioAggregateDeviceTapListKey: [
+                [
+                    kAudioSubTapUIDKey: tapUUID.uuidString,
+                    kAudioSubTapDriftCompensationKey: true,
+                ]
+            ],
+        ]
+        var newAggregateID = AudioObjectID(kAudioObjectUnknown)
+        let status = AudioHardwareCreateAggregateDevice(desc as CFDictionary, &newAggregateID)
+        guard status == noErr else { throw RecorderError.aggregateCreationFailed(status) }
+        aggregateID = newAggregateID
+    }
+
+    private func makeFile(url: URL, format: AVAudioFormat) throws -> AVAudioFile {
+        // 16-bit LPCM — see MicRecorder for why AAC cannot be written live.
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: format.channelCount,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+        do {
+            return try AVAudioFile(
+                forWriting: url,
+                settings: settings,
+                commonFormat: format.commonFormat,
+                interleaved: format.isInterleaved
+            )
+        } catch {
+            throw RecorderError.fileCreationFailed(error)
+        }
+    }
+
+    private func installIOProc(format: AVAudioFormat) throws {
+        var status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) {
+            [weak self] _, inInputData, _, _, _ in
+            guard let self, let file = self.file else { return }
+            self.markFirstBuffer()
+            guard let buffer = AVAudioPCMBuffer(
+                pcmFormat: format,
+                bufferListNoCopy: inInputData,
+                deallocator: nil
+            ) else { return }
+            do {
+                try file.write(from: buffer)
+            } catch {
+                FileHandle.standardError.write(Data("system track write failed: \(error)\n".utf8))
+            }
+        }
+        guard status == noErr, let procID else { throw RecorderError.ioProcCreationFailed(status) }
+
+        status = AudioDeviceStart(aggregateID, procID)
+        guard status == noErr else { throw RecorderError.deviceStartFailed(status) }
+    }
+
+    private func cleanup() {
+        if let procID, aggregateID != kAudioObjectUnknown {
+            AudioDeviceDestroyIOProcID(aggregateID, procID)
+        }
+        procID = nil
+        if aggregateID != kAudioObjectUnknown {
+            AudioHardwareDestroyAggregateDevice(aggregateID)
+            aggregateID = AudioObjectID(kAudioObjectUnknown)
+        }
+        if tapID != kAudioObjectUnknown {
+            AudioHardwareDestroyProcessTap(tapID)
+            tapID = AudioObjectID(kAudioObjectUnknown)
+        }
+        file = nil
+    }
+}
