@@ -550,6 +550,28 @@ struct SelfTest: ParsableCommand {
         c.expect(
             PolarConfig.unconfiguredIdentifierNames.isEmpty, PolarConfig.isConfigured,
             "which holds only because the name list is empty exactly when configured")
+
+        // The gate above only asks whether an id is *still a placeholder*. It
+        // cannot see the two paste errors that leave `isConfigured` true: the
+        // same id pasted into two constants, and an id that lost characters on
+        // the way in. Both would ship, and both cost a re-notarise to correct.
+        print("\nPolarConfig — the four ids as pasted")
+        let pasted = [
+            ("organizationID", PolarConfig.organizationID),
+            ("holdfnBenefitID", PolarConfig.holdfnBenefitID),
+            ("meetfactsBenefitID", PolarConfig.meetfactsBenefitID),
+            ("bundleBenefitID", PolarConfig.bundleBenefitID),
+        ]
+        c.expect(
+            Set(pasted.map { $0.1 }).count, pasted.count,
+            "the four ids are distinct — one id pasted twice survives isConfigured")
+        c.expect(
+            pasted.filter {
+                !$0.1.hasPrefix(PolarConfig.placeholderPrefix)
+                    && !($0.1 == $0.1.lowercased() && UUID(uuidString: $0.1) != nil)
+            }.map(\.0),
+            [],
+            "and every filled-in id is a lowercase uuid, so a truncated paste fails here")
     }
 
     // MARK: - The licence gate

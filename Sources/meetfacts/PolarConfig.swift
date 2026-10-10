@@ -11,20 +11,26 @@ enum PolarConfig {
     /// Placeholder ids are marked so `isConfigured` can spot them.
     static let placeholderPrefix = "REPLACE-ME-"
 
-    /// ⚠️ PLACEHOLDER. The three Polar products do not exist yet — the owner
-    /// has the account but has not created them. Everything below is built and
-    /// tested against a stubbed transport; a build shipped with these values
-    /// still in place refuses every key, which is the safe direction to fail.
-    static let organizationID = "REPLACE-ME-polar-organization-id"
+    /// The Polar organisation the three products live in. Minted on WEI-221,
+    /// read back from the live Polar API on WEI-78, recorded on WEI-81.
+    static let organizationID = "68af9b98-96d5-4910-b446-5ee0973559ac"
 
-    /// ⚠️ PLACEHOLDER. The benefit attached to the HoldFn product, v1.
-    static let holdfnBenefitID = "REPLACE-ME-benefit-holdfn-v1"
+    /// The benefit attached to the HoldFn product, v1. Polar key prefix `HOLDFN`.
+    ///
+    /// The three benefit ids below are identified by their own
+    /// `properties.prefix`, not by their position in Polar's API response —
+    /// `GET /v1/benefits/` returns them newest-first (bundle, Meetfacts,
+    /// HoldFn), so reading that list top-down swaps the two single-app ids.
+    /// A swap here is silent: the app accepts the other product's keys and
+    /// refuses its own, and correcting it costs a rebuild, a re-sign, a
+    /// re-notarise and a new appcast entry. Check the prefix, not the order.
+    static let holdfnBenefitID = "72c5ab63-cf67-4e45-985e-f8d8c43f5c2d"
 
-    /// ⚠️ PLACEHOLDER. The benefit attached to the Meetfacts product, v1.
-    static let meetfactsBenefitID = "REPLACE-ME-benefit-meetfacts-v1"
+    /// The benefit attached to the Meetfacts product, v1. Polar key prefix `MEETFACTS`.
+    static let meetfactsBenefitID = "0c024f3a-c6ea-4e1d-a028-7a7c7b049591"
 
-    /// ⚠️ PLACEHOLDER. The benefit attached to the two-app bundle, v1.
-    static let bundleBenefitID = "REPLACE-ME-benefit-bundle-v1"
+    /// The benefit attached to the two-app bundle, v1. Polar key prefix `AVIARY`.
+    static let bundleBenefitID = "cb807c53-3b2d-445d-a5ca-7dd6ecf8dc7b"
 
     /// The benefits this build treats as Pro.
     ///
