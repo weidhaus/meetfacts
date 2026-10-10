@@ -303,9 +303,13 @@ relies on, but is more machinery than this buys. What covers it instead is that
 the refusal has no scheme branch at all — it refuses every proposed redirect,
 including the scheme-changing case the self-check does drive.
 
-**And one platform gap:** CI runs this on macOS 27. The package supports macOS
-26, where the checks have not been run — `swift run meetfacts selftest --only omlx`
-on a 26 machine is what closes that, in one command.
+**And the platform record:** CI runs this on macOS 27 (27.0.1, Swift 6.4), which
+is not the oldest macOS the package supports. The same command has also been run
+on the supported minimum — macOS 26.7.1, Swift 6.4, target `arm64-apple-macosx26.0`
+— every section passing, with no difference in result from CI. These checks are
+partly evidence about Foundation's own redirect and cache behaviour rather than
+only about this code, so after a Foundation change the honest answer is to run
+them again on both, which is one command on each.
 
 Weights are **gigabytes and never download on their own** — meetfacts has no model
 download of its own at all; models are added in oMLX's dashboard. Summaries are
