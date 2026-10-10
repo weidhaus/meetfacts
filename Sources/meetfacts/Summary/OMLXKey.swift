@@ -38,16 +38,27 @@ enum OMLXKey {
 
     // MARK: - Lookup audit
 
-    /// How many times a real credential has been looked for — a keychain
-    /// query, or a read of oMLX's settings file — counted whether or not one
-    /// was found.
+    /// How many times `typed()` or `fromSettings()` has been called — a
+    /// keychain query, or a read of oMLX's settings file — counted whether or
+    /// not a key was found.
     ///
     /// Nothing in the app reads this. It exists so that a check which sends a
-    /// real request can prove it never reached for anybody's actual key: a
-    /// `OMLXEngine.Credential.fixed` source must leave this number alone, and
-    /// a number that does not move is the only way to establish that from
-    /// outside. Counting the attempt rather than the hit is deliberate — a
-    /// lookup that found nothing still read the keychain.
+    /// real request can show it never reached for anybody's actual key: an
+    /// `OMLXEngine.Credential.fixed` source must leave this number alone.
+    /// Counting the attempt rather than the hit is deliberate — a lookup that
+    /// found nothing still read the keychain.
+    ///
+    /// Read it for exactly what it measures, which is these two entry points
+    /// and nothing wider. It is not an OS credential audit and not a sandbox:
+    /// it says that Meetfacts' own oMLX key source was not consulted, not that
+    /// no credential store was touched by anything in the process. Foundation
+    /// has its own ambient credentials — `URLCredentialStorage` on the default
+    /// session configuration, and the cached credentials it may offer in answer
+    /// to an HTTP or proxy authentication challenge — and none of those pass
+    /// through here, so none of them would move this number. Establishing
+    /// *that* would need the session configured to carry no credential storage
+    /// and to refuse every non-server-trust challenge, which is a wider
+    /// transport policy than this counter claims.
     private static let auditLock = NSLock()
     nonisolated(unsafe) private static var lookupCount = 0
 

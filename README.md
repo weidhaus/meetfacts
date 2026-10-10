@@ -281,7 +281,16 @@ The engine that sends those requests is built with a key the check made up, so
 `selftest` never carries the oMLX key of whoever ran it to a throwaway
 listener: the credential source is something the engine is given, the real one
 by default and a fixed one only when asked for by name, and a separate section
-requires a fixed one to read neither the keychain nor oMLX's settings file.
+requires a fixed one to call neither `OMLXKey.typed()` — the keychain query —
+nor `OMLXKey.fromSettings()`. Read that for what it measures: it says
+meetfacts' own oMLX key source went unconsulted, not that no credential store
+was touched by anything in the process. `URLSession`'s own ambient credentials
+do not pass through those two calls, and establishing *they* were unused would
+take a session carrying no credential storage and refusing every
+non-server-trust challenge — a wider transport policy than this claims. The
+end-to-end live-key case, like the `OMLXKey` section itself, is behind
+`--keychain` and so does not run in CI; what CI runs is the isolation
+direction.
 
 ```sh
 swift run meetfacts selftest --only omlx  # address, transport, redirects, credential source, permission lifetime
