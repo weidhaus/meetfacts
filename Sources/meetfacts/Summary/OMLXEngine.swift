@@ -96,6 +96,27 @@ struct OMLXEngine: SummaryEngine {
 
     var permission: Permission = .liveConfig
 
+    /// Where the oMLX API key comes from.
+    ///
+    /// The app has one answer — the real one, keychain then oMLX's own
+    /// settings file. The reason this is a choice at all is that a check which
+    /// sends a real request to a throwaway listener would otherwise pick up
+    /// whatever key the person running it happens to have, and offer it to
+    /// that listener: a real secret in a synthetic fixture, for no benefit to
+    /// the thing being checked. Asking for a fixed key by name keeps the
+    /// credential lookup out of the checks that have no business doing one,
+    /// and means an assertion about the `Authorization` header is about a
+    /// value the check chose rather than about whatever was lying around.
+    enum Credential: Equatable, Sendable {
+        /// `OMLXKey.current` — the keychain, then oMLX's settings file. What
+        /// the app uses.
+        case live
+        /// A fixed key, or nil for none. Tests, which must ask by name.
+        case fixed(String?)
+    }
+
+    var credential: Credential = .live
+
     /// Whether anything at all may be sent to `host`, answered now.
     ///
     /// False only for plain HTTP to another machine that has not been
@@ -250,8 +271,20 @@ struct OMLXEngine: SummaryEngine {
     /// Bearer, which is what an OpenAI-compatible server expects. Omitted
     /// entirely when there is no key, because oMLX can be told not to want one.
     private func authorize(_ request: inout URLRequest) {
-        guard let key = OMLXKey.current else { return }
+        guard let key = bearer() else { return }
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+    }
+
+    /// The key to offer, from this engine's own credential source. A `.fixed`
+    /// source reaches neither the keychain nor oMLX's settings file — not even
+    /// to find nothing there.
+    private func bearer() -> String? {
+        switch credential {
+        case .live: return OMLXKey.current
+        case .fixed(let key):
+            guard let key, !key.isEmpty else { return nil }
+            return key
+        }
     }
 
     func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary {

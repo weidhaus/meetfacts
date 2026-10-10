@@ -36,6 +36,27 @@ enum OMLXKey {
 
     static var current: String? { typed() ?? fromSettings() }
 
+    // MARK: - Lookup audit
+
+    /// How many times a real credential has been looked for — a keychain
+    /// query, or a read of oMLX's settings file — counted whether or not one
+    /// was found.
+    ///
+    /// Nothing in the app reads this. It exists so that a check which sends a
+    /// real request can prove it never reached for anybody's actual key: a
+    /// `OMLXEngine.Credential.fixed` source must leave this number alone, and
+    /// a number that does not move is the only way to establish that from
+    /// outside. Counting the attempt rather than the hit is deliberate — a
+    /// lookup that found nothing still read the keychain.
+    private static let auditLock = NSLock()
+    nonisolated(unsafe) private static var lookupCount = 0
+
+    static var lookups: Int { auditLock.withLock { lookupCount } }
+
+    private static func countLookup() {
+        auditLock.withLock { lookupCount += 1 }
+    }
+
     static var source: Source {
         if typed() != nil { return .typed }
         return fromSettings() != nil ? .omlxSettings : .none
@@ -46,6 +67,7 @@ enum OMLXKey {
     /// to fall back quietly rather than to fail: the server may not want a key
     /// at all.
     static func fromSettings() -> String? {
+        countLookup()
         guard let data = try? Data(contentsOf: settingsURL),
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let auth = object["auth"] as? [String: Any],
@@ -66,6 +88,7 @@ enum OMLXKey {
     }
 
     static func typed() -> String? {
+        countLookup()
         var lookup = query()
         lookup[kSecReturnData as String] = true
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne

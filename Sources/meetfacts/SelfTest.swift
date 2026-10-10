@@ -94,6 +94,7 @@ struct SelfTest: ParsableCommand {
             ("omlxTransport", omlxTransport),
             ("omlxRedirects", omlxRedirects),
             ("omlxRedirectsLive", omlxRedirectsLive),
+            ("omlxCredentialSource", omlxCredentialSource),
             ("omlxPermissionLifetime", omlxPermissionLifetime),
         ]
     }
@@ -280,19 +281,34 @@ struct SelfTest: ParsableCommand {
     /// request there — the transcript, the meeting title, the attendees'
     /// names — to an address `mayTransmit()` never saw.
     ///
-    /// Synthetic content only, loopback only, ports the kernel picks, no
-    /// keychain. The last check drives the identical redirect through
+    /// Synthetic content only, loopback only, ports the kernel picks, and a
+    /// `.fixed` credential: the engine here is built with a bearer this check
+    /// made up, so nothing in it reaches for the keychain or for oMLX's
+    /// settings file, and `OMLXKey.lookups` is asserted not to have moved.
+    /// A check that sends a real request to a throwaway listener has no
+    /// business carrying somebody's actual key to it — and asserting the
+    /// header is only worth anything when the value is one this check chose.
+    ///
+    /// The last check drives the identical redirect through
     /// `URLSession.shared` — the transport this code used to use — and
     /// requires it to be followed, so the section proves it can still fail:
     /// if the engine ever goes back to the shared session, the "received
     /// nothing" checks break rather than quietly passing.
     ///
+    /// What "received nothing" means, exactly: `taken()` records complete
+    /// HTTP messages. A connection opened and dropped before its headers
+    /// finish, or TLS bytes arriving at this plain-HTTP listener, leave no
+    /// record — so these checks establish that no HTTP request was received
+    /// there, not that no TCP connection was ever made. Where that
+    /// distinction bites is noted at the case it affects.
+    ///
     /// One gap, deliberately not papered over: every case here is HTTP, so a
     /// redirect *down* from a TLS endpoint to plain `http` is not exercised
-    /// live. That would need a trusted local certificate, and a self-signed
-    /// one is only testable by loosening the trust the app relies on. What
-    /// covers it instead is that `redirect(to:)` has no scheme branch at all
-    /// — it returns nil for everything — plus the scheme-changing case below.
+    /// live. That would need a certificate the test harness trusts; doing it
+    /// without weakening the trust the app relies on is possible but is more
+    /// machinery than this buys. What covers it instead is that
+    /// `redirect(to:)` has no scheme branch at all — it returns nil for
+    /// everything — plus the scheme-changing case below.
     private func omlxRedirectsLive(_ c: Checks) {
         print("\nOMLXEngine redirects, through Foundation")
         guard let destination = LoopbackHTTP.start(), let origin = LoopbackHTTP.start() else {
@@ -305,8 +321,12 @@ struct SelfTest: ParsableCommand {
         }
 
         let marker = "WEI-334 synthetic transcript — not a real meeting"
+        // Made up here, and the only key this section can possibly send.
+        let bearer = "WEI-334-synthetic-bearer-not-a-real-key"
+        let lookupsBefore = OMLXKey.lookups
         let engine = OMLXEngine(
-            host: URL(string: origin.base)!, permission: .liveConfig, model: "a-model")
+            host: URL(string: origin.base)!, permission: .liveConfig,
+            credential: .fixed(bearer), model: "a-model")
         let elsewhereChat = "\(destination.base)/v1/chat/completions"
         let elsewhereModels = "\(destination.base)/v1/models/status"
 
@@ -348,7 +368,13 @@ struct SelfTest: ParsableCommand {
             let leaked = destination.taken()
             c.expect(answer, "refused: \(location ?? "no Location")", label)
             c.expect(asked.count, 1, "  \(status): the configured address was asked once")
-            c.expect(leaked.count, 0, "  \(status): and the address it named received nothing")
+            // The request that was refused a second hop really was carrying
+            // the key, so "no Authorization reached the other server" below is
+            // about a header that existed rather than one never set.
+            c.expect(asked.first?.headers["authorization"] ?? "none", "Bearer \(bearer)",
+                     "  \(status): and it carried the key, as the app's would")
+            c.expect(leaked.count, 0,
+                     "  \(status): while the address it named received no request")
             c.expect(leaked.contains { $0.body.contains(marker) }, false,
                      "  \(status): no transcript reached it")
             c.expect(leaked.contains { $0.headers["authorization"] != nil }, false,
@@ -369,6 +395,13 @@ struct SelfTest: ParsableCommand {
         // either way it is refused, and either way the address the server
         // named receives nothing: a redirect that comes back out of a cache
         // is not followed by whoever remembered it.
+        //
+        // For this one request, answering from the cache sends less than
+        // asking again would. That is not a general claim about caching: a
+        // remembered 3xx can outlive the configuration that produced it and
+        // go on reporting a wrong address after the server has been fixed,
+        // which is a freshness problem rather than a disclosure one, and is
+        // why production is left on Foundation's default policy here.
         origin.plan(LoopbackHTTP.Reply(status: 302, location: elsewhereModels))
         let again = listing()
         let asked = origin.taken().count
@@ -377,6 +410,12 @@ struct SelfTest: ParsableCommand {
         c.expect(destination.taken().count, 0, "and still reaches nothing")
         print("    (the server was asked \(asked)× for that one — 0 means Foundation had it cached)")
 
+        // Scheme-changing, and the one case where "received nothing" is the
+        // weaker reading: the destination speaks plain HTTP, so TLS bytes sent
+        // to it would not parse into a request to record. What this
+        // establishes is that the outcome is the refusal — classified as a
+        // redirect, by the same path as every other — and not that no
+        // connection was attempted.
         refused(307, to: "https://127.0.0.1:\(destination.port)/v1/chat/completions", by: condensing,
                 "a redirect that changes scheme is the same refusal, not a different path")
         refused(307, to: "\(origin.base)/v2/chat/completions", by: condensing,
@@ -393,6 +432,22 @@ struct SelfTest: ParsableCommand {
         c.expect(delivered.count, 1, "having actually been sent")
         c.expect(delivered.first?.method, "POST", "as a POST")
         c.expect(delivered.first?.body.contains(marker), true, "carrying the transcript")
+        c.expect(delivered.first?.headers["authorization"] ?? "none", "Bearer \(bearer)",
+                 "and the key this check made up, not one belonging to whoever ran it")
+
+        // The other request path, allowed through: the model list is a GET,
+        // and it is the one that offers the key without a body to go with it.
+        URLCache.shared.removeAllCachedResponses()
+        OMLXEngine.session.configuration.urlCache?.removeAllCachedResponses()
+        origin.plan(LoopbackHTTP.Reply(
+            status: 200, body: #"{"models":[{"id":"a-model","model_type":"llm"}]}"#))
+        c.expect(listing(), "answered", "and the model list is answered too")
+        let listed = origin.taken()
+        c.expect(listed.count, 1, "having been sent")
+        c.expect(listed.first?.method, "GET", "as a GET")
+        c.expect(listed.first?.headers["authorization"] ?? "none", "Bearer \(bearer)",
+                 "with the same made-up key")
+        c.expect(destination.taken().count, 0, "and neither of those reached the other server")
 
         // Sensitivity. The identical 307, driven through URLSession.shared —
         // what both paths used before WEI-334. Foundation follows it on its
@@ -415,6 +470,131 @@ struct SelfTest: ParsableCommand {
         c.expect(status, 200, "the shared session follows the redirect through to the other server")
         c.expect(followed.count, 1, "which receives the request the engine refuses to send")
         c.expect(followed.first?.body, marker, "with the body it was carrying")
+
+        // Everything above sent real requests, and none of it went looking for
+        // a real key to send with them: no keychain query, no read of oMLX's
+        // settings file, not even one that found nothing.
+        c.expect(OMLXKey.lookups, lookupsBefore,
+                 "and the whole section asked for nobody's actual oMLX key")
+    }
+
+    /// Where the oMLX key comes from, and what that means for the checks that
+    /// send a real request.
+    ///
+    /// The app reads the keychain and then oMLX's settings file. A check that
+    /// stands up a throwaway listener and points the engine at it must not do
+    /// that: it would pick up the key of whoever ran `selftest` and offer it
+    /// to a synthetic fixture, which no check here needs and which is a real
+    /// secret in a place it has no reason to be. So the credential is a source
+    /// the engine is given, `.live` by default and `.fixed` only when asked
+    /// for by name — and this section establishes both halves: that the app
+    /// still gets the live source, and that a fixed one reaches for nothing.
+    private func omlxCredentialSource(_ c: Checks) throws {
+        print("\nOMLXEngine credential source")
+
+        // The app's engines, built the way the app builds them.
+        c.expect(OMLXEngine(model: "").credential, .live,
+                 "the app's engine reads the real key, as it always did")
+        c.expect(OMLXEngine(host: OMLXEngine.defaultHost, permission: .liveConfig, model: "")
+                     .credential, .live,
+                 "and so does one built with an address but no credential named")
+
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-omlx-key-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settings = dir.appendingPathComponent("settings.json")
+        try Data(#"{"auth":{"api_key":"from-a-synthetic-settings-file"}}"#.utf8).write(to: settings)
+        // Both overrides point the live source at this directory and at a
+        // service name of this check's own, so nothing below can read — or
+        // write — what the person running it actually has. oMLX's real
+        // settings file is never written to in any case.
+        setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
+        setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
+        defer {
+            unsetenv("MEETFACTS_OMLX_SETTINGS")
+            unsetenv("MEETFACTS_OMLX_SERVICE")
+        }
+
+        // `OMLXKey.lookups` is what "reached for nothing" is asserted with
+        // below, so first: it moves when a real lookup happens. Without this
+        // the isolation checks would pass against a counter that never counts.
+        let settingsRead = OMLXKey.lookups
+        c.expect(OMLXKey.fromSettings(), "from-a-synthetic-settings-file",
+                 "the live source reads oMLX's settings file")
+        c.expect(OMLXKey.lookups, settingsRead + 1, "and that read is counted")
+
+        guard let server = LoopbackHTTP.start() else {
+            c.expect(false, true, "a loopback listener could be opened")
+            return
+        }
+        defer { server.stop() }
+
+        /// Drive one real request with this credential source and report the
+        /// `Authorization` header the server actually received, plus how many
+        /// times a real key was looked for while it was in flight.
+        func offered(_ credential: OMLXEngine.Credential, method: String = "POST")
+            -> (header: String?, lookups: Int)
+        {
+            URLCache.shared.removeAllCachedResponses()
+            OMLXEngine.session.configuration.urlCache?.removeAllCachedResponses()
+            let engine = OMLXEngine(
+                host: URL(string: server.base)!, permission: .liveConfig,
+                credential: credential, model: "a-model")
+            server.plan(LoopbackHTTP.Reply(
+                status: 200,
+                body: method == "GET"
+                    ? #"{"models":[{"id":"a-model","model_type":"llm"}]}"#
+                    : #"{"choices":[{"message":{"content":"notes"}}]}"#))
+            let before = OMLXKey.lookups
+            _ = try? runBlocking { () async throws -> Void in
+                if method == "GET" {
+                    _ = try await engine.models()
+                } else {
+                    _ = try await engine.condense("a sentence from the meeting")
+                }
+            }
+            let asked = server.taken()
+            c.expect(asked.first?.method ?? "nothing", method, "  a \(method) was received")
+            return (asked.first?.headers["authorization"], OMLXKey.lookups - before)
+        }
+
+        let post = offered(.fixed("a-key-this-check-made-up"))
+        c.expect(post.header ?? "none", "Bearer a-key-this-check-made-up",
+                 "a fixed key is the one that goes out on the summary POST")
+        c.expect(post.lookups, 0,
+                 "and sending it read neither the keychain nor oMLX's settings file")
+
+        let get = offered(.fixed("a-key-this-check-made-up"), method: "GET")
+        c.expect(get.header ?? "none", "Bearer a-key-this-check-made-up",
+                 "the model-list GET offers the same fixed key")
+        c.expect(get.lookups, 0, "having looked nothing up either")
+
+        // The settings file next to this check has a key in it. A fixed source
+        // must not be reading that one — it is standing in for the real
+        // user's, and the point is that it is never consulted.
+        c.expect(post.header?.contains("from-a-synthetic-settings-file"), false,
+                 "and what went out was not what the live source would have found")
+
+        let none = offered(.fixed(nil))
+        c.expect(none.header, nil, "a fixed source with no key sends no Authorization at all")
+        c.expect(none.lookups, 0, "rather than falling back to the real one")
+
+        let empty = offered(.fixed(""))
+        c.expect(empty.header, nil, "and an empty string is no key, not a blank bearer")
+        c.expect(empty.lookups, 0, "with nothing looked up to replace it")
+
+        // The live source, end to end. Behind the keychain flag because
+        // `.live` queries the keychain before it reads the file, and that call
+        // is the one that puts a modal on the screen where there is no login
+        // keychain — the same reason the `OMLXKey` section is gated. Nothing
+        // here stores or deletes a keychain item.
+        if keychainOptIn("  the live source over the wire") {
+            let live = offered(.live)
+            c.expect(live.header ?? "none", "Bearer from-a-synthetic-settings-file",
+                     "the live source sends what it finds")
+            c.expect(live.lookups >= 1, true, "having actually gone and looked")
+        }
     }
 
     /// The plain-HTTP yes is read per request, not held. Summarizing an hour

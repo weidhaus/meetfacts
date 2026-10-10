@@ -124,6 +124,14 @@ final class LoopbackHTTP: @unchecked Sendable {
 
     /// Everything received since the last call, and forget it — so each check
     /// reads only its own traffic.
+    ///
+    /// "Received" means a complete HTTP message, parsed. A connection that is
+    /// opened and dropped before its headers finish, and anything that is not
+    /// HTTP at all — TLS bytes arriving at this plain-HTTP listener — leave
+    /// nothing here. So an empty result is evidence that no HTTP request was
+    /// received, which is not the same claim as no connection having been
+    /// made. Anything that needs the stronger claim would have to count
+    /// accepted connections, which nothing here does.
     func taken() -> [Request] {
         lock.lock()
         defer {
