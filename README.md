@@ -245,6 +245,15 @@ warning that names what would cross the network unencrypted: the transcript,
 the meeting title, the attendees' names and your oMLX API key. The permission
 is recorded against that exact address and withdrawn when it changes.
 
+Three things follow from that permission being for one address. It is re-read
+from the config file before every request, so withdrawing it in Settings →
+Model stops the next one — not the next summary, which on an hour of
+transcript is a dozen requests several minutes apart. A redirect is never
+followed: a server that answers `302` or `307` is naming an address nobody
+agreed to, so the request ends there and is reported as the wrong address it
+is. And a request already sent cannot be recalled — withdrawing the permission
+stops what has not gone yet, and nothing more.
+
 Weights are **gigabytes and never download on their own** — meetfacts has no model
 download of its own at all; models are added in oMLX's dashboard. Summaries are
 off by default for the same reason.
