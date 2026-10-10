@@ -483,7 +483,7 @@ final class AppController {
     /// Notices a meeting starting and nudges once, so a call is never
     /// discovered to have gone unrecorded only after it ends.
     private let meetingWatcher = MeetingWatcher()
-    /// Every recording starts by asking the others (D12).
+    /// Asks the others before every recording while `Consent.isEnabled` (D12).
     private let consent = ConsentPanel()
     private var ticker: Timer?
     /// A start is in flight: not recording yet, and not idle either.

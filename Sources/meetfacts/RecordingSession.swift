@@ -36,7 +36,7 @@ final class RecordingSession: @unchecked Sendable {
         }
         try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
         dir = candidate
-        // Before any audio, and fatal if it fails: no record, no recording.
+        // When there is a record: written before any audio, and fatal if the write fails.
         if let consent {
             try JSONSerialization.data(withJSONObject: consent.json, options: [.prettyPrinted, .sortedKeys])
                 .write(to: dir.appendingPathComponent(Consent.fileName), options: .atomic)

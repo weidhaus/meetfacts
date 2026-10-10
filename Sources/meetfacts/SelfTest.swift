@@ -2398,7 +2398,6 @@ struct SelfTest: ParsableCommand {
 
         // Switched off (owner, 2026-10-10): every start path passes no record,
         // so no consent.json, and meta.json has no consent field from either writer.
-        c.expect(Consent.isEnabled, false, "off: the consent step is disabled")
         let plain = try RecordingSession(root: root, consent: nil)
         c.expect(
             FileManager.default.fileExists(
