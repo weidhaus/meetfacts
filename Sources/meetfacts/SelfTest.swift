@@ -1431,6 +1431,37 @@ struct SelfTest: ParsableCommand {
         c.expect(
             Elapsed.days(from: t0, to: t0 + 30 * day), 30,
             "days are counted in real time, so a span across a DST change is not a day out")
+        // The check above is a real-time span, so it reads 30 whatever the
+        // timezone is — it cannot actually fail if `Elapsed.days` regressed to
+        // counting day boundaries. This pair can. Berlin's clocks go back on
+        // 2025-10-26, so 29 x 24h from a 14:00 local start lands at 13:00
+        // local: 28 whole calendar days plus 23 hours. Counting boundaries
+        // therefore reports "2 days left" where the truth is 1, which is the
+        // number the licence pane was showing (WEI-46).
+        //
+        // The zone is pinned rather than inherited so this fails on a build
+        // machine in any timezone on any date, and it lives here rather than in
+        // the trial section because that one returns early in a release build
+        // and without a login keychain — where `make test` runs, it would never
+        // have executed. Nothing here touches storage, so it always runs.
+        // HoldFn asserts the same pair; the two must not drift apart again.
+        // Scoped in a `do` so the `defer` restores the zone here rather than at
+        // the end of this function, which would leave every later check in it
+        // running in Berlin.
+        do {
+            let zone = NSTimeZone.default
+            NSTimeZone.default = TimeZone(identifier: "Europe/Berlin") ?? zone
+            defer { NSTimeZone.default = zone }
+            // 2025-10-25T12:00:00Z, the day before Berlin's clocks go back.
+            let acrossDST = Date(timeIntervalSince1970: 1_761_393_600)
+            let readAt = acrossDST.addingTimeInterval(29 * 86_400)
+            c.expect(
+                Trial.daysLeft(from: acrossDST, now: readAt), 1,
+                "a trial spanning a DST change still counts real days")
+            c.expect(
+                Entitlement.resolve(record: nil, trialStarted: acrossDST, now: readAt),
+                .trial(daysLeft: 1), "and the entitlement agrees, not just the counter")
+        }
 
         // The forward direction, which is the one that used to be unrepairable:
         // the anchor only ever moved up, so a dead RTC battery or a restored VM
@@ -2283,25 +2314,6 @@ struct SelfTest: ParsableCommand {
         c.expect(
             Trial.daysLeft(from: start, now: start.addingTimeInterval(45 * 86_400)), 0,
             "and it floors at zero rather than counting backwards")
-
-        // Counting day *boundaries* in the local timezone loses a day to the
-        // repeated hour when DST ends, so a 29-day-old trial read as "2 days
-        // left". The zone is pinned rather than inherited so this fails on a
-        // build machine in any timezone on any date — the checks above only
-        // straddle a transition by luck, and stop catching it next week.
-        let zone = NSTimeZone.default
-        NSTimeZone.default = TimeZone(identifier: "Europe/Berlin") ?? zone
-        // 2025-10-25T12:00:00Z, the day before Berlin's clocks go back.
-        let acrossDST = Date(timeIntervalSince1970: 1_761_393_600)
-        c.expect(
-            Trial.daysLeft(from: acrossDST, now: acrossDST.addingTimeInterval(29 * 86_400)), 1,
-            "a trial spanning a DST change still counts real days")
-        c.expect(
-            Entitlement.resolve(
-                record: nil, trialStarted: acrossDST,
-                now: acrossDST.addingTimeInterval(29 * 86_400)),
-            .trial(daysLeft: 1), "and the entitlement agrees, not just the counter")
-        NSTimeZone.default = zone
 
         print("\nEntitlement")
         // The licence side of this is checked against a stubbed Polar in the
