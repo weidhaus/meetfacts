@@ -483,6 +483,8 @@ final class AppController {
     /// Notices a meeting starting and nudges once, so a call is never
     /// discovered to have gone unrecorded only after it ends.
     private let meetingWatcher = MeetingWatcher()
+    /// Every recording starts by asking the others (D12).
+    private let consent = ConsentPanel()
     private var ticker: Timer?
     /// A start is in flight: not recording yet, and not idle either.
     private var starting = false
@@ -509,8 +511,8 @@ final class AppController {
         // The notification's Start Recording button lands here.
         Notifications.onAction { [weak self] identifier in
             guard identifier == Notifications.Meeting.startRecording else { return }
-            guard let self, self.session == nil else { return }
-            self.startSession()
+            guard let self, self.session == nil, !self.starting else { return }
+            self.askThenStart()
         }
         watchForMeetings()
 
@@ -578,10 +580,18 @@ final class AppController {
         // during it must not open a second tap on the same devices.
         guard !starting else { return }
         if session == nil {
-            startSession()
+            askThenStart()
         } else {
             stopSession()
         }
+    }
+
+    /// The menu and the meeting notification both land here; nothing else
+    /// starts a recording. There is no command-line start to gate: a
+    /// `RecordingSession` cannot be made without a `Consent.Record`, so one
+    /// added later has to ask or take an explicit confirmation.
+    private func askThenStart() {
+        consent.ask { [weak self] record in self?.startSession(consent: record) }
     }
 
     /// Begin a recording without blocking the main thread.
@@ -597,7 +607,7 @@ final class AppController {
     /// So the work happens off the main actor and the menu stays alive. It
     /// still cannot make a wedged HAL return, but the app is no longer part of
     /// the casualty.
-    private func startSession() {
+    private func startSession(consent record: Consent.Record) {
         starting = true
         menuBar.updateStarting(true)
         let root = self.root
@@ -620,8 +630,14 @@ final class AppController {
         Task { [weak self] in
             let outcome: Result<RecordingSession, Error> = await Task.detached {
                 do {
-                    let session = try RecordingSession(root: root)
-                    try session.start()
+                    let session = try RecordingSession(root: root, consent: record)
+                    do {
+                        try session.start()
+                    } catch {
+                        // Nothing was recorded; don't leave an empty row in Sessions.
+                        try? FileManager.default.removeItem(at: session.dir)
+                        throw error
+                    }
                     return .success(session)
                 } catch {
                     return .failure(error)
@@ -637,6 +653,7 @@ final class AppController {
                 FileHandle.standardError.write(Data(
                     "● recording → \(newSession.dir.path)\n".utf8))
                 self.menuBar.update(recording: true, elapsed: "0:00")
+                self.consent.recordingStarted()
                 self.ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
                     [weak self] _ in
                     MainActor.assumeIsolated { self?.tick() }
@@ -644,6 +661,7 @@ final class AppController {
             case .failure(let error):
                 FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
                 notifyUser(title: "Meetfacts — recording failed", body: "\(error)")
+                self.consent.close()
                 self.menuBar.update(recording: false, elapsed: nil)
             }
         }
@@ -657,6 +675,7 @@ final class AppController {
             "○ stopped · \(elapsed) · \(session.dir.path)\n".utf8
         ))
         self.session = nil
+        consent.close()
         ticker?.invalidate()
         ticker = nil
         menuBar.update(recording: false, elapsed: nil)

@@ -143,7 +143,9 @@ enum Notifications {
                     UNNotificationAction(
                         identifier: Meeting.startRecording,
                         title: "Start Recording",
-                        options: [])
+                        // Brings Meetfacts forward, so the consent panel it
+                        // opens is key and takes Return and Esc.
+                        options: [.foreground])
                 ],
                 intentIdentifiers: [],
                 options: [])
