@@ -11,6 +11,9 @@ import SwiftUI
 /// then in the first seconds of the recording; the session keeps a record of
 /// the owner's tap. Wording from the HoldFn spec, §4.
 enum Consent {
+    // Disabled by the owner on 2026-10-10; set to true (and its selftest pin) to bring it back.
+    static let isEnabled = false
+
     enum Language: String, CaseIterable, Identifiable, Sendable {
         case deSie = "de-Sie"
         case deDu = "de-du"

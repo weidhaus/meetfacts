@@ -25,8 +25,8 @@ final class RecordingSession: @unchecked Sendable {
     }()
 
     /// Create the session folder under `root` (yyyy.MM.dd-HHmm, suffixed on
-    /// collision) holding the consent record, without starting capture yet.
-    init(root: URL, consent: Consent.Record) throws {
+    /// collision) holding the consent record, if any, without starting capture yet.
+    init(root: URL, consent: Consent.Record?) throws {
         let base = Self.folderFormat.string(from: startedAt)
         var candidate = root.appendingPathComponent(base, isDirectory: true)
         var n = 2
@@ -37,8 +37,10 @@ final class RecordingSession: @unchecked Sendable {
         try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
         dir = candidate
         // Before any audio, and fatal if it fails: no record, no recording.
-        try JSONSerialization.data(withJSONObject: consent.json, options: [.prettyPrinted, .sortedKeys])
-            .write(to: dir.appendingPathComponent(Consent.fileName), options: .atomic)
+        if let consent {
+            try JSONSerialization.data(withJSONObject: consent.json, options: [.prettyPrinted, .sortedKeys])
+                .write(to: dir.appendingPathComponent(Consent.fileName), options: .atomic)
+        }
     }
 
     /// Start both tracks. If the mic fails after the system tap started, the
