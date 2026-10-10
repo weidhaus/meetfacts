@@ -2,6 +2,19 @@
 
 Instructions for agents working in this repository.
 
+## Shared-checkout git rules
+
+This is a shared, non-isolated working copy — several agents may hold the same
+branch at once and cannot see each other's in-flight git operations. Full
+background in [WEI-55](/WEI/issues/WEI-55).
+
+- **A destructive commit names its authorising ticket.** Any commit that reverts,
+  resets, drops, squashes away, or rewrites another ticket's change must name the
+  authorising ticket in the subject or body. Do not use `git revert --no-edit` in
+  this repo.
+- **Per-ticket worktree before history moves.** Before a rebase, reset, squash, or
+  force-move of a shared branch, use `git worktree add ../<repo>-wei<N> <branch>`.
+
 ## Done means the ref is on a remote
 
 A commit that exists only on the machine that made it does not exist. Agent
