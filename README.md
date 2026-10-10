@@ -1,33 +1,36 @@
-# Meetfacts
+<p align="center">
+  <img src="Branding/logo-1024.png" width="128" alt="Meetfacts app icon: a silver M whose two halves stop just short of an amber dot, on a dark graphite tile">
+</p>
+
+<h1 align="center">Meetfacts</h1>
 
 A minimal, fully local macOS meeting recorder + transcriber. One menu-bar
 click records your mic and all system audio as two separate tracks; when you
 stop, meetfacts transcribes both on-device and writes a speaker-tagged transcript.
 Nothing ever leaves the machine.
 
-Sibling of [HoldFn](https://github.com/El-Patronum/parrot), same skeleton: single
+Sibling of [HoldFn](https://github.com/weidhaus/holdfn), same skeleton: single
 Swift binary, menu-bar tray, no app bundle.
 
 ## Install
 
 ```sh
-cd quill                              # the repository is still named quill
-swift build -c release
+cd quill                              # the checkout directory is still named quill
+swift build -c release --arch arm64
 sudo cp .build/release/meetfacts /usr/local/bin/meetfacts
 meetfacts install --launch-at-login   # optional — runs in the background on login
 ```
 
-**Requires:** macOS 15+ (Core Audio process taps for system audio — no
-virtual device, no kernel extension). Apple Silicon recommended for
-transcription speed.
+**Requires:** macOS 26+ on Apple Silicon (Core Audio process taps for system
+audio — no virtual device, no kernel extension). There is no Intel build.
 
 ## How to use
 
 1. **Run it** (`meetfacts` in a terminal, or the LaunchAgent).
-2. **Click the feather in the menu bar → Start recording.** First use prompts
+2. **Click the M in the menu bar → Start recording.** First use prompts
    for microphone and System Audio Recording permissions. While recording, the
-   icon turns red with a running elapsed counter, and macOS shows the purple
-   recording indicator.
+   M turns heavy and red, the menu shows a running elapsed counter, and macOS
+   shows the purple recording indicator.
 3. **Click → Stop recording** when the meeting ends. Transcription starts
    automatically (the menu shows progress); a notification fires when the
    transcript is ready.
@@ -68,7 +71,7 @@ Built in, on-device, automatic. The default engine is **Parakeet TDT 0.6B v3**
 (25 European languages) via [FluidAudio](https://github.com/FluidInference/FluidAudio)'s
 Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Models
 (~480 MB) download once on first transcription into FluidAudio's shared
-per-machine cache — the same v3 weights [HoldFn](https://github.com/El-Patronum/parrot)
+per-machine cache — the same v3 weights [HoldFn](https://github.com/weidhaus/holdfn)
 uses, so installing both apps costs one download, not two. `meetfacts doctor`
 tells you whether they're already cached so you're never downloading after an
 important meeting. Set `"engine": "parakeet-v2"` in config for the
@@ -179,10 +182,19 @@ about identity:
   blank osascript badge instead of meetfacts's icon.
 - The bundle is signed with its designated requirement pinned to the
   identifier, so a reinstall is not "new code" to macOS and your Privacy grants
-  survive it.
+  survive it. A Developer ID build also pins Developer ID and the team, so
+  code that merely claims the identifier is not accepted as an update.
+  Signing picks the team's Developer ID by SHA-1; with more than one in the
+  keychain the newest certificate wins, and `DEVELOPER_ID_SHA1` overrides.
 
-The icon is generated at install time from the same feather that sits in the
-menu bar, so there is still no resource bundle to ship next to the binary.
+The icon is drawn at install time from the same mark as the menu bar
+(`BrandMark.swift`, [Branding/brand.md](Branding/brand.md)), so there is still
+no resource bundle to ship next to the binary. A binary built from this
+checkout also compiles `Branding/Meetfacts.icon` with Xcode's `actool` into
+the bundle's `Assets.car` (`CFBundleIconName`), the layered icon macOS 26 draws
+with its glass; `meetfacts.icns` stays as `CFBundleIconFile`. Without the
+checkout or `actool`, the wrapper carries the `.icns` alone and says so; a
+release `meetfacts bundle` refuses instead.
 
 ## Summaries
 
@@ -316,9 +328,10 @@ the right trade for the one artifact you cannot re-create.
 
 ## It used to be called quill
 
-Renamed on 2026-09-29. The repository is still `El-Patronum/quill` — only the
-product was renamed — so the checkout directory and the clone URL keep the old
-name while everything the product identifies itself by changed:
+Renamed on 2026-09-29. The repository followed on 2026-10-01 and is now
+`weidhaus/meetfacts`; only the checkout directory still carries the old name,
+because the release tooling looks for it there. Everything the product
+identifies itself by changed:
 
 | | Before | Now |
 |---|---|---|
@@ -369,3 +382,5 @@ Licence. It stays MIT: anyone may fork from that commit under those terms.
 
 Third-party code licences are in [NOTICE](NOTICE). Model weight terms — and
 what CC-BY-4.0 obliges us to credit — are in [MODELS.md](MODELS.md).
+
+Brand assets and rules are in [Branding/](Branding/brand.md).

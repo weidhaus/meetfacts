@@ -108,7 +108,7 @@ actor TranscriptionCoordinator {
             .max() ?? started
 
         let iso = ISO8601DateFormatter()
-        let meta: [String: Any] = [
+        var meta: [String: Any] = [
             "started": iso.string(from: started),
             "ended": iso.string(from: ended),
             "duration_seconds": Int(ended.timeIntervalSince(started)),
@@ -116,6 +116,7 @@ actor TranscriptionCoordinator {
             "start_offset_ms": ["mic": 0, "system": 0],
             "recovered": true,
         ]
+        meta["consent"] = Consent.stored(in: dir)
         guard
             let data = try? JSONSerialization.data(
                 withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])

@@ -1,6 +1,7 @@
 import AVFoundation
 import ArgumentParser
 import Foundation
+import Security
 
 /// Tiny assertion accumulator: prints one line per check and remembers how
 /// many failed, so `run()` can set the exit code.
@@ -38,6 +39,25 @@ struct SelfTest: ParsableCommand {
     @Option(name: .long, help: "Run only sections whose name contains this (debug).")
     var only: String?
 
+    /// Also run the checks that read and write this Mac's real keychain.
+    ///
+    /// Off by default, and `--only` does not imply it. Where there is no login
+    /// keychain — a headless runner, a non-GUI shell, an unsigned `.build`
+    /// binary — `SecItemAdd` does not fail, it blocks forever behind a
+    /// "Keychain Not Found" modal offering to reset the keychain to defaults.
+    /// A plain `selftest` must never be able to put that on somebody's screen,
+    /// so the keychain is opt-in and skipped out loud otherwise.
+    @Flag(name: .long, help: "Also run the checks that touch the real keychain (debug).")
+    var keychain = false
+
+    /// Announce a skipped keychain block, or say it may run.
+    private func keychainOptIn(_ what: String) -> Bool {
+        if keychain { return true }
+        print("\(what) — skipped: needs --keychain, because SecItemAdd blocks forever")
+        print("  where there is no login keychain and puts a modal on the screen.")
+        return false
+    }
+
     private var sections: [(String, (Checks) throws -> Void)] {
         [
             ("cosine", cosine),
@@ -49,6 +69,7 @@ struct SelfTest: ParsableCommand {
             ("systemAudioScope", systemAudioScope),
             ("crashRecovery", crashRecovery),
             ("sessionMeta", sessionMeta),
+            ("consent", consent),
             ("speakerEditing", speakerEditing),
             ("transcriptRendering", transcriptRendering),
             ("speakerNaming", speakerNaming),
@@ -56,10 +77,12 @@ struct SelfTest: ParsableCommand {
             ("sessionTools", sessionTools),
             ("responsibleProcess", responsibleProcess),
             ("installerOutput", installerOutput),
+            ("codeSigning", codeSigning),
+            ("arm64Only", arm64Only),
             ("loginItemPlist", loginItemPlist),
             ("licence", licenceGate),
             ("keychainVault", keychainVault),
-            ("featherFrames", featherFrames),
+            ("brandMark", brandMark),
             ("updaterRelaunchOwnership", updaterRelaunchOwnership),
             ("speakerMigration", speakerMigration),
             ("sessionNaming", sessionNaming),
@@ -159,43 +182,47 @@ struct SelfTest: ParsableCommand {
         c.expect(Updater.ownsPID("", pid: 4242), false, "empty output")
     }
 
-    private func featherFrames(_ c: Checks) {
-        print("\nMenuBar.writingFrames")
-        // The failure this guards against is silent: a malformed SVG makes
-        // NSImage(data:) return nil, the frame list comes out empty, and the
-        // recording animation simply never happens with nothing logged.
-        //
-        // Only Sendable answers cross back out of the main actor — Checks is a
-        // plain class and stays on this side of the hop.
-        struct Frames: Sendable {
-            var still: Bool
-            var rotated: Bool
-            var count: Int
-            var allValid: Bool
-            var allTemplate: Bool
-            var stillHasTransform: Bool
-            var pivotsAtNib: Bool
+    private func brandMark(_ c: Checks) {
+        print("\nBrandMark")
+        // The glyph is drawn, not loaded, so nothing fails loudly if a change
+        // to the geometry pushes it out of its 18 pt box or closes the M's
+        // cuts onto the dot — the mark simply stops being the mark.
+        for state in BrandMark.State.allCases {
+            let mark = BrandMark.glyph(state)
+            let box = mark.lines.union(mark.dotPath).boundingBoxOfPath
+            c.expect(CGRect(x: 0, y: 0, width: 18, height: 18).contains(box), true, "\(state) glyph inside 18 pt")
+            let image = MenuBarController.glyph(state)
+            c.expect(image.isTemplate && image.size == NSSize(width: 18, height: 18), true,
+                     "\(state) glyph is an 18 pt template, so the menu bar tints it light and dark")
         }
-        let f = MainActor.assumeIsolated {
-            Frames(
-                still: MenuBarController.featherImage() != nil,
-                rotated: MenuBarController.featherImage(rotation: 7) != nil,
-                count: MenuBarController.writingFrames.count,
-                allValid: MenuBarController.writingFrames.allSatisfy { $0.isValid },
-                allTemplate: MenuBarController.writingFrames.allSatisfy { $0.isTemplate },
-                stillHasTransform: MenuBarController.featherSVG(rotation: 0).contains("rotate"),
-                pivotsAtNib: MenuBarController.featherSVG(rotation: 7)
-                    .contains("rotate(7.00 3 21)"))
+        c.expect(BrandMark.master.slit >= 5.5, true, "the master's cuts stay open")
+        for (name, mark) in [("master", BrandMark.master), ("16 px", BrandMark.small)]
+            + BrandMark.State.allCases.map({ ("\($0) glyph", BrandMark.glyph($0)) }) {
+            c.expect(mark.lines.intersection(mark.dotPath).isEmpty, true, "\(name): the cuts never touch the dot")
         }
-        c.expect(f.still, true, "static feather renders")
-        c.expect(f.rotated, true, "rotated feather renders")
-        c.expect(f.count, 12, "a full stroke of frames")
-        c.expect(f.allValid, true, "all valid")
-        c.expect(f.allTemplate, true, "template, so the menu bar tints them light and dark")
-        c.expect(f.stillHasTransform, false, "no transform when still")
-        // Pivot at the nib, not the centre — a meetfacts turning about its middle
-        // reads as waving rather than writing.
-        c.expect(f.pivotsAtNib, true, "rotates about the nib")
+        // Recording has to read without its red: heavier, and the M opens wider.
+        let idle = BrandMark.glyph(.idle), recording = BrandMark.glyph(.recording)
+        c.expect(recording.stem > idle.stem && recording.slit > idle.slit, true, "recording is heavier and opens wider than idle")
+        c.expect(BrandMark.State(recording: false, transcribing: false), .idle, "nothing running: idle")
+        c.expect(BrandMark.State(recording: false, transcribing: true), .transcribing, "transcribing")
+        c.expect(BrandMark.State(recording: true, transcribing: false), .recording, "recording")
+        c.expect(BrandMark.State(recording: true, transcribing: true), .recording, "recording wins over transcribing")
+        c.expect(Set(BrandMark.State.allCases.map { MenuBarController.glyph($0).accessibilityDescription }).count,
+                 BrandMark.State.allCases.count, "each glyph tells VoiceOver its state")
+
+        // The bundle's Info.plist names what was written: the .icns always, and
+        // Assets.car exactly when actool made one (from this checkout, with Xcode).
+        let fm = FileManager.default
+        let resources = fm.temporaryDirectory.appendingPathComponent("meetfacts-selftest-\(UUID().uuidString)")
+        try? fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: resources) }
+        let keys = AppIcon.bundle(into: resources, binary: Bundle.main.executablePath ?? CommandLine.arguments[0],
+                                  minimumSystem: Bundle.main.infoDictionary?["LSMinimumSystemVersion"] as? String ?? "26.0")
+        c.expect(keys["CFBundleIconFile"], "meetfacts.icns", "the bundle names its .icns")
+        c.expect(fm.fileExists(atPath: resources.appendingPathComponent("meetfacts.icns").path), true, "and carries it")
+        c.expect(keys["CFBundleIconName"] == "Meetfacts",
+                 fm.fileExists(atPath: resources.appendingPathComponent("Assets.car").path),
+                 "it names the layered icon exactly when it carries Assets.car (\(keys["CFBundleIconName"] == nil ? "not here" : "here"))")
     }
 
     // MARK: - The licence gate
@@ -486,8 +513,8 @@ struct SelfTest: ParsableCommand {
                 problem, .refused(LicenceMessage.activationRefused),
                 "a 403 on activate is a refusal, not an outage")
             c.expect(
-                problem.message.contains("maximum number of Macs"), true,
-                "and the message covers the activation limit, which is the likely case")
+                problem.message.contains("ten Macs, which is the limit"), true,
+                "and the message names the ten-Mac limit, which is the likely case")
             c.expect(
                 problem.message.contains("Polar does not say which"), true,
                 "without asserting a cause a 403 cannot tell us")
@@ -1071,16 +1098,23 @@ struct SelfTest: ParsableCommand {
     ///
     /// Its own section because `SecItemAdd` blocks forever where there is no
     /// login keychain, and a hang in the middle of the suite takes every
-    /// later check with it. Run it with `selftest --only keychainVault` on a
-    /// Mac with a real login keychain.
+    /// later check with it. Run it with
+    /// `selftest --keychain --only keychainVault` on a Mac with a real login
+    /// keychain — `--only` alone still skips it, since naming a section is not
+    /// a statement about the machine it is running on.
     private func keychainVault(_ c: Checks) {
+        // Two separate gates, and both are needed. The flag stops a plain
+        // `selftest` reaching SecItemAdd at all; the keychain check stops an
+        // opted-in run failing four times on a session that has no login
+        // keychain to write to.
+        guard keychainOptIn("\nKeychainVault") else { return }
         guard SelfTest.hasLoginKeychain() else {
             // Skipped rather than failed. A session with no login keychain
             // cannot write one either — so these four checks used to report
             // four failures on every headless `make test`, and a suite that is
             // always red is a suite people stop reading.
             print("\nKeychainVault — skipped: needs a login keychain, and this session has none.")
-            print("  Run it on a Mac with one: meetfacts selftest --only keychainVault")
+            print("  Run it on a Mac with one: meetfacts selftest --keychain --only keychainVault")
             return
         }
         print("\nKeychainVault")
@@ -1121,6 +1155,26 @@ struct SelfTest: ParsableCommand {
                  "restarts on a crash, not on a clean exit")
     }
 
+    /// The bundle step refuses an Intel slice anywhere. A system tool ships
+    /// universal, so it stands in for a Sparkle that was copied unthinned.
+    private func arm64Only(_ c: Checks) throws {
+        print("\nInstall.nonArm64Binaries")
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-arch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try Data("<plist/>".utf8).write(to: tmp.appendingPathComponent("Info.plist"))
+        c.expect(Install.nonArm64Binaries(in: tmp), [], "a file that is not Mach-O is skipped")
+        // This binary is built for the host, so on Apple silicon it is arm64 alone.
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]),
+            to: tmp.appendingPathComponent("meetfacts"))
+        c.expect(Install.nonArm64Binaries(in: tmp), [], "an arm64-only binary passes")
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: "/usr/bin/true"), to: tmp.appendingPathComponent("true"))
+        c.expect(Install.nonArm64Binaries(in: tmp).count, 1, "a binary that is not arm64 alone is refused")
+    }
+
     private func installerOutput(_ c: Checks) {
         print("\nInstall.run")
         let installer = Install()
@@ -1147,6 +1201,89 @@ struct SelfTest: ParsableCommand {
         }
         c.expect(installer.run("/nonexistent-meetfacts-test", []).status, -1,
                  "reports failure to launch a tool")
+    }
+
+    /// What a signed bundle demands of whatever claims to be its next version,
+    /// and which certificate signs it. Sparkle installs an update whose
+    /// signature satisfies the installed copy's designated requirement, and
+    /// TCC keys the Microphone grant on it, so an identifier-only requirement
+    /// on a release build hands both to any code that claims the identifier.
+    private func codeSigning(_ c: Checks) {
+        print("\nInstall.designatedRequirement")
+        let identifier = "identifier \"com.meetfacts.Meetfacts\""
+        // Developer ID markers too: OU alone also admits the team's Apple
+        // Development certificates.
+        let team = "anchor apple generic"
+            + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+            + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            + " and certificate leaf[subject.OU] = \"5SB3S8ESR3\""
+        let sha1 = String(repeating: "A", count: 40)
+        // A SHA-1 is what a Developer ID is signed by; a name is what
+        // `bundle --identity` may still be handed.
+        for (identity, what) in [(sha1, "by SHA-1"), ("Developer ID Application: X (5SB3S8ESR3)", "by name")] {
+            let requirement = Install.designatedRequirement(identity: identity)
+            c.expect(requirement, "\(identifier) and \(team)",
+                     "a Developer ID \(what) pins the identifier, Developer ID and the team")
+            var compiled: SecRequirement?
+            c.expect(SecRequirementCreateWithString(requirement as CFString, [], &compiled), errSecSuccess,
+                     "and the requirement compiles")
+        }
+        c.expect(Install.designatedRequirement(identity: "meetfacts-dev"), identifier,
+                 "the self-signed dev certificate pins the identifier only, so grants survive rebuilds")
+        c.expect(Install.designatedRequirement(identity: "-"), identifier, "and so does ad-hoc")
+
+        print("\nInstall.developerIDs")
+        let old = String(repeating: "A", count: 40), new = String(repeating: "B", count: 40)
+        let duplicate = """
+              1) \(old) "Developer ID Application: Old Name (5SB3S8ESR3)"
+              2) \(old) "Developer ID Application: Old Name (5SB3S8ESR3)"
+            """
+        let listing = duplicate + """
+
+              3) \(new) "Developer ID Application: New Name (5SB3S8ESR3)"
+              4) \(String(repeating: "C", count: 40)) "Apple Development: Someone (RP4AXPC5H3)"
+              5) \(String(repeating: "D", count: 40)) "Developer ID Application: Other (OTHERTEAM1)"
+                 5 valid identities found
+            """
+        let found = Install.developerIDs(in: listing)
+        c.expect(found.map(\.id), [old, new], "one entry per certificate, our team's Developer IDs only")
+        c.expect(found.first?.name, "Developer ID Application: Old Name (5SB3S8ESR3)", "keeps the name for logs")
+
+        // Stands in for the keychain: old 2026-09-20, new 2026-10-09, and
+        // two that share a day. Anything else has no readable date.
+        let sameDay = Date(timeIntervalSince1970: 1_700_000_000)
+        let starts = [
+            old: Date(timeIntervalSince1970: 1_789_912_963), new: Date(timeIntervalSince1970: 1_791_533_783),
+            "E": sameDay, "F": sameDay,
+        ]
+        func choose(_ ids: [Install.SigningIdentity], _ override: String? = nil) -> String {
+            do {
+                return try Install.chooseDeveloperID(ids, override: override, notBefore: { starts[$0] })?.id
+                    ?? "fallback"
+            } catch {
+                return "error: \(error)"
+            }
+        }
+        func stops(_ result: String, listing ids: [Install.SigningIdentity]) -> Bool {
+            result.hasPrefix("error:") && ids.allSatisfy { result.contains($0.id) }
+        }
+        func identity(_ id: String) -> Install.SigningIdentity { .init(id: id, name: id) }
+        c.expect(choose(Install.developerIDs(in: duplicate)), old,
+                 "one certificate in two keychains is one identity, not an ambiguity")
+        c.expect(choose([]), "fallback", "none falls back to the development identity")
+        c.expect(choose(found), new, "of two distinct certificates the newest wins")
+        c.expect(choose(found.reversed()), new, "whatever order the keychain lists them in")
+        let undated = found + [identity("G")]
+        c.expect(stops(choose(undated), listing: undated), true,
+                 "a date that cannot be read stops and lists them rather than guess")
+        let tied = [identity("E"), identity("F")]
+        c.expect(stops(choose(tied), listing: tied), true, "so do two sharing the newest date")
+        c.expect(choose(tied + [found[0]]), old, "a shared date below the newest does not matter")
+        c.expect(choose(found, old.lowercased()), old, "DEVELOPER_ID_SHA1 picks one, in any case, even the older")
+        c.expect(choose(found, String(repeating: "D", count: 40)).hasPrefix("error:"), true,
+                 "DEVELOPER_ID_SHA1 of another team's certificate is an error")
+        c.expect(choose([found[0]], new).hasPrefix("error:"), true,
+                 "and so is one that is not in the keychain")
     }
 
     // MARK: -
@@ -1370,13 +1507,11 @@ struct SelfTest: ParsableCommand {
         c.expect(untitled.title, nil, "a reply without one still parses")
 
         print("\nSummarizer.engines — pinning Apple")
-        if #available(macOS 26.0, *) {
-            let pinned = Summarizer.engines(choice: Summarizer.appleChoice)
-            c.expect(pinned.count, 1, "pinned means pinned — no second engine to fall through to")
-            c.expect(
-                pinned.first?.name, AppleSummaryEngine().name,
-                "and the one engine is Apple's")
-        }
+        let pinned = Summarizer.engines(choice: Summarizer.appleChoice)
+        c.expect(pinned.count, 1, "pinned means pinned — no second engine to fall through to")
+        c.expect(
+            pinned.first?.name, AppleSummaryEngine().name,
+            "and the one engine is Apple's")
 
         print("\nMeetingSummary.ActionItem reminderID")
         let withReminder = try JSONDecoder().decode(
@@ -1393,14 +1528,12 @@ struct SelfTest: ParsableCommand {
         c.expect(
             Summarizer.engines(choice: "mlx-community/Qwen3-8B").first?.name.hasPrefix("oMLX"),
             true, "a model named in the config leads")
-        if #available(macOS 26.0, *) {
-            c.expect(
-                Summarizer.engines(choice: nil).first?.name, AppleSummaryEngine().name,
-                "with nothing chosen, the engine that needs no download leads")
-            c.expect(
-                Summarizer.engines(choice: "mlx-community/Qwen3-8B").count, 2,
-                "and the other is still a fallback rather than being dropped")
-        }
+        c.expect(
+            Summarizer.engines(choice: nil).first?.name, AppleSummaryEngine().name,
+            "with nothing chosen, the engine that needs no download leads")
+        c.expect(
+            Summarizer.engines(choice: "mlx-community/Qwen3-8B").count, 2,
+            "and the other is still a fallback rather than being dropped")
     }
 
     /// The trial clock and the licence on disk.
@@ -1440,27 +1573,36 @@ struct SelfTest: ParsableCommand {
         setenv("MEETFACTS_TRIAL", trialFile.path, 1)
         setenv("MEETFACTS_TRIAL_SERVICE", "com.meetfacts.Meetfacts.selftest", 1)
         defer {
-            Trial.erase()
+            if keychain { Trial.erase() }
             unsetenv("MEETFACTS_TRIAL")
             unsetenv("MEETFACTS_TRIAL_SERVICE")
         }
-        Trial.erase()
-        c.expect(Trial.started(), nil, "a Mac that has never run meetfacts has no trial")
+        // Everything in here goes through the keychain: `Trial` writes the start
+        // date to a keychain item as well as a file, which is the point of it.
+        var begun: Date?
+        if keychainOptIn("Trial storage") {
+            Trial.erase()
+            c.expect(Trial.started(), nil, "a Mac that has never run meetfacts has no trial")
 
-        let start = Trial.startIfNeeded()
-        c.expect(Trial.started() != nil, true, "opening the app starts it")
-        c.expect(
-            Trial.startIfNeeded(now: start.addingTimeInterval(86_400)), start,
-            "and opening it again does not restart it")
+            let started = Trial.startIfNeeded()
+            begun = started
+            c.expect(Trial.started() != nil, true, "opening the app starts it")
+            c.expect(
+                Trial.startIfNeeded(now: started.addingTimeInterval(86_400)), started,
+                "and opening it again does not restart it")
 
-        // The whole point of the keychain half: deleting the app takes the
-        // support file with it and must not buy another thirty days.
-        try? FileManager.default.removeItem(at: trialFile)
-        c.expect(
-            Trial.started(), start,
-            "deleting the app leaves the keychain record, so a reinstall is not a fresh trial")
-        c.expect(Trial.startIfNeeded(), start, "and the file is written back from it")
+            // The whole point of the keychain half: deleting the app takes the
+            // support file with it and must not buy another thirty days.
+            try? FileManager.default.removeItem(at: trialFile)
+            c.expect(
+                Trial.started(), started,
+                "deleting the app leaves the keychain record, so a reinstall is not a fresh trial")
+            c.expect(Trial.startIfNeeded(), started, "and the file is written back from it")
+        }
 
+        // The arithmetic needs no storage at all, so it runs either way, from a
+        // fixed start rather than whatever `startIfNeeded` just wrote.
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
         c.expect(Trial.daysLeft(from: start, now: start), 30, "day zero has the whole trial")
         c.expect(
             Trial.daysLeft(from: start, now: start.addingTimeInterval(29 * 86_400)), 1,
@@ -1520,42 +1662,47 @@ struct SelfTest: ParsableCommand {
             AudioDevices.isPlumbing(uid: "AppleUSBAudioEngine:Logitech", name: "Logitech StreamCam"),
             false, "so is a USB one")
 
-        print("\nOMLXKey")
-        let omlxDir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("meetfacts-omlx-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: omlxDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: omlxDir) }
-        let settings = omlxDir.appendingPathComponent("settings.json")
-        setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
-        setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
-        defer {
+        // `OMLXKey.store` is a keychain item too — that is how a typed key
+        // outranks the one in oMLX's own settings file.
+        if keychainOptIn("\nOMLXKey") {
+            print("\nOMLXKey")
+            let omlxDir = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("meetfacts-omlx-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: omlxDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: omlxDir) }
+            let settings = omlxDir.appendingPathComponent("settings.json")
+            setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
+            setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
+            defer {
+                OMLXKey.store(nil)
+                unsetenv("MEETFACTS_OMLX_SETTINGS")
+                unsetenv("MEETFACTS_OMLX_SERVICE")
+            }
             OMLXKey.store(nil)
-            unsetenv("MEETFACTS_OMLX_SETTINGS")
-            unsetenv("MEETFACTS_OMLX_SERVICE")
+
+            c.expect(OMLXKey.current, nil, "no file and no typed key is no key at all")
+            c.expect(OMLXKey.source, .none, "and nothing claims to be the source")
+
+            try Data(#"{"auth":{"api_key":"from-settings"}}"#.utf8).write(to: settings)
+            c.expect(OMLXKey.current, "from-settings", "oMLX's own settings supply it")
+            c.expect(OMLXKey.source, .omlxSettings, "and say so, since that is worth showing")
+
+            OMLXKey.store("typed-by-hand")
+            c.expect(
+                OMLXKey.current, "typed-by-hand",
+                "a key typed into Meetfacts wins — someone running oMLX elsewhere needs a way to say so")
+            c.expect(OMLXKey.source, .typed, "and that is reported as the source")
+            OMLXKey.store(nil)
+            c.expect(
+                OMLXKey.current, "from-settings", "clearing it falls back rather than to nothing")
+
+            // Every one of these is a reason to fall back quietly: the server may
+            // not want a key at all, and failing here would break a working setup.
+            try Data(#"{"auth":{}}"#.utf8).write(to: settings)
+            c.expect(OMLXKey.current, nil, "a settings file with no key is not an error")
+            try Data("not json".utf8).write(to: settings)
+            c.expect(OMLXKey.current, nil, "and neither is one that does not parse")
         }
-        OMLXKey.store(nil)
-
-        c.expect(OMLXKey.current, nil, "no file and no typed key is no key at all")
-        c.expect(OMLXKey.source, .none, "and nothing claims to be the source")
-
-        try Data(#"{"auth":{"api_key":"from-settings"}}"#.utf8).write(to: settings)
-        c.expect(OMLXKey.current, "from-settings", "oMLX's own settings supply it")
-        c.expect(OMLXKey.source, .omlxSettings, "and say so, since that is worth showing")
-
-        OMLXKey.store("typed-by-hand")
-        c.expect(
-            OMLXKey.current, "typed-by-hand",
-            "a key typed into Meetfacts wins — someone running oMLX elsewhere needs a way to say so")
-        c.expect(OMLXKey.source, .typed, "and that is reported as the source")
-        OMLXKey.store(nil)
-        c.expect(OMLXKey.current, "from-settings", "clearing it falls back rather than to nothing")
-
-        // Every one of these is a reason to fall back quietly: the server may
-        // not want a key at all, and failing here would break a working setup.
-        try Data(#"{"auth":{}}"#.utf8).write(to: settings)
-        c.expect(OMLXKey.current, nil, "a settings file with no key is not an error")
-        try Data("not json".utf8).write(to: settings)
-        c.expect(OMLXKey.current, nil, "and neither is one that does not parse")
 
         print("\nStudio.Theme")
         c.expect(Studio.Theme.named(nil).id, "amber", "no theme stored is the brand one")
@@ -1616,15 +1763,24 @@ struct SelfTest: ParsableCommand {
         // Every Pro feature routes through one predicate. Checking it here is
         // what makes "it is gated" a fact rather than a claim about call sites
         // nobody re-reads. Runs last, because it leaves this Mac unlicensed.
-        c.expect(
-            LicenceStore.entitlement(now: start.addingTimeInterval(40 * 86_400)), .free,
-            "past the trial with no licence, this Mac is free")
-        // Through the entitlement, because allowsPro reads the real clock and
-        // this Mac is inside its trial right now — which is the correct
-        // answer today and the wrong one to assert against.
-        c.expect(
-            LicenceStore.entitlement(now: start.addingTimeInterval(40 * 86_400)).allowsPro,
-            false, "and Pro is refused there")
+        //
+        // `LicenceStore.entitlement` defaults to the keychain vault and reads
+        // `Trial.started()`, so it needs both the keychain and the disposable
+        // trial the storage block above wrote. The same decision is asserted
+        // purely under `Entitlement` either way.
+        if let begun {
+            c.expect(
+                LicenceStore.entitlement(now: begun.addingTimeInterval(40 * 86_400)), .free,
+                "past the trial with no licence, this Mac is free")
+            // Through the entitlement, because allowsPro reads the real clock and
+            // this Mac is inside its trial right now — which is the correct
+            // answer today and the wrong one to assert against.
+            c.expect(
+                LicenceStore.entitlement(now: begun.addingTimeInterval(40 * 86_400)).allowsPro,
+                false, "and Pro is refused there")
+        } else {
+            print("LicenceStore.entitlement — skipped with Trial storage above, same reason.")
+        }
         c.expect(
             ProFeature.allCases.map(\.rawValue).sorted(),
             ["autoName", "autoSummary", "calendar", "meetingAlerts"],
@@ -2268,6 +2424,81 @@ struct SelfTest: ParsableCommand {
             do { _ = try SessionMeta.read(from: dir) } catch { refused = true }
             c.expect(refused, true, "refuses a track named \"\(bad)\"")
         }
+    }
+
+    /// The consent record has to reach meta.json from both writers: the clean
+    /// stop, and the rebuild after a crash, which knows only what is on disk.
+    private func consent(_ c: Checks) throws {
+        print("\nConsent")
+        c.expect(Consent.Language.preferred(["de-DE", "en-GB"]), .deSie, "a German Mac asks in Sie")
+        c.expect(Consent.Language.preferred(["fr-FR", "de-AT"]), .deSie, "the first language with wording wins")
+        c.expect(Consent.Language.preferred(["fr-FR", "ja"]), .en, "otherwise English")
+        // §4 word for word, so an accidental edit fails here; a deliberate one
+        // (D11) changes both.
+        let opening =
+            "Bevor wir anfangen: Ich würde unser Gespräch gern aufnehmen, damit ich es später als Text "
+            + "und Zusammenfassung nachlesen kann. Die Aufnahme bleibt bei mir und geht an niemanden weiter. "
+        c.expect(Consent.Language.deSie.question, opening + "Sind Sie damit einverstanden?", "wording: Sie")
+        c.expect(Consent.Language.deDu.question, opening + "Bist du einverstanden?", "wording: du")
+        c.expect(
+            Consent.Language.en.question,
+            "Before we start: I’d like to record this conversation so I can read it back later as text "
+                + "and a summary. The recording stays with me and isn’t shared with anyone. "
+                + "Is that all right with you?",
+            "wording: English")
+        c.expect(Consent.Language.deSie.afterStart, "Die Aufnahme läuft – sind alle einverstanden?", "wording: after start, Sie")
+        c.expect(Consent.Language.deDu.afterStart, "Die Aufnahme läuft – sind alle einverstanden?", "wording: after start, du")
+        c.expect(Consent.Language.en.afterStart, "We’re recording now – is everyone OK with that?", "wording: after start, English")
+
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-consent-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let agreed = Date(timeIntervalSince1970: 1_790_000_000)
+        let record = Consent.Record(confirmedAt: agreed, language: .deSie)
+
+        // Never started, so no device is opened; stop() still writes meta.json.
+        let session = try RecordingSession(root: root, consent: record)
+        c.expect(
+            FileManager.default.fileExists(
+                atPath: session.dir.appendingPathComponent(Consent.fileName).path), true,
+            "the record is on disk before any audio")
+        session.stop()
+        func consentIn(_ dir: URL) throws -> [String: String]? {
+            let meta = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: dir.appendingPathComponent("meta.json"))) as? [String: Any]
+            return meta?["consent"] as? [String: String]
+        }
+        let written = try consentIn(session.dir)
+        c.expect(
+            written?["confirmed_at"], ISO8601DateFormatter().string(from: agreed),
+            "meta.json: consent.confirmed_at")
+        c.expect(written?["language"], "de-Sie", "meta.json: consent.language")
+        c.expect(written?["wording"], Consent.Language.deSie.question, "meta.json: consent.wording")
+
+        // Interrupted mid-recording: audio, the record, no meta.json.
+        try FileManager.default.removeItem(at: session.dir.appendingPathComponent("meta.json"))
+        try Data(repeating: 7, count: 4096).write(to: session.dir.appendingPathComponent("mic.caf"))
+        TranscriptionCoordinator.recoverMeta(in: session.dir)
+        c.expect(try consentIn(session.dir), written, "a rebuilt meta.json keeps the consent")
+
+        // Switched off (owner, 2026-10-10): every start path passes no record,
+        // so no consent.json, and meta.json has no consent field from either writer.
+        let plain = try RecordingSession(root: root, consent: nil)
+        c.expect(
+            FileManager.default.fileExists(
+                atPath: plain.dir.appendingPathComponent(Consent.fileName).path), false,
+            "off: a session starts without a consent record")
+        plain.stop()
+        func metaHasConsent(_ dir: URL) throws -> Bool? {
+            let meta = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: dir.appendingPathComponent("meta.json"))) as? [String: Any]
+            return meta.map { $0["consent"] != nil }
+        }
+        c.expect(try metaHasConsent(plain.dir), false, "off: meta.json has no consent field")
+        try FileManager.default.removeItem(at: plain.dir.appendingPathComponent("meta.json"))
+        try Data(repeating: 7, count: 4096).write(to: plain.dir.appendingPathComponent("mic.caf"))
+        TranscriptionCoordinator.recoverMeta(in: plain.dir)
+        c.expect(try metaHasConsent(plain.dir), false, "off: a rebuilt meta.json has no consent field")
     }
 
     private func transcriptRendering(_ c: Checks) throws {

@@ -10,7 +10,18 @@ The [HoldFn concept](/Users/cweidhaus/DEV/meetfacts/design/application-assets/ho
 
 Use `#101315` for the base, `#1D2326` for popover/preview surfaces, `#293237` for elevated controls, `#F4F6F5` for primary text, and `#B5BEC2` for secondary text. HoldFn’s sage accent is `#B9D8C5`; use `#355B47` as its ink counterpart on light surfaces. System SF controls are 13 pt. Live preview is 14 pt with 20 pt line height, limited to two lines. Validate semantic foreground/background pairs in both appearances.
 
-The custom HoldFn mark should share Meetfacts’s construction discipline while remaining recognizably different: a compact bird profile with a decisive beak and open throat. Prepare a filled application icon and a simplified monochrome menu-bar template. Tiny sizes must retain recognition without color or a fragile outline. The existing Lucide bird is a placeholder identity, not the proposed final logo.
+The HoldFn mark, “The line continues”, is two lines of text and an ocean-blue caret where the text continues, built the way Chronato’s and Meetfacts’s marks are; the concept’s bird and P are obsolete. HoldFn’s own Branding/brand.md governs its construction, colours, icon and glyph. The menu-bar glyph is an 18 pt template image, an optical redraw that is never tinted, and its states differ by shape and weight so each reads without colour at 1x and 2x:
+
+| Glyph state | Shape |
+|---|---|
+| Idle | Two thin lines and a thin caret |
+| Listening (the key held) | The thin lines and a heavy caret |
+| Hands-free (the take locked open) | Listening, with a small lock badge |
+| Transcribing | Heavy lines and the heavy caret |
+| Model loading | Idle, with a small down-arrow badge |
+| Needs attention | The lines and a tall “!” in the caret’s place; the menu says what is missing |
+
+The caret always stays at least 2 pt below the upper line and never stands alone. A take outranks a problem, and a problem outranks a loading model.
 
 “Cinematic” means precise lighting, quiet depth, and motion driven by actual audio. Keep the working desktop dominant. No idle spectacle or decorative animation should compete with the text being written.
 

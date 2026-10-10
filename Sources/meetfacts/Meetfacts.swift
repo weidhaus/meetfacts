@@ -68,7 +68,7 @@ struct Run: ParsableCommand {
 
         // One menu bar, one recorder. Double-clicking the app while the
         // LaunchAgent copy is already running used to start a second one: two
-        // feathers in the menu bar, and two CoreAudio process taps created the
+        // Ms in the menu bar, and two CoreAudio process taps created the
         // moment either started recording, which reconfigures the audio HAL
         // twice and stalls it audibly.
         if let running = Self.otherRunningInstance() {
@@ -100,11 +100,6 @@ struct Run: ParsableCommand {
         // Checks the feed on its own schedule; Sparkle asks permission before
         // the first one, so nothing reaches the network unannounced.
         Updater.shared.start()
-
-        // Rasterise the recording animation now, not on the first press of
-        // record. As a lazy static it cost ~60ms of main-thread work at the
-        // exact moment the app has to feel instant.
-        MenuBarController.warmWritingFrames()
 
         let controller = AppController(root: root)
 
@@ -144,7 +139,7 @@ struct NotifyCommand: ParsableCommand {
         // Report what is actually true rather than inferring it. The old
         // version decided from Bundle.main.bundleIdentifier, which is set even
         // for the bare binary because the plist is linked into it — so it
-        // promised meetfacts's feather and then delivered Script Editor's.
+        // promised meetfacts's icon and then delivered Script Editor's.
         guard Notifications.isBundled else {
             print("✗ this is the bare binary — a notification from here wears the generic script icon")
             print()
@@ -176,7 +171,7 @@ struct NotifyCommand: ParsableCommand {
                 "Not recording yet.",
                 Notifications.Meeting.category
             )
-            : ("Meetfacts — test", "If this shows a feather, the icon is right.", nil as String?)
+            : ("Meetfacts — test", "If this shows the M with the amber dot, the icon is right.", nil as String?)
 
         if let error = Notifications.postBlocking(title: title, body: body, category: category) {
             // Expected, and not a fault in the setting. UserNotifications
@@ -197,7 +192,7 @@ struct NotifyCommand: ParsableCommand {
             notifyViaAppleScriptForTest()
             return
         }
-        print("✓ posted — expect meetfacts's feather")
+        print("✓ posted — expect meetfacts's icon, the M with the amber dot")
     }
 }
 
@@ -488,6 +483,8 @@ final class AppController {
     /// Notices a meeting starting and nudges once, so a call is never
     /// discovered to have gone unrecorded only after it ends.
     private let meetingWatcher = MeetingWatcher()
+    /// Asks the others before every recording while `Consent.isEnabled` (D12).
+    private let consent = ConsentPanel()
     private var ticker: Timer?
     /// A start is in flight: not recording yet, and not idle either.
     private var starting = false
@@ -514,8 +511,8 @@ final class AppController {
         // The notification's Start Recording button lands here.
         Notifications.onAction { [weak self] identifier in
             guard identifier == Notifications.Meeting.startRecording else { return }
-            guard let self, self.session == nil else { return }
-            self.startSession()
+            guard let self, self.session == nil, !self.starting else { return }
+            self.askThenStart()
         }
         watchForMeetings()
 
@@ -583,10 +580,18 @@ final class AppController {
         // during it must not open a second tap on the same devices.
         guard !starting else { return }
         if session == nil {
-            startSession()
+            askThenStart()
         } else {
             stopSession()
         }
+    }
+
+    /// The menu and the meeting notification both land here; nothing else
+    /// starts a recording. With the consent step off it starts straight away
+    /// and the session carries no consent record.
+    private func askThenStart() {
+        guard Consent.isEnabled else { return startSession(consent: nil) }
+        consent.ask { [weak self] record in self?.startSession(consent: record) }
     }
 
     /// Begin a recording without blocking the main thread.
@@ -602,7 +607,7 @@ final class AppController {
     /// So the work happens off the main actor and the menu stays alive. It
     /// still cannot make a wedged HAL return, but the app is no longer part of
     /// the casualty.
-    private func startSession() {
+    private func startSession(consent record: Consent.Record?) {
         starting = true
         menuBar.updateStarting(true)
         let root = self.root
@@ -625,8 +630,14 @@ final class AppController {
         Task { [weak self] in
             let outcome: Result<RecordingSession, Error> = await Task.detached {
                 do {
-                    let session = try RecordingSession(root: root)
-                    try session.start()
+                    let session = try RecordingSession(root: root, consent: record)
+                    do {
+                        try session.start()
+                    } catch {
+                        // Nothing was recorded; don't leave an empty row in Sessions.
+                        try? FileManager.default.removeItem(at: session.dir)
+                        throw error
+                    }
                     return .success(session)
                 } catch {
                     return .failure(error)
@@ -642,6 +653,7 @@ final class AppController {
                 FileHandle.standardError.write(Data(
                     "● recording → \(newSession.dir.path)\n".utf8))
                 self.menuBar.update(recording: true, elapsed: "0:00")
+                self.consent.recordingStarted()
                 self.ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
                     [weak self] _ in
                     MainActor.assumeIsolated { self?.tick() }
@@ -649,6 +661,7 @@ final class AppController {
             case .failure(let error):
                 FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
                 notifyUser(title: "Meetfacts — recording failed", body: "\(error)")
+                self.consent.close()
                 self.menuBar.update(recording: false, elapsed: nil)
             }
         }
@@ -662,6 +675,7 @@ final class AppController {
             "○ stopped · \(elapsed) · \(session.dir.path)\n".utf8
         ))
         self.session = nil
+        consent.close()
         ticker?.invalidate()
         ticker = nil
         menuBar.update(recording: false, elapsed: nil)
@@ -675,16 +689,18 @@ final class AppController {
     private func showTranscription(_ status: TranscriptionCoordinator.Status) {
         switch status {
         case .idle:
-            menuBar.updateTranscription(nil)
+            menuBar.updateTranscription(nil, transcribing: false)
         case .preparingModel(let downloading):
             menuBar.updateTranscription(
-                downloading ? "downloading speech model (~480 MB)…" : "loading speech model…")
+                downloading ? "downloading speech model (~480 MB)…" : "loading speech model…",
+                transcribing: true)
         case .transcribing(let name, let queued):
             menuBar.updateTranscription(
-                queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"
+                queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)",
+                transcribing: true
             )
         case .failed(let name):
-            menuBar.updateTranscription("transcription failed · \(name)")
+            menuBar.updateTranscription("transcription failed · \(name)", transcribing: false)
         }
     }
 

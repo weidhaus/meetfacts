@@ -1,0 +1,36 @@
+# AGENTS.md
+
+Instructions for agents working in this repository.
+
+## Done means the ref is on a remote
+
+A commit that exists only on the machine that made it does not exist. Agent
+workspaces are ephemeral and local clones are not visible to CI, to a reviewer, or
+to anyone else on this project.
+
+- **Push before you close.** No issue moves to `done` or `in_review` on the strength
+  of a local commit. Push the branch, or open the PR, first.
+- **Cite a ref a third party can open.** A completion comment must name a PR link or
+  an `owner/repo@sha` that resolves on the remote. A bare short SHA is not evidence.
+- **Verify the push landed, do not assume it.** A clean `git push` exit is not proof.
+  Run `git ls-remote origin <branch>` (or the correct remote name — in this repo
+  `origin` may not be the remote you publish to) and confirm the SHA it prints is the
+  one you are about to cite.
+- **Check which remote.** Run `git remote -v` before you push. This repo has more
+  than one remote and the publishing remote is not always `origin`.
+- **A review may not sign off on a commit it cannot fetch from the publishing
+  remote.** Re-running the tests is not enough. If you cannot `git fetch` the commit
+  you are reviewing, the review has nothing durable to attach to — say so and send it
+  back instead of approving.
+
+If you cannot push — no credentials, no network, protected branch — the issue is
+`blocked`, not `done`. Name the owner and the exact action that unblocks it.
+
+### Why this rule exists
+
+In September 2026 nine issues across these repositories were marked `done` or
+`in_review` citing commits that were on no remote. Every one of those commits had
+been written, tested, and reviewed; the branches were simply never pushed. Two of
+them carried security fixes that therefore never reached CI or a release build, and
+one review signed off on a commit no third party could fetch. Nothing had to be
+rebuilt — but nobody could tell that without going to the machine that made them.

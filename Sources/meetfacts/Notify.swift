@@ -5,7 +5,7 @@ import UserNotifications
 /// User-visible notification.
 ///
 /// A notification carries the icon of whatever posted it, so this is entirely
-/// about identity. UserNotifications posts as meetfacts and shows meetfacts's feather;
+/// about identity. UserNotifications posts as meetfacts and shows meetfacts's icon;
 /// the AppleScript fallback posts as Script Editor and shows its icon — the
 /// blank badge that kept turning up.
 enum Notifications {
@@ -143,7 +143,9 @@ enum Notifications {
                     UNNotificationAction(
                         identifier: Meeting.startRecording,
                         title: "Start Recording",
-                        options: [])
+                        // When the consent step is on, brings Meetfacts forward,
+                        // so the consent panel it opens is key and takes Return and Esc.
+                        options: Consent.isEnabled ? [.foreground] : [])
                 ],
                 intentIdentifiers: [],
                 options: [])

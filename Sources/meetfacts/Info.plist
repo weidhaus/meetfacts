@@ -13,7 +13,7 @@
 	<key>CFBundleVersion</key>
 	<string>9</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>15.0</string>
+	<string>26.0</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Meetfacts records system audio (the other side of your meetings) so you can transcribe them later. Audio never leaves this Mac.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>

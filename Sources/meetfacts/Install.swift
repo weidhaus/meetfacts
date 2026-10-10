@@ -1,5 +1,7 @@
 import ArgumentParser
+import CryptoKit
 import Foundation
+import Security
 
 /// Manage meetfacts's LaunchAgent so the daemon starts at login.
 ///
@@ -245,13 +247,42 @@ extension Install {
         identity != "-" && !identity.hasSuffix("-dev")
     }
 
+    /// Our Apple team. Every certificate Apple issues us carries it as the
+    /// leaf's OU, whatever name the certificate is under.
+    static let teamID = "5SB3S8ESR3"
+
+    /// The designated requirement a bundle signed with `identity` gets.
+    ///
+    /// The identifier alone only for ad-hoc and the self-signed "-dev"
+    /// certificate — the same split as `usesTimestamp`: neither has an Apple
+    /// certificate to pin, and a development build needs its Privacy grants to
+    /// survive a rebuild. A real certificate also pins Apple's anchor and our
+    /// team. Without that, any code that merely claims this identifier
+    /// satisfies the requirement — and the requirement is what Sparkle checks
+    /// an update against and what TCC keys the Microphone grant on. An install
+    /// signed with the identifier alone still accepts this: same identifier,
+    /// which is all its requirement asks for.
+    ///
+    /// The real-certificate form is codesign's own Developer ID requirement,
+    /// the one the nested Sparkle code gets by default: the two marker fields
+    /// keep out the team's Apple Development certificates, which also carry
+    /// our OU and are far easier to come by than the Developer ID key.
+    static func designatedRequirement(identity: String) -> String {
+        let pinned = "identifier \"\(label)\""
+        guard usesTimestamp(identity: identity) else { return pinned }
+        return "\(pinned) and anchor apple generic"
+            + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+            + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            + " and certificate leaf[subject.OU] = \"\(teamID)\""
+    }
+
     /// Install the wrapper the LaunchAgent runs, signed for this machine.
     func installAppBundle(binary: String) throws -> String {
         let exe = appBundleURL.appendingPathComponent("Contents/MacOS/meetfacts")
         guard URL(fileURLWithPath: binary).standardizedFileURL != exe.standardizedFileURL else {
             return exe.path
         }
-        try makeAppBundle(binary: binary, destination: appBundleURL, identity: signingIdentity())
+        try makeAppBundle(binary: binary, destination: appBundleURL, identity: signingIdentity().id)
         return exe.path
     }
 
@@ -289,7 +320,15 @@ extension Install {
         try fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
         let destination = frameworks.appendingPathComponent("Sparkle.framework", isDirectory: true)
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
-        try fm.copyItem(at: source, to: destination)
+        // Sparkle ships universal; ditto keeps the framework's symlinks and
+        // drops the Intel slices, before anything below signs it.
+        let copied = run(
+            "/usr/bin/ditto", ["--arch", "arm64", source.path, destination.path])
+        guard copied.status == 0 else {
+            FileHandle.standardError.write(Data(
+                "ditto could not copy Sparkle.framework:\n\(copied.stderr)\n".utf8))
+            throw ExitCode(1)
+        }
 
         // @executable_path rather than @loader_path: the executable is what
         // moves into Contents/MacOS, and Frameworks is its sibling.
@@ -385,19 +424,19 @@ extension Install {
         info["CFBundleExecutable"] = "meetfacts"
         info["CFBundlePackageType"] = "APPL"
         info["LSUIElement"] = true
-        // Generated from the same feather as the menu bar, so there is still no
-        // resource to ship alongside the binary.
-        if let icon = AppIcon.write(into: resources) {
-            info["CFBundleIconFile"] = icon
-        }
+        // Drawn from the same mark as the menu bar (BrandMark), so a bare binary
+        // needs no resource beside it; built from a checkout, the layered
+        // Assets.car comes too.
+        info.merge(AppIcon.bundle(into: resources, binary: binary,
+                                  minimumSystem: info["LSMinimumSystemVersion"] as? String ?? "26.0")) { $1 }
 
         let plist = try PropertyListSerialization.data(
             fromPropertyList: info, format: .xml, options: 0)
         try plist.write(to: staging.appendingPathComponent("Contents/Info.plist"), options: .atomic)
 
-        // Prefer the same certificate the installer signs with; fall back to
-        // ad-hoc. Either way the designated requirement is pinned to the
-        // identifier, so a reinstall is not "new code" to TCC.
+        // The designated requirement always pins the identifier, so a
+        // reinstall is not "new code" to TCC; a real certificate also pins our
+        // team (see designatedRequirement).
         // --options runtime is not optional here. Notarization rejects a
         // bundle without the hardened runtime, and this one had flags=0x0
         // while the bare binary the installer signs had 0x10000 — so the
@@ -412,7 +451,7 @@ extension Install {
             "--options", "runtime",
             "--sign", identity,
             "--identifier", Self.label,
-            "--requirements", "=designated => identifier \"\(Self.label)\"",
+            "--requirements", "=designated => \(Self.designatedRequirement(identity: identity))",
         ]
         arguments.append(Self.usesTimestamp(identity: identity) ? "--timestamp" : "--timestamp=none")
         arguments.append(staging.path)
@@ -426,6 +465,14 @@ extension Install {
             Bundle(url: staging)?.bundleIdentifier == Self.label
         else {
             FileHandle.standardError.write(Data("staged bundle failed verification\n".utf8))
+            throw ExitCode(1)
+        }
+        // Apple silicon only: one Intel slice anywhere and Finder calls the
+        // app Universal and offers to open it using Rosetta.
+        let foreign = Self.nonArm64Binaries(in: staging)
+        guard foreign.isEmpty else {
+            FileHandle.standardError.write(Data(
+                "not arm64 only:\n\(foreign.joined(separator: "\n"))\n".utf8))
             throw ExitCode(1)
         }
 
@@ -448,40 +495,160 @@ extension Install {
         return destination
     }
 
-    /// The self-signed identity if present, else ad-hoc.
-    func defaultSigningIdentity() -> String { signingIdentity() }
+    /// What codesign is given — a SHA-1, a name or "-" — and what a person
+    /// reads in the output.
+    struct SigningIdentity: Equatable {
+        let id: String
+        let name: String
+    }
 
-    private func signingIdentity() -> String {
+    /// Every Mach-O under `directory` that is anything but arm64 alone, as
+    /// "path: archs". Files lipo cannot read are not Mach-O and are skipped.
+    static func nonArm64Binaries(in directory: URL) -> [String] {
+        let files = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+        var foreign: [String] = []
+        while let file = files?.nextObject() as? URL {
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+            else { continue }
+            let lipo = Process()
+            lipo.executableURL = URL(fileURLWithPath: "/usr/bin/lipo")
+            lipo.arguments = ["-archs", file.path]
+            let out = Pipe()
+            lipo.standardOutput = out
+            lipo.standardError = FileHandle.nullDevice
+            guard (try? lipo.run()) != nil else { return ["\(file.path): lipo did not start"] }
+            let archs = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            lipo.waitUntilExit()
+            if lipo.terminationStatus == 0, archs != "arm64" { foreign.append("\(file.path): \(archs)") }
+        }
+        return foreign
+    }
+
+    struct SigningError: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// Our newest Developer ID, else the self-signed identity, else ad-hoc.
+    func defaultSigningIdentity() throws -> SigningIdentity { try signingIdentity() }
+
+    private func signingIdentity() throws -> SigningIdentity {
         // A Developer ID first, and not merely for tidiness. The bundle
         // embeds Sparkle.framework, and the hardened runtime's library
         // validation refuses to load a framework whose Team ID differs from
         // the process's. A self-signed certificate has no Team ID at all, so
         // a bundle signed with one cannot load its own framework — dyld
         // rejects it with "different Team IDs" before main() runs.
-        if let identity = Self.developerIDIdentity() { return identity }
+        if let identity = try Self.chooseDeveloperID(
+            Self.developerIDs(in: Self.findIdentities()),
+            override: ProcessInfo.processInfo.environment["DEVELOPER_ID_SHA1"])
+        {
+            return identity
+        }
         let found = run("/usr/bin/security", ["find-certificate", "-c", "meetfacts-dev"])
-        return found.status == 0 ? "meetfacts-dev" : "-"
+        return found.status == 0
+            ? SigningIdentity(id: "meetfacts-dev", name: "meetfacts-dev")
+            : SigningIdentity(id: "-", name: "ad-hoc")
     }
 
-    /// The first Developer ID Application identity in the keychain, if any.
-    static func developerIDIdentity() -> String? {
+    /// `security find-identity -v -p codesigning`, or "" if it cannot run.
+    private static func findIdentities() -> String {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/security")
         task.arguments = ["find-identity", "-v", "-p", "codesigning"]
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
-        guard (try? task.run()) != nil else { return nil }
+        guard (try? task.run()) != nil else { return "" }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
-        for line in text.split(separator: "\n") where line.contains("Developer ID Application") {
-            // The name sits between the only pair of quotes on the line.
-            guard let open = line.firstIndex(of: "\""),
-                let close = line.lastIndex(of: "\""), open < close
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    /// Our team's Developer ID Application identities in `find-identity`
+    /// output, once per certificate.
+    ///
+    /// Once per certificate, not per line: the same certificate in two
+    /// keychains (login and System) is listed twice. Keyed and signed by
+    /// SHA-1, not by name: a name stops naming one certificate the day a
+    /// second is issued, and taking the first match would quietly sign with
+    /// whichever the keychain happened to list first.
+    static func developerIDs(in output: String) -> [SigningIdentity] {
+        var found: [SigningIdentity] = []
+        for line in output.split(separator: "\n") {
+            guard
+                let match = line.wholeMatch(
+                    of: /\s*\d+\) ([0-9A-F]{40}) "(Developer ID Application: .+)"/),
+                match.2.hasSuffix("(\(teamID))"),
+                !found.contains(where: { $0.id == match.1 })
             else { continue }
-            return String(line[line.index(after: open)..<close])
+            found.append(SigningIdentity(id: String(match.1), name: String(match.2)))
         }
-        return nil
+        return found
+    }
+
+    /// The Developer ID to sign with: the only one there is, else the one
+    /// `override` (DEVELOPER_ID_SHA1) names, else the newest certificate
+    /// (latest notBefore) — several are all our team's, a renewal or a new
+    /// name. nil when there is none, so the caller falls back to a
+    /// development identity. Dates that cannot be read or that do not single
+    /// out the newest are an error rather than a guess — a guess is how the
+    /// wrong certificate ships.
+    static func chooseDeveloperID(
+        _ found: [SigningIdentity], override: String?,
+        notBefore: (String) -> Date? = certificateStart(sha1:)
+    ) throws -> SigningIdentity? {
+        let listing = found.isEmpty
+            ? "  (none)" : found.map { "  \($0.id)  \($0.name)" }.joined(separator: "\n")
+        if let override, !override.isEmpty {
+            guard let chosen = found.first(where: { $0.id == override.uppercased() }) else {
+                throw SigningError(description: """
+                    DEVELOPER_ID_SHA1=\(override) is not a Developer ID of team \(teamID) \
+                    in the keychain. Found:
+                    \(listing)
+                    """)
+            }
+            return chosen
+        }
+        guard found.count > 1 else { return found.first }
+        let starts = found.map { notBefore($0.id) }
+        guard !starts.contains(nil), let newest = starts.compactMap({ $0 }).max(),
+            starts.filter({ $0 == newest }).count == 1,
+            let index = starts.firstIndex(of: newest)
+        else {
+            throw SigningError(description: """
+                \(found.count) Developer ID identities of team \(teamID) in the keychain \
+                and their dates do not tell them apart; set DEVELOPER_ID_SHA1 to the one to sign with:
+                \(listing)
+                """)
+        }
+        let chosen = found[index]
+        FileHandle.standardError.write(Data("""
+            using the newest of \(found.count) Developer ID identities: \(chosen.id) \(chosen.name) \
+            (set DEVELOPER_ID_SHA1 to choose another)
+
+            """.utf8))
+        return chosen
+    }
+
+    /// notBefore of the keychain certificate with this SHA-1, or nil when it
+    /// cannot be read.
+    static func certificateStart(sha1: String) -> Date? {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassCertificate, kSecMatchLimit: kSecMatchLimitAll, kSecReturnRef: true,
+        ]
+        var result: CFTypeRef?
+        let oid = kSecOIDX509V1ValidityNotBefore
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+            let certificate = (result as? [SecCertificate])?.first(where: {
+                Insecure.SHA1.hash(data: SecCertificateCopyData($0) as Data)
+                    .map { String(format: "%02X", $0) }.joined() == sha1
+            }),
+            let values = SecCertificateCopyValues(certificate, [oid] as CFArray, nil) as? [CFString: Any],
+            let field = values[oid] as? [CFString: Any],
+            let seconds = field[kSecPropertyKeyValue] as? NSNumber
+        else { return nil }
+        return Date(timeIntervalSinceReferenceDate: seconds.doubleValue)
     }
 }

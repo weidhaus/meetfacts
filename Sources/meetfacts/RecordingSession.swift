@@ -25,8 +25,8 @@ final class RecordingSession: @unchecked Sendable {
     }()
 
     /// Create the session folder under `root` (yyyy.MM.dd-HHmm, suffixed on
-    /// collision) without starting capture yet.
-    init(root: URL) throws {
+    /// collision) holding the consent record, if any, without starting capture yet.
+    init(root: URL, consent: Consent.Record?) throws {
         let base = Self.folderFormat.string(from: startedAt)
         var candidate = root.appendingPathComponent(base, isDirectory: true)
         var n = 2
@@ -36,6 +36,11 @@ final class RecordingSession: @unchecked Sendable {
         }
         try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
         dir = candidate
+        // When there is a record: written before any audio, and fatal if the write fails.
+        if let consent {
+            try JSONSerialization.data(withJSONObject: consent.json, options: [.prettyPrinted, .sortedKeys])
+                .write(to: dir.appendingPathComponent(Consent.fileName), options: .atomic)
+        }
     }
 
     /// Start both tracks. If the mic fails after the system tap started, the
@@ -100,7 +105,7 @@ final class RecordingSession: @unchecked Sendable {
         let systemStart = system.firstBufferAt ?? startedAt
         let earliest = min(micStart, systemStart)
 
-        let meta: [String: Any] = [
+        var meta: [String: Any] = [
             "started": iso.string(from: startedAt),
             "ended": iso.string(from: ended),
             "duration_seconds": Int(ended.timeIntervalSince(startedAt)),
@@ -110,6 +115,7 @@ final class RecordingSession: @unchecked Sendable {
                 "system": Int(systemStart.timeIntervalSince(earliest) * 1000),
             ],
         ]
+        meta["consent"] = Consent.stored(in: dir)
         if let data = try? JSONSerialization.data(
             withJSONObject: meta,
             options: [.prettyPrinted, .sortedKeys]
