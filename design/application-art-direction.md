@@ -80,7 +80,7 @@ The icons use Chronato's recipe: the graphite tile, the mark in white into satin
 
 Use a separate path for the tiny menu-bar glyph and the large app icon. Apple’s current layered-icon workflow uses square, unmasked artwork and system-applied treatments; keep the recognisable silhouette across its appearances. [Apple app-icon guidance](https://developer.apple.com/design/human-interface-guidelines/app-icons)
 
-Meetfacts ships both. The .app always carries the `.icns` it draws at install time. Built from a checkout with Xcode, it also carries `Assets.car`, compiled by actool from the Icon Composer document `Branding/Meetfacts.icon`. A release bundle refuses to build without it. Compatibility on the minimum system (macOS 15) still has to be checked on a macOS 15 Mac; see Files in [Branding/brand.md](../Branding/brand.md). HoldFn bundles its own `HoldFn.icon` the same way. [Icon Composer documentation](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)
+Meetfacts ships both. The .app always carries the `.icns` it draws at install time. Built from a checkout with Xcode, it also carries `Assets.car`, compiled by actool from the Icon Composer document `Branding/Meetfacts.icon`. A release bundle refuses to build without it. HoldFn bundles its own `HoldFn.icon` the same way. [Icon Composer documentation](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)
 
 ## 3. Shared visual system
 

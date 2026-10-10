@@ -428,7 +428,7 @@ extension Install {
         // needs no resource beside it; built from a checkout, the layered
         // Assets.car comes too.
         info.merge(AppIcon.bundle(into: resources, binary: binary,
-                                  minimumSystem: info["LSMinimumSystemVersion"] as? String ?? "15.0")) { $1 }
+                                  minimumSystem: info["LSMinimumSystemVersion"] as? String ?? "26.0")) { $1 }
 
         let plist = try PropertyListSerialization.data(
             fromPropertyList: info, format: .xml, options: 0)
