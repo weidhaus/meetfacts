@@ -61,6 +61,20 @@ enum LicenceOutcome: String, Codable, Equatable {
 /// not tamper-proof, and deliberately so: nothing stored on a machine
 /// somebody owns is a defence, and the one worth having is the server check.
 /// Spending more here would buy nothing and cost a support burden.
+///
+/// **Two rules when you change these fields.** A record already on a customer's
+/// Mac was written by an older build, and if this build cannot decode it the
+/// record reads as absent: Pro off, pane says not activated, and re-activating
+/// spends another activation against the key's limit.
+///
+/// 1. Every new field is `Optional`, or gets a default through a custom
+///    `init(from:)`. `decode` throws `.keyNotFound` for an absent required key,
+///    `LicenceEnvelope.open` swallows that and returns nil.
+/// 2. Renames go through `CodingKeys`, keeping the old wire name. Renaming the
+///    wire key itself is the same failure as adding a required one.
+///
+/// Sealing over the stored bytes (WEI-90) means the *checksum* no longer breaks
+/// on any field change. The *decode* still does, for those two cases.
 struct LicenceRecord: Codable, Equatable {
     /// The key the user pasted. Needed on every validate.
     var key: String
@@ -123,12 +137,12 @@ struct LicenceRecord: Codable, Equatable {
     /// Mac's real name — which is usually their own name, and which would make
     /// the one screen whose job is disclosure accuracy inaccurate.
     ///
-    /// Optional so that a record written before this field existed still opens.
-    /// `LicenceEnvelope` checksums the encoded record, and a `String` with a
-    /// default would re-encode with a key the checksum was never taken over —
-    /// failing the seal and dropping a paying customer to the free tier. A nil
-    /// optional encodes to nothing, so the old bytes still verify; the pane
-    /// falls back to this Mac's name for those.
+    /// Optional so that a record written before this field existed still opens,
+    /// per rule 1 above — and still load-bearing, for the decode rather than the
+    /// seal. Make it a non-optional `String` and `decode` throws `.keyNotFound`
+    /// on every record written before the field existed, `open` returns nil, and
+    /// a paying customer lands on the free tier after an update. The pane falls
+    /// back to this Mac's name when it is nil.
     var label: String?
 }
 
