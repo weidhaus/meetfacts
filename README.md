@@ -260,6 +260,10 @@ Foundation's behaviour, not meetfacts's. So `selftest` stands up two throwaway
 HTTP servers on loopback, points the engine at one, has it answer `301`, `302`,
 `303`, `307` and `308` naming the other, and requires the second server to have
 received nothing at all — no request, no transcript, no `Authorization` header.
+One of those is deliberately repeated without clearing Foundation's cache,
+because a `301` is cacheable: a redirect that comes back out of the cache is
+refused in exactly the same way, and a cache hit means the request never left
+the Mac at all.
 It then drives the identical redirect through `URLSession.shared`, which *does*
 follow it, so the check can still fail: go back to the shared session and the
 "received nothing" assertions break instead of quietly passing.
