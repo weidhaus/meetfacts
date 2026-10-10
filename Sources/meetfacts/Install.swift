@@ -320,7 +320,15 @@ extension Install {
         try fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
         let destination = frameworks.appendingPathComponent("Sparkle.framework", isDirectory: true)
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
-        try fm.copyItem(at: source, to: destination)
+        // Sparkle ships universal; ditto keeps the framework's symlinks and
+        // drops the Intel slices, before anything below signs it.
+        let copied = run(
+            "/usr/bin/ditto", ["--arch", "arm64", source.path, destination.path])
+        guard copied.status == 0 else {
+            FileHandle.standardError.write(Data(
+                "ditto could not copy Sparkle.framework:\n\(copied.stderr)\n".utf8))
+            throw ExitCode(1)
+        }
 
         // @executable_path rather than @loader_path: the executable is what
         // moves into Contents/MacOS, and Frameworks is its sibling.
@@ -459,6 +467,14 @@ extension Install {
             FileHandle.standardError.write(Data("staged bundle failed verification\n".utf8))
             throw ExitCode(1)
         }
+        // Apple silicon only: one Intel slice anywhere and Finder calls the
+        // app Universal and offers to open it using Rosetta.
+        let foreign = Self.nonArm64Binaries(in: staging)
+        guard foreign.isEmpty else {
+            FileHandle.standardError.write(Data(
+                "not arm64 only:\n\(foreign.joined(separator: "\n"))\n".utf8))
+            throw ExitCode(1)
+        }
 
         if fm.fileExists(atPath: destination.path) {
             _ = try fm.replaceItemAt(destination, withItemAt: staging)
@@ -484,6 +500,30 @@ extension Install {
     struct SigningIdentity: Equatable {
         let id: String
         let name: String
+    }
+
+    /// Every Mach-O under `directory` that is anything but arm64 alone, as
+    /// "path: archs". Files lipo cannot read are not Mach-O and are skipped.
+    static func nonArm64Binaries(in directory: URL) -> [String] {
+        let files = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+        var foreign: [String] = []
+        while let file = files?.nextObject() as? URL {
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+            else { continue }
+            let lipo = Process()
+            lipo.executableURL = URL(fileURLWithPath: "/usr/bin/lipo")
+            lipo.arguments = ["-archs", file.path]
+            let out = Pipe()
+            lipo.standardOutput = out
+            lipo.standardError = FileHandle.nullDevice
+            guard (try? lipo.run()) != nil else { return ["\(file.path): lipo did not start"] }
+            let archs = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            lipo.waitUntilExit()
+            if lipo.terminationStatus == 0, archs != "arm64" { foreign.append("\(file.path): \(archs)") }
+        }
+        return foreign
     }
 
     struct SigningError: Error, CustomStringConvertible {

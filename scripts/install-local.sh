@@ -38,7 +38,7 @@ dim()  { printf '\033[2m%s\033[0m\n' "$1"; }
 red()  { printf '\033[31m%s\033[0m\n' "$1" >&2; }
 
 bold "→ building $NAME"
-(cd "$REPO" && swift build -c release)
+(cd "$REPO" && swift build -c release --arch arm64)
 [ -x "$BIN" ] || { red "no binary at $BIN"; exit 1; }
 
 # Sign before installing, if an identity exists.
