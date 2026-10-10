@@ -78,6 +78,7 @@ struct SelfTest: ParsableCommand {
             ("responsibleProcess", responsibleProcess),
             ("installerOutput", installerOutput),
             ("codeSigning", codeSigning),
+            ("releaseGate", releaseGate),
             ("arm64Only", arm64Only),
             ("loginItemPlist", loginItemPlist),
             ("licence", licenceGate),
@@ -457,6 +458,101 @@ struct SelfTest: ParsableCommand {
             key: SelfTest.testKey, activationID: "ACT-0001", validation: validation,
             label: "Test Mac", now: now)
     }
+
+    // MARK: - The release gate
+
+    /// The two refusals `bundle` makes in a Release build.
+    ///
+    /// These run in every configuration, even though the gate in
+    /// `BundleCommand.run()` is behind `#if !DEBUG` — which is the whole
+    /// reason `releaseBlocker` is a plain static instead of inline code. WEI-88
+    /// closed as done with the gate written and nothing calling it, and the bug
+    /// in its title (`bundle --identity -` exiting 0) stayed live on the
+    /// integration branch for weeks. Every check below fails loudly if one of
+    /// the refusals stops refusing.
+    ///
+    /// What this cannot prove: that `run()` still consults the predicate in a
+    /// Release build. Nothing inside `#if !DEBUG` is reachable from here. That
+    /// one needs `swift build -c release` and
+    /// `meetfacts bundle --identity - ; echo $?` on a Mac — see README,
+    /// "Shipping a release".
+    private func releaseGate(_ c: Checks) {
+        // A synthetic fingerprint, as everywhere else in this file: the gate
+        // only cares that it is neither "-" nor a "-dev" name.
+        let real = Install.SigningIdentity(
+            id: String(repeating: "A", count: 40),
+            name: "Developer ID Application: Someone (5SB3S8ESR3)")
+
+        func identity(_ id: String) -> Install.SigningIdentity {
+            Install.SigningIdentity(id: id, name: id)
+        }
+
+        /// The first stderr line, or "allowed" when the build may ship.
+        func refusal(_ id: Install.SigningIdentity, unset: [String] = []) -> String {
+            guard
+                let blocker = BundleCommand.releaseBlocker(
+                    identity: id, polarIdentifiersUnset: unset)
+            else { return "allowed" }
+            return String(blocker.split(separator: "\n")[0])
+        }
+
+        /// The second stderr line — the one that has to name the problem.
+        func detail(_ id: Install.SigningIdentity, unset: [String] = []) -> String {
+            let lines =
+                BundleCommand.releaseBlocker(identity: id, polarIdentifiersUnset: unset)?
+                .split(separator: "\n") ?? []
+            return lines.count > 1 ? String(lines[1]) : "no second line"
+        }
+
+        print("\nBundleCommand.releaseBlocker — the signing identity")
+        c.expect(
+            refusal(identity("-")), "✗ refusing to bundle a release build: - cannot be notarized",
+            "ad-hoc signing is refused, not warned about — the WEI-88 bug itself")
+        c.expect(
+            refusal(identity("meetfacts-dev")),
+            "✗ refusing to bundle a release build: meetfacts-dev cannot be notarized",
+            "and so is the self-signed development certificate")
+        c.expect(refusal(real), "allowed", "a real Developer ID is what the gate is holding out for")
+        c.expect(
+            detail(identity("-")), "  need a Developer ID Application identity — pass --identity",
+            "and the refusal says what to do about it")
+        // The id decides and the name is quoted. Swapping the two would read
+        // identically for a --identity argument, where both are the same
+        // string, and then misreport every identity resolved from the keychain.
+        c.expect(
+            refusal(Install.SigningIdentity(id: "-", name: "ad-hoc")),
+            "✗ refusing to bundle a release build: ad-hoc cannot be notarized",
+            "the certificate is judged by its id and named by its name, not the other way round")
+
+        print("\nBundleCommand.releaseBlocker — placeholder Polar ids")
+        c.expect(
+            refusal(real, unset: ["organizationID"]),
+            "✗ refusing to bundle a release build: PolarConfig.isConfigured is false",
+            "a perfect certificate does not excuse an unfilled product id")
+        c.expect(
+            detail(real, unset: ["bundleBenefitID", "organizationID"]),
+            "  still a placeholder: bundleBenefitID, organizationID",
+            "and the refusal names every id, so nobody has to go and diff PolarConfig")
+        c.expect(
+            refusal(identity("-"), unset: ["organizationID"]),
+            "✗ refusing to bundle a release build: PolarConfig.isConfigured is false",
+            "both wrong at once reports the id first — the one a retry cannot fix")
+
+        print("\nBundleCommand.releaseBlocker — against this build's own config")
+        // Deliberately phrased as an equivalence, not "today it refuses":
+        // this check has to keep passing on the day the real Polar ids land.
+        c.expect(
+            BundleCommand.releaseBlocker(
+                identity: real, polarIdentifiersUnset: PolarConfig.unconfiguredIdentifierNames)
+                == nil,
+            PolarConfig.isConfigured,
+            "the shipped config decides, and decides the same way isConfigured does")
+        c.expect(
+            PolarConfig.unconfiguredIdentifierNames.isEmpty, PolarConfig.isConfigured,
+            "which holds only because the name list is empty exactly when configured")
+    }
+
+    // MARK: - The licence gate
 
     /// Activation, validation and everything either of them can answer.
     ///
