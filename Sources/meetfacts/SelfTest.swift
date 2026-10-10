@@ -335,6 +335,13 @@ struct SelfTest: ParsableCommand {
         func refused(
             _ status: Int, to location: String?, by request: () -> String, _ label: String
         ) {
+            // A 301 is cacheable, and Foundation will answer the next
+            // identical GET out of its own cache without going to the server
+            // at all — harmless (nothing is sent either way) but it would
+            // make "asked once" below a lie. Cleared so each case is a real
+            // round trip; the case after these deliberately does not.
+            URLCache.shared.removeAllCachedResponses()
+            OMLXEngine.session.configuration.urlCache?.removeAllCachedResponses()
             origin.plan(LoopbackHTTP.Reply(status: status, location: location))
             let answer = request()
             let asked = origin.taken()
@@ -354,7 +361,22 @@ struct SelfTest: ParsableCommand {
         refused(302, to: elsewhereChat, by: condensing, "and a 302, which would become a GET")
         refused(303, to: elsewhereChat, by: condensing, "and a 303")
         refused(301, to: elsewhereModels, by: listing, "a 301 on the model list is refused too")
-        refused(302, to: elsewhereModels, by: listing, "and a 302 there")
+
+        // The same model-list request again, with the cache left alone. The
+        // 301 above is still in it, so this one may never reach oMLX — and
+        // whether it does is Foundation's business, not this check's, so the
+        // count is printed rather than asserted. What is asserted is that
+        // either way it is refused, and either way the address the server
+        // named receives nothing: a redirect that comes back out of a cache
+        // is not followed by whoever remembered it.
+        origin.plan(LoopbackHTTP.Reply(status: 302, location: elsewhereModels))
+        let again = listing()
+        let asked = origin.taken().count
+        c.expect(again, "refused: \(elsewhereModels)",
+                 "a repeat is refused whether it comes from the server or from the cache")
+        c.expect(destination.taken().count, 0, "and still reaches nothing")
+        print("    (the server was asked \(asked)× for that one — 0 means Foundation had it cached)")
+
         refused(307, to: "https://127.0.0.1:\(destination.port)/v1/chat/completions", by: condensing,
                 "a redirect that changes scheme is the same refusal, not a different path")
         refused(307, to: "\(origin.base)/v2/chat/completions", by: condensing,
