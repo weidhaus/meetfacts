@@ -945,6 +945,34 @@ struct SelfTest: ParsableCommand {
                         LicenceEnvelope.open(Data(picked.utf8)) == nil, true,
                         "and editing that one by hand still fails the checksum")
                 }
+
+                // The edit the ticket describes literally: not a value changed
+                // in place, but a key that was not there when the MAC was
+                // taken, appended afterwards with the old check kept. That is
+                // the shape a future field has, and it is a different edit from
+                // the one above, so pin it rather than assume the MAC covers it.
+                if let outer = try? JSONSerialization.jsonObject(with: envelope)
+                    as? [String: Any],
+                    let storedBody = outer["body"] as? String,
+                    let check = outer["check"] as? String,
+                    var grown = try? JSONSerialization.jsonObject(
+                        with: Data(storedBody.utf8)) as? [String: Any]
+                {
+                    grown["seatCount"] = 25
+                    if let bytes = try? JSONSerialization.data(
+                        withJSONObject: grown, options: [.sortedKeys]),
+                        let text = String(data: bytes, encoding: .utf8),
+                        let forged = try? JSONSerialization.data(
+                            withJSONObject: ["body": text, "check": check],
+                            options: [.sortedKeys])
+                    {
+                        c.expect(
+                            LicenceEnvelope.open(forged) == nil, true,
+                            "and a key appended after sealing fails the checksum as well — "
+                                + "the MAC is over the bytes that were stored, so growing them "
+                                + "breaks it even though the decode would have coped")
+                    }
+                }
             } else {
                 c.expect("no bytes", "sealed bytes", "a legacy body can be sealed")
             }
