@@ -254,6 +254,27 @@ agreed to, so the request ends there and is reported as the wrong address it
 is. And a request already sent cannot be recalled — withdrawing the permission
 stops what has not gone yet, and nothing more.
 
+Of those three, the redirect refusal is the one that cannot be established by
+reading the code: whether `URLSession` asks before it follows a `3xx` is
+Foundation's behaviour, not meetfacts's. So `selftest` stands up two throwaway
+HTTP servers on loopback, points the engine at one, has it answer `301`, `302`,
+`303`, `307` and `308` naming the other, and requires the second server to have
+received nothing at all — no request, no transcript, no `Authorization` header.
+It then drives the identical redirect through `URLSession.shared`, which *does*
+follow it, so the check can still fail: go back to the shared session and the
+"received nothing" assertions break instead of quietly passing.
+
+```sh
+swift run meetfacts selftest --only omlx  # address, transport, redirects, permission lifetime
+```
+
+**The gap in that:** every case is plain HTTP, so a redirect *down* from a TLS
+endpoint to `http://` is not exercised live. That needs a trusted local
+certificate, and the only way to get one into a test is to loosen the trust the
+app relies on everywhere else. What covers it instead is that the refusal has no
+scheme branch at all — it refuses every proposed redirect, including the
+scheme-changing case the self-check does drive.
+
 Weights are **gigabytes and never download on their own** — meetfacts has no model
 download of its own at all; models are added in oMLX's dashboard. Summaries are
 off by default for the same reason.
