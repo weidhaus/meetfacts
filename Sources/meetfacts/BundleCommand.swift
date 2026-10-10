@@ -4,8 +4,8 @@ import Foundation
 /// Build a distributable .app, without installing anything.
 ///
 /// The same wrapper the installer makes — same Info.plist, same generated
-/// icon, same identifier-pinned designated requirement — put somewhere of your
-/// choosing and signed with whatever identity you name. A release artifact has
+/// icon, same designated requirement — put somewhere of your choosing and
+/// signed with whatever identity you name. A release artifact has
 /// to be the bundle the daemon actually runs; rebuilding an approximation of
 /// it in a shell script is how the two quietly drift apart.
 struct BundleCommand: ParsableCommand {
@@ -19,12 +19,16 @@ struct BundleCommand: ParsableCommand {
 
     @Option(
         name: .long,
-        help: "Signing identity. Defaults to the local development certificate.")
+        help: """
+            Signing identity (SHA-1 or name). Defaults to the team's newest Developer ID \
+            (DEVELOPER_ID_SHA1 overrides), else meetfacts-dev, else ad-hoc.
+            """)
     var identity: String?
 
     func run() throws {
         let installer = Install()
-        let identity = self.identity ?? installer.defaultSigningIdentity()
+        let identity = try self.identity.map { Install.SigningIdentity(id: $0, name: $0) }
+            ?? installer.defaultSigningIdentity()
 
         // A release build shipped with placeholder Polar ids takes a
         // customer's money and then refuses their licence key. Debug builds
@@ -48,10 +52,10 @@ struct BundleCommand: ParsableCommand {
             // exit 0 mean "built", not "shippable", which is the same trap the
             // placeholder check above closes. Same predicate the signer uses to
             // decide on a timestamp: only a real Developer ID gets one.
-            if !Install.usesTimestamp(identity: identity) {
+            if !Install.usesTimestamp(identity: identity.id) {
                 FileHandle.standardError.write(
                     Data(
-                        "✗ refusing to bundle a release build: \(identity) cannot be notarized\n"
+                        "✗ refusing to bundle a release build: \(identity.name) cannot be notarized\n"
                             .utf8))
                 FileHandle.standardError.write(
                     Data("  need a Developer ID Application identity — pass --identity\n".utf8))
@@ -68,11 +72,13 @@ struct BundleCommand: ParsableCommand {
         let destination = directory.appendingPathComponent("meetfacts.app", isDirectory: true)
 
         _ = try installer.makeAppBundle(
-            binary: binary, destination: destination, identity: identity)
+            binary: binary, destination: destination, identity: identity.id)
 
         print("✓ \(destination.path)")
-        print("  signed by: \(identity)")
-        if !Install.usesTimestamp(identity: identity) {
+        print("  signed by: \(identity.name)")
+        if identity.id != identity.name { print("  sha-1:     \(identity.id)") }
+        print("  requires:  \(Install.designatedRequirement(identity: identity.id))")
+        if !Install.usesTimestamp(identity: identity.id) {
             print("  ! not timestamped — notarization needs a Developer ID identity")
         }
     }
