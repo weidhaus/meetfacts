@@ -2395,6 +2395,25 @@ struct SelfTest: ParsableCommand {
         try Data(repeating: 7, count: 4096).write(to: session.dir.appendingPathComponent("mic.caf"))
         TranscriptionCoordinator.recoverMeta(in: session.dir)
         c.expect(try consentIn(session.dir), written, "a rebuilt meta.json keeps the consent")
+
+        // Switched off (owner, 2026-10-10): every start path passes no record,
+        // so no consent.json, and meta.json has no consent field from either writer.
+        let plain = try RecordingSession(root: root, consent: nil)
+        c.expect(
+            FileManager.default.fileExists(
+                atPath: plain.dir.appendingPathComponent(Consent.fileName).path), false,
+            "off: a session starts without a consent record")
+        plain.stop()
+        func metaHasConsent(_ dir: URL) throws -> Bool? {
+            let meta = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: dir.appendingPathComponent("meta.json"))) as? [String: Any]
+            return meta.map { $0["consent"] != nil }
+        }
+        c.expect(try metaHasConsent(plain.dir), false, "off: meta.json has no consent field")
+        try FileManager.default.removeItem(at: plain.dir.appendingPathComponent("meta.json"))
+        try Data(repeating: 7, count: 4096).write(to: plain.dir.appendingPathComponent("mic.caf"))
+        TranscriptionCoordinator.recoverMeta(in: plain.dir)
+        c.expect(try metaHasConsent(plain.dir), false, "off: a rebuilt meta.json has no consent field")
     }
 
     private func transcriptRendering(_ c: Checks) throws {

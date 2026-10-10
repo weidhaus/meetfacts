@@ -72,6 +72,8 @@ Differentiate initial loading, no summary, unavailable engine, active generation
 
 **Existing menu:** start/stop recording, microphone selection, audio-source scope, optional calendar access, summary settings, Sessions, Finder, and Quit. Recording turns the M heavy and red, and transcription swaps its dot for a hollow ring; elapsed time appears inside the menu. Transcription status is independent of recording status. Preserve these distinctions.
 
+**Dormant:** a consent panel before every recording exists in code (`Sources/meetfacts/UI/ConsentPanel.swift`) but is switched off (`Consent.isEnabled`, 2026-10-10); Start recording begins capture directly.
+
 **Existing limitation:** the sessions list reloads when the window is reopened or local edits trigger refresh. Selected transcripts and summaries are read into view state; the workspace does not continuously follow background processing.
 
 **Proposed integration:** add a deliberate refresh action and later observe session-file changes or daemon events. Preserve selection, query, scroll position, and unsaved edits during refresh. A processing badge requires authoritative job state; absent transcript data alone is insufficient. No animated “live transcript” treatment belongs in the current handoff.
