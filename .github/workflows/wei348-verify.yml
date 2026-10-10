@@ -1,0 +1,24 @@
+name: wei348-verify-bundle-exit
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  verify-bundle-exit:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build -c release --arch arm64
+      - name: run bundle command and check exit code
+        run: |
+          set +e
+          BIN="$(swift build -c release --arch arm64 --show-bin-path)/meetfacts"
+          "$BIN" bundle --identity - --output /tmp/rel
+          code=$?
+          set -e
+          echo "exit code: $code"
+          if [ "$code" -ne 1 ]; then
+            echo "FAIL: expected exit code 1, got $code"
+            exit 1
+          fi
+          echo "PASS: exit code 1 as expected"
