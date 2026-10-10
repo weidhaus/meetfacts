@@ -378,6 +378,51 @@ installed before the rename keeps the old `SUFeedURL` baked into its
 `Info.plist` and will never be offered a Meetfacts release, so update that one
 by hand once.
 
+## Shipping a release
+
+`bundle` is the only way to make a release artifact, and in a Release build it
+refuses rather than warns. Three things stop it, in this order:
+
+1. **A placeholder Polar id.** `PolarConfig.isConfigured` is false while any of
+   the four product ids still starts with `REPLACE-ME-`. The refusal names which
+   ones. **This is what stops a release today** — the Polar products do not
+   exist yet, so every other check below is unreachable until they are created.
+2. **An identity that cannot be notarized.** Ad-hoc (`-`) and the self-signed
+   `meetfacts-dev` certificate both fail `Install.usesTimestamp`; Gatekeeper
+   refuses an un-notarized app on a customer's Mac, so exit 0 here would mean
+   "built", not "shippable". Pass a real `Developer ID Application` identity.
+   The certificate is judged by its SHA-1 and reported by its name.
+3. **No `Assets.car`.** Needs `Branding/Meetfacts.icon` and Xcode's `actool`;
+   without it the app lands in macOS 26's grey legacy tile. This one also
+   deletes the half-made bundle on its way out, so there is nothing to ship by
+   mistake.
+
+All three are inside `#if !DEBUG`, so a debug `swift run meetfacts bundle` is
+unaffected and still only prints warnings — which is what you want locally and
+is also why the gate needs a test that does not go through the command:
+
+```sh
+make test                                       # includes the releaseGate section
+swift run meetfacts selftest --only releaseGate  # just this gate
+```
+
+That covers `BundleCommand.releaseBlocker`, which is the decision itself. It
+does **not** prove `run()` still consults it: `releaseGate` never goes through
+the command. Note `make test` already builds `-c release`, so the binary it
+runs does have the gate compiled in — it just never calls `bundle`. Driving it
+is one more command:
+
+```sh
+swift build -c release --arch arm64
+.build/release/meetfacts bundle --identity - --output /tmp/rel ; echo $?   # must be 1
+```
+
+**What breaks first:** the Polar check, for the reason in (1) — so a
+`--identity -` run exits 1 for the *other* reason. Read the stderr line to tell
+the two refusals apart. WEI-88 shipped this gate with nothing calling it and
+closed while `bundle --identity -` still exited 0; if you change
+`releaseBlocker`, change `releaseGate` in `SelfTest.swift` with it.
+
 ## Gotchas
 
 - A global tap records *everything* the Mac plays. Scope it per app — see
