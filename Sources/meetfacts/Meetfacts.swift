@@ -68,7 +68,7 @@ struct Run: ParsableCommand {
 
         // One menu bar, one recorder. Double-clicking the app while the
         // LaunchAgent copy is already running used to start a second one: two
-        // feathers in the menu bar, and two CoreAudio process taps created the
+        // Ms in the menu bar, and two CoreAudio process taps created the
         // moment either started recording, which reconfigures the audio HAL
         // twice and stalls it audibly.
         if let running = Self.otherRunningInstance() {
@@ -100,11 +100,6 @@ struct Run: ParsableCommand {
         // Checks the feed on its own schedule; Sparkle asks permission before
         // the first one, so nothing reaches the network unannounced.
         Updater.shared.start()
-
-        // Rasterise the recording animation now, not on the first press of
-        // record. As a lazy static it cost ~60ms of main-thread work at the
-        // exact moment the app has to feel instant.
-        MenuBarController.warmWritingFrames()
 
         let controller = AppController(root: root)
 
@@ -144,7 +139,7 @@ struct NotifyCommand: ParsableCommand {
         // Report what is actually true rather than inferring it. The old
         // version decided from Bundle.main.bundleIdentifier, which is set even
         // for the bare binary because the plist is linked into it — so it
-        // promised meetfacts's feather and then delivered Script Editor's.
+        // promised meetfacts's icon and then delivered Script Editor's.
         guard Notifications.isBundled else {
             print("✗ this is the bare binary — a notification from here wears the generic script icon")
             print()
@@ -176,7 +171,7 @@ struct NotifyCommand: ParsableCommand {
                 "Not recording yet.",
                 Notifications.Meeting.category
             )
-            : ("Meetfacts — test", "If this shows a feather, the icon is right.", nil as String?)
+            : ("Meetfacts — test", "If this shows the M with the amber dot, the icon is right.", nil as String?)
 
         if let error = Notifications.postBlocking(title: title, body: body, category: category) {
             // Expected, and not a fault in the setting. UserNotifications
@@ -197,7 +192,7 @@ struct NotifyCommand: ParsableCommand {
             notifyViaAppleScriptForTest()
             return
         }
-        print("✓ posted — expect meetfacts's feather")
+        print("✓ posted — expect meetfacts's icon, the M with the amber dot")
     }
 }
 
@@ -675,16 +670,18 @@ final class AppController {
     private func showTranscription(_ status: TranscriptionCoordinator.Status) {
         switch status {
         case .idle:
-            menuBar.updateTranscription(nil)
+            menuBar.updateTranscription(nil, transcribing: false)
         case .preparingModel(let downloading):
             menuBar.updateTranscription(
-                downloading ? "downloading speech model (~480 MB)…" : "loading speech model…")
+                downloading ? "downloading speech model (~480 MB)…" : "loading speech model…",
+                transcribing: true)
         case .transcribing(let name, let queued):
             menuBar.updateTranscription(
-                queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"
+                queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)",
+                transcribing: true
             )
         case .failed(let name):
-            menuBar.updateTranscription("transcription failed · \(name)")
+            menuBar.updateTranscription("transcription failed · \(name)", transcribing: false)
         }
     }
 

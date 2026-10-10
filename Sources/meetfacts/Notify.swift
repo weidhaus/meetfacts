@@ -5,7 +5,7 @@ import UserNotifications
 /// User-visible notification.
 ///
 /// A notification carries the icon of whatever posted it, so this is entirely
-/// about identity. UserNotifications posts as meetfacts and shows meetfacts's feather;
+/// about identity. UserNotifications posts as meetfacts and shows meetfacts's icon;
 /// the AppleScript fallback posts as Script Editor and shows its icon — the
 /// blank badge that kept turning up.
 enum Notifications {

@@ -73,11 +73,29 @@ struct BundleCommand: ParsableCommand {
 
         _ = try installer.makeAppBundle(
             binary: binary, destination: destination, identity: identity.id)
+        let info = NSDictionary(contentsOf: destination.appendingPathComponent("Contents/Info.plist"))
+
+        // Without Assets.car the .app carries meetfacts.icns alone, which
+        // macOS 26 draws inside the grey legacy container. Fine for a local
+        // install, not for a release (AppIcon.bundle says why it is missing).
+        #if !DEBUG
+            if info?["CFBundleIconName"] == nil {
+                try? fm.removeItem(at: destination)
+                FileHandle.standardError.write(
+                    Data(
+                        "✗ refusing to bundle a release build: no Assets.car (Branding/Meetfacts.icon + Xcode actool needed)\n"
+                            .utf8))
+                throw ExitCode(1)
+            }
+        #endif
 
         print("✓ \(destination.path)")
         print("  signed by: \(identity.name)")
         if identity.id != identity.name { print("  sha-1:     \(identity.id)") }
         print("  requires:  \(Install.designatedRequirement(identity: identity.id))")
+        print(info?["CFBundleIconName"] == nil
+            ? "  ! icon: meetfacts.icns only, no Assets.car (see above)"
+            : "  icon: Assets.car (\(info?["CFBundleIconName"] ?? "")) + \(info?["CFBundleIconFile"] ?? "")")
         if !Install.usesTimestamp(identity: identity.id) {
             print("  ! not timestamped — notarization needs a Developer ID identity")
         }

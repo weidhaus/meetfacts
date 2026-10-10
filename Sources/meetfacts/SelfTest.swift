@@ -81,7 +81,7 @@ struct SelfTest: ParsableCommand {
             ("loginItemPlist", loginItemPlist),
             ("licence", licenceGate),
             ("keychainVault", keychainVault),
-            ("featherFrames", featherFrames),
+            ("brandMark", brandMark),
             ("updaterRelaunchOwnership", updaterRelaunchOwnership),
             ("speakerMigration", speakerMigration),
             ("sessionNaming", sessionNaming),
@@ -181,43 +181,47 @@ struct SelfTest: ParsableCommand {
         c.expect(Updater.ownsPID("", pid: 4242), false, "empty output")
     }
 
-    private func featherFrames(_ c: Checks) {
-        print("\nMenuBar.writingFrames")
-        // The failure this guards against is silent: a malformed SVG makes
-        // NSImage(data:) return nil, the frame list comes out empty, and the
-        // recording animation simply never happens with nothing logged.
-        //
-        // Only Sendable answers cross back out of the main actor — Checks is a
-        // plain class and stays on this side of the hop.
-        struct Frames: Sendable {
-            var still: Bool
-            var rotated: Bool
-            var count: Int
-            var allValid: Bool
-            var allTemplate: Bool
-            var stillHasTransform: Bool
-            var pivotsAtNib: Bool
+    private func brandMark(_ c: Checks) {
+        print("\nBrandMark")
+        // The glyph is drawn, not loaded, so nothing fails loudly if a change
+        // to the geometry pushes it out of its 18 pt box or closes the M's
+        // cuts onto the dot — the mark simply stops being the mark.
+        for state in BrandMark.State.allCases {
+            let mark = BrandMark.glyph(state)
+            let box = mark.lines.union(mark.dotPath).boundingBoxOfPath
+            c.expect(CGRect(x: 0, y: 0, width: 18, height: 18).contains(box), true, "\(state) glyph inside 18 pt")
+            let image = MenuBarController.glyph(state)
+            c.expect(image.isTemplate && image.size == NSSize(width: 18, height: 18), true,
+                     "\(state) glyph is an 18 pt template, so the menu bar tints it light and dark")
         }
-        let f = MainActor.assumeIsolated {
-            Frames(
-                still: MenuBarController.featherImage() != nil,
-                rotated: MenuBarController.featherImage(rotation: 7) != nil,
-                count: MenuBarController.writingFrames.count,
-                allValid: MenuBarController.writingFrames.allSatisfy { $0.isValid },
-                allTemplate: MenuBarController.writingFrames.allSatisfy { $0.isTemplate },
-                stillHasTransform: MenuBarController.featherSVG(rotation: 0).contains("rotate"),
-                pivotsAtNib: MenuBarController.featherSVG(rotation: 7)
-                    .contains("rotate(7.00 3 21)"))
+        c.expect(BrandMark.master.slit >= 5.5, true, "the master's cuts stay open")
+        for (name, mark) in [("master", BrandMark.master), ("16 px", BrandMark.small)]
+            + BrandMark.State.allCases.map({ ("\($0) glyph", BrandMark.glyph($0)) }) {
+            c.expect(mark.lines.intersection(mark.dotPath).isEmpty, true, "\(name): the cuts never touch the dot")
         }
-        c.expect(f.still, true, "static feather renders")
-        c.expect(f.rotated, true, "rotated feather renders")
-        c.expect(f.count, 12, "a full stroke of frames")
-        c.expect(f.allValid, true, "all valid")
-        c.expect(f.allTemplate, true, "template, so the menu bar tints them light and dark")
-        c.expect(f.stillHasTransform, false, "no transform when still")
-        // Pivot at the nib, not the centre — a meetfacts turning about its middle
-        // reads as waving rather than writing.
-        c.expect(f.pivotsAtNib, true, "rotates about the nib")
+        // Recording has to read without its red: heavier, and the M opens wider.
+        let idle = BrandMark.glyph(.idle), recording = BrandMark.glyph(.recording)
+        c.expect(recording.stem > idle.stem && recording.slit > idle.slit, true, "recording is heavier and opens wider than idle")
+        c.expect(BrandMark.State(recording: false, transcribing: false), .idle, "nothing running: idle")
+        c.expect(BrandMark.State(recording: false, transcribing: true), .transcribing, "transcribing")
+        c.expect(BrandMark.State(recording: true, transcribing: false), .recording, "recording")
+        c.expect(BrandMark.State(recording: true, transcribing: true), .recording, "recording wins over transcribing")
+        c.expect(Set(BrandMark.State.allCases.map { MenuBarController.glyph($0).accessibilityDescription }).count,
+                 BrandMark.State.allCases.count, "each glyph tells VoiceOver its state")
+
+        // The bundle's Info.plist names what was written: the .icns always, and
+        // Assets.car exactly when actool made one (from this checkout, with Xcode).
+        let fm = FileManager.default
+        let resources = fm.temporaryDirectory.appendingPathComponent("meetfacts-selftest-\(UUID().uuidString)")
+        try? fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: resources) }
+        let keys = AppIcon.bundle(into: resources, binary: Bundle.main.executablePath ?? CommandLine.arguments[0],
+                                  minimumSystem: Bundle.main.infoDictionary?["LSMinimumSystemVersion"] as? String ?? "15.0")
+        c.expect(keys["CFBundleIconFile"], "meetfacts.icns", "the bundle names its .icns")
+        c.expect(fm.fileExists(atPath: resources.appendingPathComponent("meetfacts.icns").path), true, "and carries it")
+        c.expect(keys["CFBundleIconName"] == "Meetfacts",
+                 fm.fileExists(atPath: resources.appendingPathComponent("Assets.car").path),
+                 "it names the layered icon exactly when it carries Assets.car (\(keys["CFBundleIconName"] == nil ? "not here" : "here"))")
     }
 
     // MARK: - The licence gate

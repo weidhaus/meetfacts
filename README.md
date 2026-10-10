@@ -1,4 +1,8 @@
-# Meetfacts
+<p align="center">
+  <img src="Branding/logo-1024.png" width="128" alt="Meetfacts app icon: a silver M whose two halves stop just short of an amber dot, on a dark graphite tile">
+</p>
+
+<h1 align="center">Meetfacts</h1>
 
 A minimal, fully local macOS meeting recorder + transcriber. One menu-bar
 click records your mic and all system audio as two separate tracks; when you
@@ -23,10 +27,10 @@ audio — no virtual device, no kernel extension). There is no Intel build.
 ## How to use
 
 1. **Run it** (`meetfacts` in a terminal, or the LaunchAgent).
-2. **Click the feather in the menu bar → Start recording.** First use prompts
+2. **Click the M in the menu bar → Start recording.** First use prompts
    for microphone and System Audio Recording permissions. While recording, the
-   icon turns red with a running elapsed counter, and macOS shows the purple
-   recording indicator.
+   M turns heavy and red, the menu shows a running elapsed counter, and macOS
+   shows the purple recording indicator.
 3. **Click → Stop recording** when the meeting ends. Transcription starts
    automatically (the menu shows progress); a notification fires when the
    transcript is ready.
@@ -183,8 +187,14 @@ about identity:
   Signing picks the team's Developer ID by SHA-1; with more than one in the
   keychain the newest certificate wins, and `DEVELOPER_ID_SHA1` overrides.
 
-The icon is generated at install time from the same feather that sits in the
-menu bar, so there is still no resource bundle to ship next to the binary.
+The icon is drawn at install time from the same mark as the menu bar
+(`BrandMark.swift`, [Branding/brand.md](Branding/brand.md)), so there is still
+no resource bundle to ship next to the binary. A binary built from this
+checkout also compiles `Branding/Meetfacts.icon` with Xcode's `actool` into
+the bundle's `Assets.car` (`CFBundleIconName`), the layered icon macOS 26 draws
+with its glass; `meetfacts.icns` stays as `CFBundleIconFile`. Without the
+checkout or `actool`, the wrapper carries the `.icns` alone and says so; a
+release `meetfacts bundle` refuses instead.
 
 ## Summaries
 
@@ -372,3 +382,5 @@ Licence. It stays MIT: anyone may fork from that commit under those terms.
 
 Third-party code licences are in [NOTICE](NOTICE). Model weight terms — and
 what CC-BY-4.0 obliges us to credit — are in [MODELS.md](MODELS.md).
+
+Brand assets and rules are in [Branding/](Branding/brand.md).
