@@ -77,6 +77,7 @@ struct SelfTest: ParsableCommand {
             ("responsibleProcess", responsibleProcess),
             ("installerOutput", installerOutput),
             ("codeSigning", codeSigning),
+            ("arm64Only", arm64Only),
             ("loginItemPlist", loginItemPlist),
             ("licence", licenceGate),
             ("keychainVault", keychainVault),
@@ -1077,6 +1078,26 @@ struct SelfTest: ParsableCommand {
                  "restarts on a crash, not on a clean exit")
     }
 
+    /// The bundle step refuses an Intel slice anywhere. A system tool ships
+    /// universal, so it stands in for a Sparkle that was copied unthinned.
+    private func arm64Only(_ c: Checks) throws {
+        print("\nInstall.nonArm64Binaries")
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-arch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try Data("<plist/>".utf8).write(to: tmp.appendingPathComponent("Info.plist"))
+        c.expect(Install.nonArm64Binaries(in: tmp), [], "a file that is not Mach-O is skipped")
+        // This binary is built for the host, so on Apple silicon it is arm64 alone.
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]),
+            to: tmp.appendingPathComponent("meetfacts"))
+        c.expect(Install.nonArm64Binaries(in: tmp), [], "an arm64-only binary passes")
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: "/usr/bin/true"), to: tmp.appendingPathComponent("true"))
+        c.expect(Install.nonArm64Binaries(in: tmp).count, 1, "a binary that is not arm64 alone is refused")
+    }
+
     private func installerOutput(_ c: Checks) {
         print("\nInstall.run")
         let installer = Install()
@@ -1409,13 +1430,11 @@ struct SelfTest: ParsableCommand {
         c.expect(untitled.title, nil, "a reply without one still parses")
 
         print("\nSummarizer.engines — pinning Apple")
-        if #available(macOS 26.0, *) {
-            let pinned = Summarizer.engines(choice: Summarizer.appleChoice)
-            c.expect(pinned.count, 1, "pinned means pinned — no second engine to fall through to")
-            c.expect(
-                pinned.first?.name, AppleSummaryEngine().name,
-                "and the one engine is Apple's")
-        }
+        let pinned = Summarizer.engines(choice: Summarizer.appleChoice)
+        c.expect(pinned.count, 1, "pinned means pinned — no second engine to fall through to")
+        c.expect(
+            pinned.first?.name, AppleSummaryEngine().name,
+            "and the one engine is Apple's")
 
         print("\nMeetingSummary.ActionItem reminderID")
         let withReminder = try JSONDecoder().decode(
@@ -1432,14 +1451,12 @@ struct SelfTest: ParsableCommand {
         c.expect(
             Summarizer.engines(choice: "mlx-community/Qwen3-8B").first?.name.hasPrefix("oMLX"),
             true, "a model named in the config leads")
-        if #available(macOS 26.0, *) {
-            c.expect(
-                Summarizer.engines(choice: nil).first?.name, AppleSummaryEngine().name,
-                "with nothing chosen, the engine that needs no download leads")
-            c.expect(
-                Summarizer.engines(choice: "mlx-community/Qwen3-8B").count, 2,
-                "and the other is still a fallback rather than being dropped")
-        }
+        c.expect(
+            Summarizer.engines(choice: nil).first?.name, AppleSummaryEngine().name,
+            "with nothing chosen, the engine that needs no download leads")
+        c.expect(
+            Summarizer.engines(choice: "mlx-community/Qwen3-8B").count, 2,
+            "and the other is still a fallback rather than being dropped")
     }
 
     /// The trial clock and the licence on disk.

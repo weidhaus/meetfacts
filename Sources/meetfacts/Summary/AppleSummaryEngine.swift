@@ -10,7 +10,6 @@ import Foundation
 /// nothing to install. It is gated behind Apple Intelligence being switched on,
 /// though, which plenty of people will not have — so it reports precisely why
 /// it cannot run rather than failing vaguely, and Meetfacts falls back to oMLX.
-@available(macOS 26.0, *)
 struct AppleSummaryEngine: SummaryEngine {
     var name: String { "Apple on-device model" }
 
