@@ -11,7 +11,9 @@ import SwiftUI
 /// then in the first seconds of the recording; the session keeps a record of
 /// the owner's tap. Wording from the HoldFn spec, §4.
 enum Consent {
-    // Disabled by the owner on 2026-10-10; set to true (and its selftest pin) to bring it back.
+    // Disabled by the owner on 2026-10-10. To bring it back: set to true, restore
+    // README step 2 and the two files-table rows (`git show 60d7365:README.md`),
+    // and drop the "Dormant" line in design/meetfacts-interaction-spec.md.
     static let isEnabled = false
 
     enum Language: String, CaseIterable, Identifiable, Sendable {
@@ -67,8 +69,8 @@ enum Consent {
         }
     }
 
-    /// The owner's tap on "Everyone Agreed". Required to create a
-    /// `RecordingSession`, so no path can open the microphone without one.
+    /// The owner's tap on "Everyone Agreed". Required to start a recording
+    /// while `Consent.isEnabled`; `askThenStart` passes nil only when the step is off.
     struct Record: Sendable {
         let confirmedAt: Date
         let language: Language
