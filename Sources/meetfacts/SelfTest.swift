@@ -90,6 +90,7 @@ struct SelfTest: ParsableCommand {
             ("actionItems", actionItems),
             ("trial", trial),
             ("omlxAddress", omlxAddress),
+            ("omlxTransport", omlxTransport),
         ]
     }
 
@@ -116,17 +117,90 @@ struct SelfTest: ParsableCommand {
 
     /// The address field takes what people actually type, which is rarely a
     /// URL. Getting this wrong points summaries at nowhere and reports the
-    /// server as down.
+    /// server as down — or, as it did until WEI-334, fills the missing scheme
+    /// in with `http` and sends the meeting across the network in the clear.
     private func omlxAddress(_ c: Checks) {
         print("\nOMLXEngine.address")
         func text(_ typed: String) -> String { OMLXEngine.address(typed)?.absoluteString ?? "nil" }
-        c.expect(text("192.168.1.5:8000"), "http://192.168.1.5:8000", "bare host and port gains a scheme")
-        c.expect(text("mac-studio.local:8000"), "http://mac-studio.local:8000", "bonjour name")
+        c.expect(text("192.168.1.5:8000"), "https://192.168.1.5:8000",
+                 "a bare address somewhere else gains https, not http")
+        c.expect(text("mac-studio.local:8000"), "https://mac-studio.local:8000",
+                 "a bonjour name is somewhere else too")
         c.expect(text("https://box.example:443"), "https://box.example:443", "an explicit scheme is kept")
-        c.expect(text("  127.0.0.1:8000  "), "http://127.0.0.1:8000", "surrounding space is trimmed")
+        c.expect(text("http://box.example:8000"), "http://box.example:8000",
+                 "including a deliberate http — allowed to be set, gated before it is used")
+        c.expect(text("  127.0.0.1:8000  "), "http://127.0.0.1:8000",
+                 "loopback keeps http, where oMLX serves it and there is no wire")
+        c.expect(text("127.1.2.3:8000"), "http://127.1.2.3:8000", "all of 127.0.0.0/8 is this machine")
+        c.expect(text("localhost:8000"), "http://localhost:8000", "by name as well")
+        c.expect(text("[::1]:8000"), "http://[::1]:8000", "and over IPv6")
+        c.expect(text("127.0.0.1.example.com:8000"), "https://127.0.0.1.example.com:8000",
+                 "a name that merely starts like loopback is not loopback")
+        c.expect(text("ftp://box.example:8000"), "nil", "only http and https can reach oMLX")
+        c.expect(text("file:///etc/passwd"), "nil", "a local file is not a server")
         c.expect(text(""), "nil", "empty is not an address")
         c.expect(text("   "), "nil", "blank is not an address")
         c.expect(text(":8000"), "nil", "a port with no host is not an address")
+    }
+
+    /// Whether anything may be sent at all, which is a separate question from
+    /// where. Plain HTTP to another machine discloses the transcript, the
+    /// meeting title, the attendees' names and the oMLX API key, so it waits
+    /// for a deliberate yes — and the yes is for one address, not forever.
+    private func omlxTransport(_ c: Checks) {
+        print("\nOMLXEngine transport")
+
+        func mayTransmit(_ typed: String, allowing optIn: String? = nil) -> Bool {
+            guard let url = OMLXEngine.address(typed) else { return false }
+            return OMLXEngine(host: url, insecureOptIn: optIn, model: "").mayTransmit
+        }
+
+        c.expect(mayTransmit("192.168.1.5:8000"), true, "https to another machine needs no permission")
+        c.expect(mayTransmit("127.0.0.1:8000"), true, "nor does loopback over http")
+        c.expect(mayTransmit("localhost:8000"), true, "by name")
+        c.expect(mayTransmit("[::1]:8000"), true, "or over IPv6")
+        c.expect(mayTransmit("http://box.example:8000"), false,
+                 "plain http elsewhere sends nothing until it is allowed")
+        c.expect(mayTransmit("http://box.example:8000", allowing: "http://box.example:8000"), true,
+                 "and sends once it is")
+        c.expect(mayTransmit("http://box.example:8000", allowing: "http://other.example:8000"), false,
+                 "a yes for one server is not a yes for another")
+        c.expect(mayTransmit("http://box.example:9000", allowing: "http://box.example:8000"), false,
+                 "nor for another port on the same one")
+
+        // The gate is in the request paths, not only in the predicate: both
+        // the model list and the summary itself must refuse before any socket
+        // is opened, which is why these cases need no network to run.
+        func reaching(_ typed: String, allowing optIn: String? = nil) -> String {
+            guard let url = OMLXEngine.address(typed) else { return "not an address" }
+            let engine = OMLXEngine(host: url, insecureOptIn: optIn, model: "")
+            do {
+                _ = try runBlocking { try await engine.condense("a sentence from the meeting") }
+                return "sent"
+            } catch OMLXEngine.Trouble.insecureTransport {
+                return "refused"
+            } catch {
+                return "sent"
+            }
+        }
+
+        func listing(_ typed: String, allowing optIn: String? = nil) -> String {
+            guard let url = OMLXEngine.address(typed) else { return "not an address" }
+            let engine = OMLXEngine(host: url, insecureOptIn: optIn, model: "")
+            do {
+                _ = try runBlocking { try await engine.models() }
+                return "asked"
+            } catch OMLXEngine.Trouble.insecureTransport {
+                return "refused"
+            } catch {
+                return "asked"
+            }
+        }
+
+        c.expect(reaching("http://box.example:8000"), "refused",
+                 "no transcript crosses the network in the clear")
+        c.expect(listing("http://box.example:8000"), "refused",
+                 "and the Authorization header is not offered to it either")
     }
 
     private func speakerMigration(_ c: Checks) throws {
