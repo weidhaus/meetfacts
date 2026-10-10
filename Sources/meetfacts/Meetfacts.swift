@@ -587,10 +587,10 @@ final class AppController {
     }
 
     /// The menu and the meeting notification both land here; nothing else
-    /// starts a recording. There is no command-line start to gate: a
-    /// `RecordingSession` cannot be made without a `Consent.Record`, so one
-    /// added later has to ask or take an explicit confirmation.
+    /// starts a recording. With the consent step off it starts straight away
+    /// and the session carries no consent record.
     private func askThenStart() {
+        guard Consent.isEnabled else { return startSession(consent: nil) }
         consent.ask { [weak self] record in self?.startSession(consent: record) }
     }
 
@@ -607,7 +607,7 @@ final class AppController {
     /// So the work happens off the main actor and the menu stays alive. It
     /// still cannot make a wedged HAL return, but the app is no longer part of
     /// the casualty.
-    private func startSession(consent record: Consent.Record) {
+    private func startSession(consent record: Consent.Record?) {
         starting = true
         menuBar.updateStarting(true)
         let root = self.root

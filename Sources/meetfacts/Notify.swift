@@ -145,7 +145,7 @@ enum Notifications {
                         title: "Start Recording",
                         // Brings Meetfacts forward, so the consent panel it
                         // opens is key and takes Return and Esc.
-                        options: [.foreground])
+                        options: Consent.isEnabled ? [.foreground] : [])
                 ],
                 intentIdentifiers: [],
                 options: [])
