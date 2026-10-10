@@ -216,7 +216,7 @@ struct SelfTest: ParsableCommand {
         try? fm.createDirectory(at: resources, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: resources) }
         let keys = AppIcon.bundle(into: resources, binary: Bundle.main.executablePath ?? CommandLine.arguments[0],
-                                  minimumSystem: Bundle.main.infoDictionary?["LSMinimumSystemVersion"] as? String ?? "15.0")
+                                  minimumSystem: Bundle.main.infoDictionary?["LSMinimumSystemVersion"] as? String ?? "26.0")
         c.expect(keys["CFBundleIconFile"], "meetfacts.icns", "the bundle names its .icns")
         c.expect(fm.fileExists(atPath: resources.appendingPathComponent("meetfacts.icns").path), true, "and carries it")
         c.expect(keys["CFBundleIconName"] == "Meetfacts",
