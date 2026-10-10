@@ -123,8 +123,19 @@ Optional, at `~/.config/meetfacts/config.json`:
   one command plus a restart.
 - `transcription.enabled` — set `false` to just record.
 - `omlx_host` — where oMLX is listening, if not `http://127.0.0.1:8000`. A
-  bare `mac-studio.local:8000` works; the scheme is filled in. Set it from
-  Settings → Model rather than by hand.
+  bare `mac-studio.local:8000` works; the scheme is filled in, and for
+  anything that is not this machine it is filled in with `https`. Only
+  loopback — `localhost`, `127.0.0.0/8`, `::1` — keeps plain `http`, because
+  that is what oMLX serves and there is no network to listen to. Only `http`
+  and `https` are accepted at all. Set it from Settings → Model rather than by
+  hand.
+- `omlx_insecure_ok` — the one address you have agreed to use over plain
+  `http://` even though it is not this machine. Until it names the same
+  address as `omlx_host`, nothing is sent there at all: no transcript, no
+  meeting title, no attendee names, no `Authorization` header. Settings →
+  Model writes it when you press **Send Over Plain HTTP Anyway**, and clears
+  it as soon as the address changes — a yes for one server is never a yes for
+  the next.
 - `mic_voice_processing` — Apple's echo cancellation on the mic (default off).
   Set `true` when recording meetings through the speakers, so playback doesn't
   bleed into the mic track and get transcribed twice as "me". The trade: while
@@ -224,6 +235,15 @@ oMLX is normally on this Mac, but it does not have to be — `omlx_host` points
 meetfacts at a server on your own network, for the case where a Mac Studio does the
 work for a laptop. That is the one setting that moves a transcript off this
 machine, and the Model settings say so plainly whenever it is set.
+
+When it is set, the connection is HTTPS unless you deliberately make it
+otherwise. A typed address with no scheme becomes `https://`; plain `http://`
+is kept only for oMLX on this Mac. An `http://` address on another machine is
+allowed to be configured — a Mac Studio under the desk has no certificate —
+but nothing is sent to it until you say so once, in Settings → Model, under a
+warning that names what would cross the network unencrypted: the transcript,
+the meeting title, the attendees' names and your oMLX API key. The permission
+is recorded against that exact address and withdrawn when it changes.
 
 Weights are **gigabytes and never download on their own** — meetfacts has no model
 download of its own at all; models are added in oMLX's dashboard. Summaries are

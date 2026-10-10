@@ -180,6 +180,21 @@ enum Config {
         return OMLXEngine.address(typed)
     }
 
+    /// The oMLX address the user deliberately allowed to be used over plain
+    /// HTTP, normalized the same way `omlxHost()` is so the two can be
+    /// compared at all.
+    ///
+    /// Stored as the whole address rather than a flag so the permission cannot
+    /// outlive the server it was given for. Hand-editing this file to point
+    /// `omlx_host` at an `http://` machine therefore does not start sending to
+    /// it; that still needs this key to name the same address.
+    static func omlxInsecureOptIn() -> String? {
+        guard let allowed = load()?["omlx_insecure_ok"] as? String, !allowed.isEmpty else {
+            return nil
+        }
+        return OMLXEngine.address(allowed)?.absoluteString
+    }
+
     /// Transcript characters per summary request, overriding the model's own
     /// figure. Set when someone wants a bigger window than the default, or a
     /// smaller one because a long request is taking too long on their machine.
