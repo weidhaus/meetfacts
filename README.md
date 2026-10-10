@@ -1,33 +1,40 @@
-# quill
+<p align="center">
+  <img src="Branding/logo-1024.png" width="128" alt="Meetfacts app icon: a silver M whose two halves stop just short of an amber dot, on a dark graphite tile">
+</p>
+
+<h1 align="center">Meetfacts</h1>
 
 A minimal, fully local macOS meeting recorder + transcriber. One menu-bar
 click records your mic and all system audio as two separate tracks; when you
-stop, quill transcribes both on-device and writes a speaker-tagged transcript.
+stop, meetfacts transcribes both on-device and writes a speaker-tagged transcript.
 Nothing ever leaves the machine.
 
-Named for the feather. Sibling of [parrot](https://github.com/El-Patronum/parrot), same skeleton: single
+Sibling of [HoldFn](https://github.com/weidhaus/holdfn), same skeleton: single
 Swift binary, menu-bar tray, no app bundle.
 
 ## Install
 
 ```sh
-cd quill
-swift build -c release
-sudo cp .build/release/quill /usr/local/bin/quill
-quill install --launch-at-login   # optional — runs in the background on login
+cd quill                              # the checkout directory is still named quill
+swift build -c release --arch arm64
+sudo cp .build/release/meetfacts /usr/local/bin/meetfacts
+meetfacts install --launch-at-login   # optional — runs in the background on login
 ```
 
-**Requires:** macOS 15+ (Core Audio process taps for system audio — no
-virtual device, no kernel extension). Apple Silicon recommended for
-transcription speed.
+**Requires:** macOS 26+ on Apple Silicon (Core Audio process taps for system
+audio — no virtual device, no kernel extension). There is no Intel build.
 
 ## How to use
 
-1. **Run it** (`quill` in a terminal, or the LaunchAgent).
-2. **Click the feather in the menu bar → Start recording.** First use prompts
+1. **Run it** (`meetfacts` in a terminal, or the LaunchAgent).
+2. **Click the M in the menu bar → Start recording.** Every recording
+   starts with a small panel holding the question to read out to the others
+   (Deutsch Sie, Deutsch du or English); nothing records until **Everyone
+   Agreed**, and once the recording runs it shows the follow-up question for
+   ten seconds, so their yes is on the recording. First use prompts
    for microphone and System Audio Recording permissions. While recording, the
-   icon turns red with a running elapsed counter, and macOS shows the purple
-   recording indicator.
+   M turns heavy and red, the menu shows a running elapsed counter, and macOS
+   shows the purple recording indicator.
 3. **Click → Stop recording** when the meeting ends. Transcription starts
    automatically (the menu shows progress); a notification fires when the
    transcript is ready.
@@ -42,7 +49,8 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 |---|---|
 | `mic.caf` | your side (LPCM while recording, AAC once stopped) |
 | `system.caf` | everything the Mac played — the other side of the call (same) |
-| `meta.json` | start/end timestamps, duration, per-track start offsets |
+| `meta.json` | start/end timestamps, duration, per-track start offsets, `consent` |
+| `consent.json` | the owner's "Everyone Agreed": `confirmed_at`, `language`, `wording` — written before any audio |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
 | `meeting.json` | title, platform, organiser and attendees, when known |
@@ -68,8 +76,8 @@ Built in, on-device, automatic. The default engine is **Parakeet TDT 0.6B v3**
 (25 European languages) via [FluidAudio](https://github.com/FluidInference/FluidAudio)'s
 Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Models
 (~480 MB) download once on first transcription into FluidAudio's shared
-per-machine cache — the same v3 weights [parrot](https://github.com/El-Patronum/parrot)
-uses, so installing both apps costs one download, not two. `quill doctor`
+per-machine cache — the same v3 weights [HoldFn](https://github.com/weidhaus/holdfn)
+uses, so installing both apps costs one download, not two. `meetfacts doctor`
 tells you whether they're already cached so you're never downloading after an
 important meeting. Set `"engine": "parakeet-v2"` in config for the
 English-only v2 model.
@@ -77,9 +85,9 @@ English-only v2 model.
 The system track is also speaker-diarized (FluidAudio's offline pipeline;
 ~130 MB of models download once), so multi-party calls come out as `them 1`,
 `them 2`, … instead of one undifferentiated `them`. Name a voice once —
-`quill speakers name "them 2" "Andres"` — and the transcript is rewritten
-*and* the voice is remembered in `~/.config/quill/speakers.json`, so future
-meetings label that person by name automatically. `quill speakers list`
+`meetfacts speakers name "them 2" "Andres"` — and the transcript is rewritten
+*and* the voice is remembered in `~/.config/meetfacts/speakers.json`, so future
+meetings label that person by name automatically. `meetfacts speakers list`
 shows the detected voices with sample lines. Disable with
 `"transcription": { "diarization": false }`.
 
@@ -95,7 +103,7 @@ large-v3-turbo) is planned as the fallback / re-transcription option.
 
 ## Config
 
-Optional, at `~/.config/quill/config.json`:
+Optional, at `~/.config/meetfacts/config.json`:
 
 ```json
 {
@@ -109,9 +117,9 @@ Optional, at `~/.config/quill/config.json`:
   config > `~/Recordings`. Set it without editing JSON:
 
   ```sh
-  quill config                                    # show current settings
-  quill config --recordings-dir ~/Meetings        # change where sessions save
-  quill install --launch-at-login --out ~/Meetings
+  meetfacts config                                    # show current settings
+  meetfacts config --recordings-dir ~/Meetings        # change where sessions save
+  meetfacts install --launch-at-login --out ~/Meetings
   ```
 
   The directory is created and checked for writability when you set it, rather
@@ -136,13 +144,13 @@ Optional, at `~/.config/quill/config.json`:
 ## CLI
 
 ```sh
-quill                        # run the menu-bar daemon (^C to quit)
-quill run --out <dir>        # custom recordings root (default ~/Recordings)
-quill doctor                 # check permissions, recordings folder, models
-quill speakers list          # detected voices in the latest session
-quill speakers name "them 2" "Andres"   # rename + remember the voice
-quill install --launch-at-login
-quill install --uninstall
+meetfacts                        # run the menu-bar daemon (^C to quit)
+meetfacts run --out <dir>        # custom recordings root (default ~/Recordings)
+meetfacts doctor                 # check permissions, recordings folder, models
+meetfacts speakers list          # detected voices in the latest session
+meetfacts speakers name "them 2" "Andres"   # rename + remember the voice
+meetfacts install --launch-at-login
+meetfacts install --uninstall
 ```
 
 ## Stack
@@ -169,28 +177,37 @@ Third-party code licences are in [NOTICE](NOTICE); model weight terms are in
 
 ## Notifications and the app wrapper
 
-`quill install` places a minimal `LSUIElement` wrapper at
-`~/Applications/quill.app` and points the LaunchAgent at it. Two reasons, both
+`meetfacts install` places a minimal `LSUIElement` wrapper at
+`~/Applications/meetfacts.app` and points the LaunchAgent at it. Two reasons, both
 about identity:
 
 - Launch Services ignores the embedded `__TEXT,__info_plist` and reports no
   bundle identifier for a bare executable. Without one, `UserNotifications`
   refuses to post, and notifications fall back to AppleScript — which shows the
-  blank osascript badge instead of quill's icon.
+  blank osascript badge instead of meetfacts's icon.
 - The bundle is signed with its designated requirement pinned to the
   identifier, so a reinstall is not "new code" to macOS and your Privacy grants
-  survive it.
+  survive it. A Developer ID build also pins Developer ID and the team, so
+  code that merely claims the identifier is not accepted as an update.
+  Signing picks the team's Developer ID by SHA-1; with more than one in the
+  keychain the newest certificate wins, and `DEVELOPER_ID_SHA1` overrides.
 
-The icon is generated at install time from the same feather that sits in the
-menu bar, so there is still no resource bundle to ship next to the binary.
+The icon is drawn at install time from the same mark as the menu bar
+(`BrandMark.swift`, [Branding/brand.md](Branding/brand.md)), so there is still
+no resource bundle to ship next to the binary. A binary built from this
+checkout also compiles `Branding/Meetfacts.icon` with Xcode's `actool` into
+the bundle's `Assets.car` (`CFBundleIconName`), the layered icon macOS 26 draws
+with its glass; `meetfacts.icns` stays as `CFBundleIconFile`. Without the
+checkout or `actool`, the wrapper carries the `.icns` alone and says so; a
+release `meetfacts bundle` refuses instead.
 
 ## Summaries
 
 ```sh
-quill summarize                      # summarize the most recent session
-quill summarize --enable             # and do it automatically from now on
-quill summarize --download           # fetch a local model (asks first)
-quill summarize --model mistral:7b   # Qwen2.5 by default
+meetfacts summarize                      # summarize the most recent session
+meetfacts summarize --enable             # and do it automatically from now on
+meetfacts summarize --download           # fetch a local model (asks first)
+meetfacts summarize --model mistral:7b   # Qwen2.5 by default
 ```
 
 Produces `summary.md` and `summary.json` beside the transcript: an overview,
@@ -206,14 +223,14 @@ everybody:
 | **A model served by oMLX** | Reads more of a long meeting at once, at the price of installing [oMLX](https://github.com/jundot/omlx) and a model download in its dashboard |
 
 Both run entirely on this Mac. There is no cloud option and there will not be
-one: it would undo the only promise quill makes that matters.
+one: it would undo the only promise meetfacts makes that matters.
 
 oMLX is normally on this Mac, but it does not have to be — `omlx_host` points
-quill at a server on your own network, for the case where a Mac Studio does the
+meetfacts at a server on your own network, for the case where a Mac Studio does the
 work for a laptop. That is the one setting that moves a transcript off this
 machine, and the Model settings say so plainly whenever it is set.
 
-Weights are **gigabytes and never download on their own** — quill has no model
+Weights are **gigabytes and never download on their own** — meetfacts has no model
 download of its own at all; models are added in oMLX's dashboard. Summaries are
 off by default for the same reason.
 
@@ -228,12 +245,12 @@ transcript — it is generated after, never instead.
 
 ## Meeting context
 
-quill can work out what meeting a recording belongs to, and nudge you when one
+meetfacts can work out what meeting a recording belongs to, and nudge you when one
 starts without a recording running — the failure that costs you a transcript.
 
 ```sh
-quill meeting                     # what quill can tell right now
-quill meeting --enable-calendar   # grant calendar access and turn it on
+meetfacts meeting                     # what meetfacts can tell right now
+meetfacts meeting --enable-calendar   # grant calendar access and turn it on
 ```
 
 Three signals, none requiring Accessibility:
@@ -242,7 +259,7 @@ Three signals, none requiring Accessibility:
   that catches Google Meet in a browser without a calendar — no amount of
   app-versus-browser reasoning separates a call from a video, but a call holds
   your microphone and a video does not. It asks *which* app is capturing rather
-  than whether the device is busy, because parrot holds the microphone open for
+  than whether the device is busy, because holdfn holds the microphone open for
   its whole idle window and would otherwise look like a permanent meeting.
 
 
@@ -260,11 +277,11 @@ diarization and the nudge; what you lose is attendee names.
 A reminder needs the signal to hold across several checks before firing.
 Slack and Discord play audio for notification dings, not just calls — the
 difference between a ding and a meeting is that a meeting keeps making noise.
-quill nudges once per meeting, never while already recording, and
+meetfacts nudges once per meeting, never while already recording, and
 `"meeting_reminders": false` turns it off.
 
 ```sh
-quill notify --test    # check notifications appear and carry quill's icon
+meetfacts notify --test    # check notifications appear and carry meetfacts's icon
 ```
 
 When anything is known, it lands beside the transcript as `meeting.json`, with
@@ -274,7 +291,7 @@ both — so a transcript never implies more certainty than it has.
 ## Choosing what to record
 
 ```sh
-quill devices        # microphones, and the apps currently playing audio
+meetfacts devices        # microphones, and the apps currently playing audio
 ```
 
 Both are also in the menu bar, rebuilt each time you open it, since devices and
@@ -293,15 +310,15 @@ is playing in another tab — all of it into the transcript. Scope it instead:
 ```
 
 `mode` is `all` (default), `only`, or `exclude`; `apps` are bundle ids from
-`quill devices`.
+`meetfacts devices`.
 
 Electron apps play audio through a *helper* process — Chrome's audio comes from
 `com.google.Chrome.helper`, and `com.google.Chrome` never appears in the process
-list at all — so quill matches an app and every helper it owns. You choose
+list at all — so meetfacts matches an app and every helper it owns. You choose
 "Google Chrome" and get Chrome.
 
 > **Scoped taps are bound at record start.** An app that begins playing *after*
-> you hit record is not captured in `only` mode, and quill falls back to
+> you hit record is not captured in `only` mode, and meetfacts falls back to
 > recording everything if none of the chosen apps are playing yet, rather than
 > silently recording an empty meeting. Start the call before you start
 > recording. `exclude` mode has no such caveat and is the better choice for
@@ -314,6 +331,38 @@ minute** transiently — about 1.3 GB for 90 minutes — dropping to ~25 MB once
 compressed. That is the price of a recording that survives a crash, and it is
 the right trade for the one artifact you cannot re-create.
 
+## It used to be called quill
+
+Renamed on 2026-09-29. The repository followed on 2026-10-01 and is now
+`weidhaus/meetfacts`; only the checkout directory still carries the old name,
+because the release tooling looks for it there. Everything the product
+identifies itself by changed:
+
+| | Before | Now |
+|---|---|---|
+| Command | `quill` | `meetfacts` |
+| Bundle id, LaunchAgent label | `com.patronum.quill` | `com.meetfacts.Meetfacts` |
+| App bundle | `/Applications/quill.app` | `/Applications/meetfacts.app` |
+| Settings | `~/.config/quill/` | `~/.config/meetfacts/` |
+| Licence, trial, speaker profiles | `~/Library/Application Support/quill/` | `~/Library/Application Support/Meetfacts/` |
+| Licence `products` entry | `quill` | `meetfacts` |
+| Env overrides | `QUILL_*` | `MEETFACTS_*` |
+| Update feed | `downloads/quill/appcast.xml` | `downloads/meetfacts/appcast.xml` |
+
+The first launch of a renamed build moves the two state directories to their new
+names (`Rebrand.swift`) and boots out the old LaunchAgent, so settings, licence,
+trial and named speakers carry over untouched. It is a move, not a copy: a
+pre-rebrand build left on the same Mac comes up on defaults afterwards.
+Recordings are not touched — they never carried the product name.
+
+**What breaks first.** The bundle identifier changed, so macOS treats this as a
+different app and Microphone / System Audio Recording / Calendar / Reminders
+have to be granted again — run `meetfacts doctor` to see what is missing.
+`/Applications/quill.app` is left behind inert; drag it to the Trash. A copy
+installed before the rename keeps the old `SUFeedURL` baked into its
+`Info.plist` and will never be offered a Meetfacts release, so update that one
+by hand once.
+
 ## Gotchas
 
 - A global tap records *everything* the Mac plays. Scope it per app — see
@@ -323,7 +372,7 @@ the right trade for the one artifact you cannot re-create.
 - The default Parakeet v3 covers 25 European languages; `"engine":
   "parakeet-v2"` pins the English-only v2 model.
 - The binary embeds its Info.plist (`__TEXT,__info_plist`) so TCC can
-  attribute permissions to quill itself when running as a LaunchAgent.
+  attribute permissions to meetfacts itself when running as a LaunchAgent.
 
 ## Licence
 
@@ -338,3 +387,5 @@ Licence. It stays MIT: anyone may fork from that commit under those terms.
 
 Third-party code licences are in [NOTICE](NOTICE). Model weight terms — and
 what CC-BY-4.0 obliges us to credit — are in [MODELS.md](MODELS.md).
+
+Brand assets and rules are in [Branding/](Branding/brand.md).
