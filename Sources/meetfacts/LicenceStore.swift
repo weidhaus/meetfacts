@@ -13,7 +13,7 @@ protocol LicenceVault: Sendable {
     func clear()
 }
 
-/// The record, plus a checksum over it.
+/// The encoded record, plus a checksum over the bytes as stored.
 ///
 /// Tamper-*evident*: it catches a truncated write and a casual edit, and it
 /// would not survive five minutes against somebody willing to find the salt
@@ -22,7 +22,12 @@ protocol LicenceVault: Sendable {
 /// asked again every week.
 enum LicenceEnvelope {
     private struct Sealed: Codable {
-        let record: LicenceRecord
+        /// The encoded record as a string, so the checksum is over the exact
+        /// bytes that were stored. Verifying a re-encoded model instead makes
+        /// every added, removed or renamed field a seal break: the recomputed
+        /// body stops matching, `open` returns nil, and a paying customer
+        /// silently lands on the free tier after an update.
+        let body: String
         let check: String
     }
 
@@ -30,27 +35,46 @@ enum LicenceEnvelope {
         data: SHA256.hash(data: Data("meetfacts licence cache v1".utf8)))
 
     static func seal(_ record: LicenceRecord) -> Data? {
-        guard let check = checksum(record) else { return nil }
-        return try? encoder.encode(Sealed(record: record, check: check))
+        guard let body = try? encoder.encode(record) else { return nil }
+        return seal(body: body)
+    }
+
+    /// Seal bytes that are not necessarily what this build encodes.
+    ///
+    /// Exists for the selftest, which has to be able to build an envelope this
+    /// build's `LicenceRecord` would never produce — one written by an older
+    /// version, carrying a field since removed — to prove that opening it still
+    /// works.
+    ///
+    /// Refuses anything that does not survive the `Data` -> `String` -> `Data`
+    /// round trip, rather than sealing it anyway. What gets stored is `text`,
+    /// so a MAC over `body` is only the right MAC while the two agree — and
+    /// Foundation's `String(data:encoding:.utf8)` strips a leading UTF-8 BOM on
+    /// Darwin, which is exactly what any byte source that is not `JSONEncoder`
+    /// tends to hand you. Sealing it would write cleanly and then open as nil:
+    /// Pro off, another activation spent. Fail closed instead.
+    static func seal(body: Data) -> Data? {
+        guard let text = String(data: body, encoding: .utf8), Data(text.utf8) == body
+        else { return nil }
+        return try? encoder.encode(Sealed(body: text, check: mac(body)))
     }
 
     static func open(_ data: Data) -> LicenceRecord? {
-        guard let sealed = try? decoder.decode(Sealed.self, from: data),
-            let expected = checksum(sealed.record),
-            expected == sealed.check
-        else { return nil }
-        return sealed.record
+        guard let sealed = try? decoder.decode(Sealed.self, from: data) else { return nil }
+        let body = Data(sealed.body.utf8)
+        guard mac(body) == sealed.check else { return nil }
+        return try? decoder.decode(LicenceRecord.self, from: body)
     }
 
-    private static func checksum(_ record: LicenceRecord) -> String? {
-        guard let body = try? encoder.encode(record) else { return nil }
-        return Data(HMAC<SHA256>.authenticationCode(for: body, using: saltedKey))
+    private static func mac(_ body: Data) -> String {
+        Data(HMAC<SHA256>.authenticationCode(for: body, using: saltedKey))
             .map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Sorted keys so the same record always encodes to the same bytes —
-    /// without that the checksum would depend on dictionary ordering and
-    /// fail at random.
+    /// Sorted keys so the same record always encodes to the same bytes. The
+    /// checksum no longer depends on it — that is taken over whatever was
+    /// stored, whatever order it is in — but a deterministic envelope is what
+    /// makes the stored bytes comparable by eye and by a check, so keep it.
     private static var encoder: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
