@@ -262,22 +262,41 @@ HTTP servers on loopback, points the engine at one, has it answer `301`, `302`,
 received nothing at all — no request, no transcript, no `Authorization` header.
 One of those is deliberately repeated without clearing Foundation's cache,
 because a `301` is cacheable: a redirect that comes back out of the cache is
-refused in exactly the same way, and a cache hit means the request never left
-the Mac at all.
+refused in exactly the same way, and for that request answering from the cache
+sends less than asking again would. That is not a general claim in the cache's
+favour — a remembered `3xx` can outlive the configuration that produced it and
+go on reporting a wrong address after the server has been fixed, which is why
+restarting meetfacts is the cure for that one. The permission is still checked
+before every load, cache hit or not.
 It then drives the identical redirect through `URLSession.shared`, which *does*
 follow it, so the check can still fail: go back to the shared session and the
 "received nothing" assertions break instead of quietly passing.
 
+What "received nothing" means precisely: the second server records complete
+HTTP requests, so the checks establish that none arrived there — not that no
+connection was ever attempted. The engine's refusal is unconditional in the
+source, and these checks are about whether Foundation honours it.
+
+The engine that sends those requests is built with a key the check made up, so
+`selftest` never carries the oMLX key of whoever ran it to a throwaway
+listener: the credential source is something the engine is given, the real one
+by default and a fixed one only when asked for by name, and a separate section
+requires a fixed one to read neither the keychain nor oMLX's settings file.
+
 ```sh
-swift run meetfacts selftest --only omlx  # address, transport, redirects, permission lifetime
+swift run meetfacts selftest --only omlx  # address, transport, redirects, credential source, permission lifetime
 ```
 
 **The gap in that:** every case is plain HTTP, so a redirect *down* from a TLS
-endpoint to `http://` is not exercised live. That needs a trusted local
-certificate, and the only way to get one into a test is to loosen the trust the
-app relies on everywhere else. What covers it instead is that the refusal has no
-scheme branch at all — it refuses every proposed redirect, including the
-scheme-changing case the self-check does drive.
+endpoint to `http://` is not exercised live. That needs a certificate the
+harness trusts, which can be arranged without weakening the trust the app
+relies on, but is more machinery than this buys. What covers it instead is that
+the refusal has no scheme branch at all — it refuses every proposed redirect,
+including the scheme-changing case the self-check does drive.
+
+**And one platform gap:** CI runs this on macOS 27. The package supports macOS
+26, where the checks have not been run — `swift run meetfacts selftest --only omlx`
+on a 26 machine is what closes that, in one command.
 
 Weights are **gigabytes and never download on their own** — meetfacts has no model
 download of its own at all; models are added in oMLX's dashboard. Summaries are
