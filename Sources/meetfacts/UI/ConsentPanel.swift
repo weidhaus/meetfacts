@@ -1,0 +1,259 @@
+import AppKit
+import SwiftUI
+
+/// Asking the others before recording them.
+///
+/// Recording someone's private words without their agreement is an offence
+/// in Germany (§ 201 StGB), and for work conversations the GDPR wants consent
+/// asked for before recording starts and given actively. So every recording
+/// starts here (D12): Meetfacts shows the question, the owner reads it out,
+/// and the microphone opens only after "Everyone Agreed". The others' yes is
+/// then in the first seconds of the recording; the session keeps a record of
+/// the owner's tap. Wording from the HoldFn spec, §4.
+enum Consent {
+    enum Language: String, CaseIterable, Identifiable, Sendable {
+        case deSie = "de-Sie"
+        case deDu = "de-du"
+        case en
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .deSie: return "Deutsch, Sie"
+            case .deDu: return "Deutsch, du"
+            case .en: return "English"
+            }
+        }
+
+        /// What the owner reads out before starting.
+        var question: String {
+            let german =
+                "Bevor wir anfangen: Ich würde unser Gespräch gern aufnehmen, damit ich es später "
+                + "als Text und Zusammenfassung nachlesen kann. Die Aufnahme bleibt bei mir und geht "
+                + "an niemanden weiter. "
+            switch self {
+            case .deSie: return german + "Sind Sie damit einverstanden?"
+            case .deDu: return german + "Bist du einverstanden?"
+            case .en:
+                return "Before we start: I’d like to record this conversation so I can read it back "
+                    + "later as text and a summary. The recording stays with me and isn’t shared "
+                    + "with anyone. Is that all right with you?"
+            }
+        }
+
+        /// Asked again once the recording runs, so the yes is on it.
+        var afterStart: String {
+            self == .en
+                ? "We’re recording now – is everyone OK with that?"
+                : "Die Aufnahme läuft – sind alle einverstanden?"
+        }
+
+        func quoted(_ text: String) -> String {
+            self == .en ? "“\(text)”" : "„\(text)“"
+        }
+
+        /// Meetfacts has no recording language (Parakeet detects it), so the
+        /// first of the Mac's languages it has wording for; formal German,
+        /// because the people on a call are more often Sie than du.
+        static func preferred(_ languages: [String] = Locale.preferredLanguages) -> Language {
+            let code = languages.lazy
+                .compactMap { Locale(identifier: $0).language.languageCode?.identifier }
+                .first { $0 == "de" || $0 == "en" }
+            return code == "de" ? .deSie : .en
+        }
+    }
+
+    /// The owner's tap on "Everyone Agreed". Required to create a
+    /// `RecordingSession`, so no path can open the microphone without one.
+    struct Record: Sendable {
+        let confirmedAt: Date
+        let language: Language
+
+        var json: [String: String] {
+            [
+                "confirmed_at": ISO8601DateFormatter().string(from: confirmedAt),
+                "language": language.rawValue,
+                "wording": language.question,
+            ]
+        }
+    }
+
+    /// Written into the session folder before any audio, so a recording that
+    /// is interrupted, and has its meta.json rebuilt, still carries the record.
+    static let fileName = "consent.json"
+
+    static func stored(in dir: URL) -> Any? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(fileName)) else {
+            return nil
+        }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+}
+
+/// The question, then — once the recording runs — the question again.
+@MainActor
+@Observable
+final class ConsentModel {
+    enum Phase { case asking, starting, recording }
+
+    var phase = Phase.asking
+    var language = Consent.Language.preferred()
+    var onAgreed: (Consent.Record) -> Void = { _ in }
+    var onClose: () -> Void = {}
+}
+
+struct ConsentView: View {
+    @Bindable var model: ConsentModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.m) {
+            if model.phase == .asking { asking } else { afterStart }
+        }
+        .padding(Studio.Space.xl)
+        .frame(width: 440)
+    }
+
+    private var asking: some View {
+        Group {
+            VStack(alignment: .leading, spacing: Studio.Space.xs) {
+                Text("Meetfacts isn’t recording yet.").font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text("In Germany, recording someone without their agreement is an offence (§ 201 StGB). Ask first.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Ask").font(.headline).padding(.top, Studio.Space.s)
+                .accessibilityAddTraits(.isHeader)
+            Picker("Language", selection: $model.language) {
+                ForEach(Consent.Language.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            question(model.language.question)
+            Text("If anyone says no, don’t record.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { model.onClose() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Everyone Agreed") {
+                    // A second press before the view changes must not start a second session.
+                    guard model.phase == .asking else { return }
+                    model.phase = .starting
+                    model.onAgreed(Consent.Record(confirmedAt: Date(), language: model.language))
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, Studio.Space.s)
+        }
+    }
+
+    private var afterStart: some View {
+        Group {
+            if model.phase == .recording {
+                Label {
+                    Text("Meetfacts is recording.")
+                } icon: {
+                    Image(systemName: "circle.fill").imageScale(.small).foregroundStyle(Studio.recordingInk)
+                }
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                Text("Ask:").font(.headline).padding(.top, Studio.Space.s)
+                    .accessibilityAddTraits(.isHeader)
+                question(model.language.afterStart)
+                Text("Wait for the yes.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                // No question yet: it says the recording runs, and opening the
+                // devices has stalled for seconds before; asked now, the yes
+                // would land before the file starts.
+                Text("Starting…").font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            HStack {
+                Spacer()
+                // Dismisses, doesn't confirm: a second Return after "Everyone
+                // Agreed" must not hide the question before it is shown.
+                Button("Close") { model.onClose() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.top, Studio.Space.s)
+        }
+    }
+
+    private func question(_ text: String) -> some View {
+        Text(model.language.quoted(text))
+            .font(.body)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A small floating panel rather than a sheet: Meetfacts is a menu-bar agent
+/// with no window to hang a sheet from.
+@MainActor
+final class ConsentPanel {
+    private let model = ConsentModel()
+    private var panel: NSPanel?
+    private var autoClose: Task<Void, Never>?
+
+    /// Show the question; `onAgreed` runs on "Everyone Agreed", never on
+    /// Cancel or on closing the panel. Asking again while it is open only
+    /// brings it forward.
+    func ask(onAgreed: @escaping (Consent.Record) -> Void) {
+        autoClose?.cancel()
+        model.onAgreed = onAgreed
+        model.onClose = { [weak self] in self?.close() }
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        if !panel.isVisible || model.phase != .asking {
+            model.phase = .asking
+            model.language = .preferred()
+            // Rebuilt per ask so a change of appearance in Settings applies.
+            let host = NSHostingView(
+                rootView: ConsentView(model: model)
+                    .preferredColorScheme(AppearanceMode.named(Config.appearanceMode()).colorScheme))
+            panel.contentView = host
+            // Sized now, not on the next layout pass, or it centres a zero rect.
+            panel.setContentSize(host.fittingSize)
+            panel.center()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    /// The recording runs: ask once more, on the record, then get out of the
+    /// way after ten seconds.
+    func recordingStarted() {
+        guard panel?.isVisible == true else { return }
+        model.phase = .recording
+        autoClose = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            self?.close()
+        }
+    }
+
+    func close() {
+        autoClose?.cancel()
+        panel?.orderOut(nil)
+    }
+
+    private func makePanel() -> NSPanel {
+        let panel = NSPanel(
+            contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        // Neutral: the same panel stays up once the recording runs.
+        panel.title = "Recording Consent"
+        panel.isFloatingPanel = true
+        // Stays up while the owner clicks back into the call to read it out.
+        panel.hidesOnDeactivate = false
+        // And over a full-screen call, which is where it is needed.
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.isReleasedWhenClosed = false
+        return panel
+    }
+}
