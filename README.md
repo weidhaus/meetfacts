@@ -5,13 +5,13 @@ click records your mic and all system audio as two separate tracks; when you
 stop, meetfacts transcribes both on-device and writes a speaker-tagged transcript.
 Nothing ever leaves the machine.
 
-Sibling of [HoldFn](https://github.com/El-Patronum/parrot), same skeleton: single
+Sibling of [HoldFn](https://github.com/weidhaus/holdfn), same skeleton: single
 Swift binary, menu-bar tray, no app bundle.
 
 ## Install
 
 ```sh
-cd quill                              # the repository is still named quill
+cd quill                              # the checkout directory is still named quill
 swift build -c release
 sudo cp .build/release/meetfacts /usr/local/bin/meetfacts
 meetfacts install --launch-at-login   # optional — runs in the background on login
@@ -68,7 +68,7 @@ Built in, on-device, automatic. The default engine is **Parakeet TDT 0.6B v3**
 (25 European languages) via [FluidAudio](https://github.com/FluidInference/FluidAudio)'s
 Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Models
 (~480 MB) download once on first transcription into FluidAudio's shared
-per-machine cache — the same v3 weights [HoldFn](https://github.com/El-Patronum/parrot)
+per-machine cache — the same v3 weights [HoldFn](https://github.com/weidhaus/holdfn)
 uses, so installing both apps costs one download, not two. `meetfacts doctor`
 tells you whether they're already cached so you're never downloading after an
 important meeting. Set `"engine": "parakeet-v2"` in config for the
@@ -316,9 +316,10 @@ the right trade for the one artifact you cannot re-create.
 
 ## It used to be called quill
 
-Renamed on 2026-09-29. The repository is still `El-Patronum/quill` — only the
-product was renamed — so the checkout directory and the clone URL keep the old
-name while everything the product identifies itself by changed:
+Renamed on 2026-09-29. The repository followed on 2026-10-01 and is now
+`weidhaus/meetfacts`; only the checkout directory still carries the old name,
+because the release tooling looks for it there. Everything the product
+identifies itself by changed:
 
 | | Before | Now |
 |---|---|---|
