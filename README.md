@@ -346,6 +346,35 @@ installed before the rename keeps the old `SUFeedURL` baked into its
 `Info.plist` and will never be offered a Meetfacts release, so update that one
 by hand once.
 
+## Shipping a release
+
+`meetfacts bundle` builds the artifact you distribute — the same wrapper the
+installer makes, signed with whatever identity you name.
+
+```sh
+swift build -c release
+.build/release/meetfacts bundle --output ~/Desktop --identity "Developer ID Application: ..."
+```
+
+A Release build **refuses** to produce a bundle it would be wrong to ship, and
+exits 1 without writing an `.app`:
+
+- the signing identity cannot be notarized — ad-hoc (`-`) or a self-signed
+  `*-dev` certificate. Gatekeeper refuses an un-notarized app on a customer's
+  Mac, so a bundle signed that way is not a release artifact.
+
+Debug builds are deliberately exempt: `swift build` then `.build/debug/meetfacts
+bundle` still signs with the local development certificate and only warns. The
+refusals themselves are checked in both configurations by `meetfacts selftest`
+— they live in `BundleCommand.releaseBlocker`, apart from the `#if !DEBUG` that
+calls it, because a gate only reachable in a Release build is a gate nothing
+tests.
+
+**What breaks first.** There is no `PolarConfig` in this repo yet, so the
+identity is the only thing `bundle` refuses on. When the Polar port lands the placeholder
+check joins it — `releaseBlocker` already takes the argument and holdfn's copy
+of the gate is the one to match.
+
 ## Gotchas
 
 - A global tap records *everything* the Mac plays. Scope it per app — see
