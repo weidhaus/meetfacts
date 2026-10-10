@@ -92,6 +92,8 @@ struct SelfTest: ParsableCommand {
             ("trial", trial),
             ("omlxAddress", omlxAddress),
             ("omlxTransport", omlxTransport),
+            ("omlxRedirects", omlxRedirects),
+            ("omlxPermissionLifetime", omlxPermissionLifetime),
         ]
     }
 
@@ -137,6 +139,29 @@ struct SelfTest: ParsableCommand {
         c.expect(text("[::1]:8000"), "http://[::1]:8000", "and over IPv6")
         c.expect(text("127.0.0.1.example.com:8000"), "https://127.0.0.1.example.com:8000",
                  "a name that merely starts like loopback is not loopback")
+        c.expect(text("0.0.0.0:8000"), "https://0.0.0.0:8000",
+                 "every interface is not this machine — it is reachable from the network")
+        c.expect(text("localhost.:8000"), "https://localhost.:8000",
+                 "a trailing dot is not the loopback name; asking again is the safe way to be wrong")
+        c.expect(text("127.0.0.01:8000"), "http://127.0.0.01:8000", "a padded octet still is loopback")
+
+        // The predicate itself, where a bad octet can be put in front of it
+        // without having to also be a URL the parser accepts.
+        c.expect(OMLXEngine.isLoopback("127.0.0.1"), true, "the address itself")
+        c.expect(OMLXEngine.isLoopback("127.+1.0.1"), false,
+                 "a signed octet is not a number here, though Int(_:) reads one")
+        c.expect(OMLXEngine.isLoopback("127.-1.0.1"), false, "negative likewise")
+        c.expect(OMLXEngine.isLoopback("127.0.0.١"), false, "nor is an Arabic-Indic digit an octet")
+        c.expect(OMLXEngine.isLoopback("127.0.0.0001"), false, "four digits is not an octet")
+        c.expect(OMLXEngine.isLoopback("127.0.0."), false, "nor is a missing one")
+        c.expect(OMLXEngine.isLoopback("127.0.0.256"), false, "nor one out of range")
+        c.expect(OMLXEngine.isLoopback("0.0.0.0"), false, "and every interface stays outside the exemption")
+        c.expect(OMLXEngine.isLoopback("localhost."), false, "as does the trailing-dot name")
+        c.expect(OMLXEngine.isLoopback("LOCALHOST"), true, "case is not a different machine")
+        c.expect(OMLXEngine.isLoopback("::1"), true, "and IPv6 loopback is this machine")
+        c.expect(OMLXEngine.isLoopback("0:0:0:0:0:0:0:1"), false,
+                 "written out it is not matched — refusing is the safe way to be wrong")
+        c.expect(OMLXEngine.isLoopback(nil), false, "no host at all is not loopback")
         c.expect(text("ftp://box.example:8000"), "nil", "only http and https can reach oMLX")
         c.expect(text("file:///etc/passwd"), "nil", "a local file is not a server")
         c.expect(text(""), "nil", "empty is not an address")
@@ -153,7 +178,7 @@ struct SelfTest: ParsableCommand {
 
         func mayTransmit(_ typed: String, allowing optIn: String? = nil) -> Bool {
             guard let url = OMLXEngine.address(typed) else { return false }
-            return OMLXEngine(host: url, insecureOptIn: optIn, model: "").mayTransmit
+            return OMLXEngine(host: url, permission: .fixed(optIn), model: "").mayTransmit()
         }
 
         c.expect(mayTransmit("192.168.1.5:8000"), true, "https to another machine needs no permission")
@@ -174,7 +199,7 @@ struct SelfTest: ParsableCommand {
         // is opened, which is why these cases need no network to run.
         func reaching(_ typed: String, allowing optIn: String? = nil) -> String {
             guard let url = OMLXEngine.address(typed) else { return "not an address" }
-            let engine = OMLXEngine(host: url, insecureOptIn: optIn, model: "")
+            let engine = OMLXEngine(host: url, permission: .fixed(optIn), model: "")
             do {
                 _ = try runBlocking { try await engine.condense("a sentence from the meeting") }
                 return "sent"
@@ -187,7 +212,7 @@ struct SelfTest: ParsableCommand {
 
         func listing(_ typed: String, allowing optIn: String? = nil) -> String {
             guard let url = OMLXEngine.address(typed) else { return "not an address" }
-            let engine = OMLXEngine(host: url, insecureOptIn: optIn, model: "")
+            let engine = OMLXEngine(host: url, permission: .fixed(optIn), model: "")
             do {
                 _ = try runBlocking { try await engine.models() }
                 return "asked"
@@ -202,6 +227,106 @@ struct SelfTest: ParsableCommand {
                  "no transcript crosses the network in the clear")
         c.expect(listing("http://box.example:8000"), "refused",
                  "and the Authorization header is not offered to it either")
+    }
+
+    /// A redirect is a second address, chosen by the server rather than by the
+    /// user. `URLSession.shared` follows one by itself, which would have taken
+    /// the transcript past every check in `omlxTransport` above — so neither
+    /// path may use it, and every 3xx is an error rather than a hop.
+    private func omlxRedirects(_ c: Checks) {
+        print("\nOMLXEngine redirects")
+
+        c.expect(OMLXEngine.redirectsRefused, true,
+                 "the session both paths use has the refusal attached, not Foundation's default")
+        c.expect(OMLXEngine.session !== URLSession.shared, true,
+                 "and it is not the shared session, which follows redirects on its own")
+
+        func followed(_ target: String) -> Bool {
+            guard let url = URL(string: target) else { return false }
+            return OMLXEngine.redirect(to: URLRequest(url: url)) != nil
+        }
+
+        c.expect(followed("https://elsewhere.example:8000/v1/chat/completions"), false,
+                 "a body-preserving redirect to another origin is refused")
+        c.expect(followed("http://box.example:8000/v1/chat/completions"), false,
+                 "including one to a machine on the network, which a loopback setting would reach")
+        c.expect(followed("http://127.0.0.1:8000/v1/chat/completions"), false,
+                 "and one down from https to plain http")
+        c.expect(followed("https://127.0.0.1:8000/v1/models"), false,
+                 "and so is same-origin, because oMLX has no use for one")
+
+        // What the refusal then reports. A 3xx left as "oMLX is not running"
+        // sends someone to reinstall a server that answered.
+        c.expect(OMLXEngine.Answer.of(307, location: "https://elsewhere.example/v1"),
+                 .redirected(to: "https://elsewhere.example/v1"),
+                 "a 307 is the address being wrong, named as that")
+        c.expect(OMLXEngine.Answer.of(302), .redirected(to: nil), "with or without a Location")
+        c.expect(OMLXEngine.Answer.of(200), .ok, "200 is still the answer")
+        c.expect(OMLXEngine.Answer.of(401), .needsKey, "401 is still the key")
+        c.expect(OMLXEngine.Answer.of(403), .needsKey, "so is 403")
+        c.expect(OMLXEngine.Answer.of(404), .other(404), "and a missing path is still the caller's call")
+    }
+
+    /// The plain-HTTP yes is read per request, not held. Summarizing an hour
+    /// of transcript is a dozen requests over several minutes, and **Stop
+    /// Sending Over Plain HTTP** has to stop the next one — not the next
+    /// summary.
+    private func omlxPermissionLifetime(_ c: Checks) throws {
+        print("\nOMLXEngine permission lifetime")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-omlx-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        setenv("MEETFACTS_CONFIG", dir.appendingPathComponent("config.json").path, 1)
+        defer { unsetenv("MEETFACTS_CONFIG") }
+
+        try Config.set("omlx_host", to: "http://box.example:8000")
+        try Config.set("omlx_insecure_ok", to: "http://box.example:8000")
+
+        // Built the way the app builds it: both halves from the config file.
+        let engine = OMLXEngine(model: "")
+        c.expect(engine.host.absoluteString, "http://box.example:8000", "the engine is at the allowed address")
+        c.expect(engine.mayTransmit(), true, "which it may use, because the file still names it")
+
+        func refusal(_ work: @escaping @Sendable (OMLXEngine) async throws -> Void) -> String {
+            do {
+                try runBlocking { try await work(engine) }
+                return "sent"
+            } catch OMLXEngine.Trouble.insecureTransport {
+                return "refused"
+            } catch {
+                return "sent"
+            }
+        }
+
+        // The user presses Stop Sending Over Plain HTTP between two chunks.
+        // The engine Summarizer is holding is this one.
+        try Config.remove("omlx_insecure_ok")
+        c.expect(engine.mayTransmit(), false, "withdrawing the permission stops the held engine")
+        c.expect(refusal { _ = try await $0.condense("a sentence from the meeting") }, "refused",
+                 "so the next chunk of a part-written summary is not sent")
+        c.expect(refusal { _ = try await $0.models() }, "refused",
+                 "nor is the Authorization header offered to it again")
+
+        // Given back, and then given for somewhere else: the held engine is
+        // only allowed while the file still names its own address.
+        try Config.set("omlx_insecure_ok", to: "http://box.example:8000")
+        c.expect(engine.mayTransmit(), true, "restored, it may send again")
+        try Config.set("omlx_insecure_ok", to: "http://other.example:8000")
+        c.expect(engine.mayTransmit(), false, "a permission moved to another server is not this one's")
+
+        // The address itself moving on is the same question. An engine built
+        // for the old one must not keep sending there.
+        try Config.set("omlx_insecure_ok", to: "http://box.example:8000")
+        try Config.set("omlx_host", to: "http://other.example:8000")
+        c.expect(engine.mayTransmit(), false, "nor may it send after the address changed under it")
+
+        // A malformed file is a refusal, not a fallback to the last good answer.
+        try Data("{ not json".utf8).write(to: Config.path)
+        c.expect(engine.mayTransmit(), false, "an unreadable config sends nothing")
+
+        c.expect(OMLXEngine(host: OMLXEngine.defaultHost, permission: .liveConfig, model: "").mayTransmit(),
+                 true, "none of which stops oMLX on this Mac, where there is no wire")
     }
 
     private func speakerMigration(_ c: Checks) throws {
