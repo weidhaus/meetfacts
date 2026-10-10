@@ -93,6 +93,7 @@ struct SelfTest: ParsableCommand {
             ("omlxAddress", omlxAddress),
             ("omlxTransport", omlxTransport),
             ("omlxRedirects", omlxRedirects),
+            ("omlxRedirectsLive", omlxRedirectsLive),
             ("omlxPermissionLifetime", omlxPermissionLifetime),
         ]
     }
@@ -265,6 +266,133 @@ struct SelfTest: ParsableCommand {
         c.expect(OMLXEngine.Answer.of(401), .needsKey, "401 is still the key")
         c.expect(OMLXEngine.Answer.of(403), .needsKey, "so is 403")
         c.expect(OMLXEngine.Answer.of(404), .other(404), "and a missing path is still the caller's call")
+    }
+
+    /// The same refusal, through Foundation rather than asserted about it.
+    ///
+    /// `omlxRedirects` above checks the decision and the wiring, which is as
+    /// far as reading the code gets you: whether `URLSession` actually asks a
+    /// task delegate before following a `3xx` on a `.default` session is
+    /// Foundation's behaviour, not ours. So this stands up two throwaway
+    /// servers on loopback, points the engine at one, has it answer with a
+    /// redirect to the other, and looks at who received what. The destination
+    /// is the whole assertion: a redirect that was followed would be a
+    /// request there — the transcript, the meeting title, the attendees'
+    /// names — to an address `mayTransmit()` never saw.
+    ///
+    /// Synthetic content only, loopback only, ports the kernel picks, no
+    /// keychain. The last check drives the identical redirect through
+    /// `URLSession.shared` — the transport this code used to use — and
+    /// requires it to be followed, so the section proves it can still fail:
+    /// if the engine ever goes back to the shared session, the "received
+    /// nothing" checks break rather than quietly passing.
+    ///
+    /// One gap, deliberately not papered over: every case here is HTTP, so a
+    /// redirect *down* from a TLS endpoint to plain `http` is not exercised
+    /// live. That would need a trusted local certificate, and a self-signed
+    /// one is only testable by loosening the trust the app relies on. What
+    /// covers it instead is that `redirect(to:)` has no scheme branch at all
+    /// — it returns nil for everything — plus the scheme-changing case below.
+    private func omlxRedirectsLive(_ c: Checks) {
+        print("\nOMLXEngine redirects, through Foundation")
+        guard let destination = LoopbackHTTP.start(), let origin = LoopbackHTTP.start() else {
+            c.expect(false, true, "two loopback listeners could be opened")
+            return
+        }
+        defer {
+            origin.stop()
+            destination.stop()
+        }
+
+        let marker = "WEI-334 synthetic transcript — not a real meeting"
+        let engine = OMLXEngine(
+            host: URL(string: origin.base)!, permission: .liveConfig, model: "a-model")
+        let elsewhereChat = "\(destination.base)/v1/chat/completions"
+        let elsewhereModels = "\(destination.base)/v1/models/status"
+
+        func outcome(_ work: @escaping @Sendable () async throws -> Void) -> String {
+            do {
+                try runBlocking { try await work() }
+                return "answered"
+            } catch OMLXEngine.Trouble.redirected(let named) {
+                return "refused: \(named ?? "no Location")"
+            } catch {
+                return "\(error)"
+            }
+        }
+
+        // Both production request paths, as the app reaches them: condense()
+        // is the transcript, models() is the one that carries the key.
+        func condensing() -> String {
+            outcome { _ = try await engine.condense(marker) }
+        }
+        func listing() -> String {
+            outcome { _ = try await engine.models() }
+        }
+
+        /// One case: the configured address answers `status`, and the address
+        /// it names must receive nothing.
+        func refused(
+            _ status: Int, to location: String?, by request: () -> String, _ label: String
+        ) {
+            origin.plan(LoopbackHTTP.Reply(status: status, location: location))
+            let answer = request()
+            let asked = origin.taken()
+            let leaked = destination.taken()
+            c.expect(answer, "refused: \(location ?? "no Location")", label)
+            c.expect(asked.count, 1, "  \(status): the configured address was asked once")
+            c.expect(leaked.count, 0, "  \(status): and the address it named received nothing")
+            c.expect(leaked.contains { $0.body.contains(marker) }, false,
+                     "  \(status): no transcript reached it")
+            c.expect(leaked.contains { $0.headers["authorization"] != nil }, false,
+                     "  \(status): nor any Authorization header")
+        }
+
+        refused(307, to: elsewhereChat, by: condensing,
+                "a 307 on the summary POST is refused — the body-preserving one")
+        refused(308, to: elsewhereChat, by: condensing, "and a 308")
+        refused(302, to: elsewhereChat, by: condensing, "and a 302, which would become a GET")
+        refused(303, to: elsewhereChat, by: condensing, "and a 303")
+        refused(301, to: elsewhereModels, by: listing, "a 301 on the model list is refused too")
+        refused(302, to: elsewhereModels, by: listing, "and a 302 there")
+        refused(307, to: "https://127.0.0.1:\(destination.port)/v1/chat/completions", by: condensing,
+                "a redirect that changes scheme is the same refusal, not a different path")
+        refused(307, to: "\(origin.base)/v2/chat/completions", by: condensing,
+                "same-origin is refused as well, because oMLX has no use for one")
+        refused(302, to: nil, by: condensing, "a 3xx with no Location is still the wrong address")
+
+        // The harness can let a request through, so "refused" above is a
+        // decision rather than everything failing: this is the same engine,
+        // the same session, and a 200.
+        origin.plan(LoopbackHTTP.Reply(
+            status: 200, body: #"{"choices":[{"message":{"content":"notes"}}]}"#))
+        c.expect(condensing(), "answered", "a 200 from the configured address still answers")
+        let delivered = origin.taken()
+        c.expect(delivered.count, 1, "having actually been sent")
+        c.expect(delivered.first?.method, "POST", "as a POST")
+        c.expect(delivered.first?.body.contains(marker), true, "carrying the transcript")
+
+        // Sensitivity. The identical 307, driven through URLSession.shared —
+        // what both paths used before WEI-334. Foundation follows it on its
+        // own, so the destination gets the request and answers it, and the
+        // status that comes back is the *destination's*. This is the
+        // regression demonstrated rather than argued from source, and it is
+        // what makes the checks above capable of failing.
+        origin.plan(LoopbackHTTP.Reply(status: 307, location: elsewhereChat))
+        let originChat = "\(origin.base)/v1/chat/completions"
+        let status = (try? runBlocking { () async throws -> Int in
+            var probe = URLRequest(url: URL(string: originChat)!)
+            probe.httpMethod = "POST"
+            probe.timeoutInterval = 10
+            probe.httpBody = Data(marker.utf8)
+            let (_, response) = try await URLSession.shared.data(for: probe)
+            return (response as? HTTPURLResponse)?.statusCode ?? 0
+        }) ?? 0
+        _ = origin.taken()
+        let followed = destination.taken()
+        c.expect(status, 200, "the shared session follows the redirect through to the other server")
+        c.expect(followed.count, 1, "which receives the request the engine refuses to send")
+        c.expect(followed.first?.body, marker, "with the body it was carrying")
     }
 
     /// The plain-HTTP yes is read per request, not held. Summarizing an hour
