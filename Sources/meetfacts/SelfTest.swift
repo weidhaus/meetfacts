@@ -49,6 +49,7 @@ struct SelfTest: ParsableCommand {
         sessionTools(c)
         responsibleProcess(c)
         installerOutput(c)
+        releaseGate(c)
         loginItemPlist(c)
         licenceVerification(c)
         featherFrames(c)
@@ -112,6 +113,43 @@ struct SelfTest: ParsableCommand {
             SpeakerRegistry.migrate(from: tmp.appendingPathComponent("absent.json"),
                                     to: tmp.appendingPathComponent("also-absent.json")),
             false, "no legacy file is not an error")
+    }
+
+    /// `bundle` must refuse to produce an artifact nobody can sell. The bug
+    /// this covers shipped twice: the identity check was a `print` and an
+    /// ad-hoc build still exited 0, so "built" read as "shippable". The gate
+    /// is only *called* under `#if !DEBUG`, so these drive the predicate
+    /// directly — behind the `#if` there is nothing a check can reach.
+    private func releaseGate(_ c: Checks) {
+        print("\nBundleCommand.releaseBlocker")
+        let real = "Developer ID Application: Justus-Constantin Weidhaus (ABCDE12345)"
+        func refusal(_ identity: String, unset: [String] = []) -> String {
+            BundleCommand.releaseBlocker(identity: identity, polarIdentifiersUnset: unset)
+                ?? "allowed"
+        }
+
+        // The WEI-88 title case: no Developer ID in the keychain, so
+        // `defaultSigningIdentity()` falls back to "-" and the build is
+        // un-notarizable.
+        c.expect(refusal("-").hasPrefix("✗"), true, "refuses an adhoc \"-\" identity")
+        c.expect(refusal("-").contains("cannot be notarized"), true, "names why it refused")
+        c.expect(refusal("meetfacts-dev").hasPrefix("✗"), true,
+                 "refuses a self-signed -dev cert")
+        c.expect(refusal(real), "allowed", "allows a real Developer ID")
+
+        // The other half of the gate, dead at the call site until the Polar
+        // port lands (WEI-202) but written and checked now: an id the owner
+        // has not created yet cannot be fixed by a certificate, so it wins
+        // when both are wrong.
+        c.expect(refusal(real, unset: ["organizationID"]).hasPrefix("✗"), true,
+                 "refuses placeholder Polar ids")
+        c.expect(refusal(real, unset: ["organizationID"]).contains("organizationID"), true,
+                 "names which id is still a placeholder")
+        c.expect(refusal("-", unset: ["organizationID"]).contains("placeholder"), true,
+                 "reports the unfixable id first when both are wrong")
+
+        c.expect(Install.usesTimestamp(identity: "-"), false, "usesTimestamp rejects adhoc")
+        c.expect(Install.usesTimestamp(identity: real), true, "usesTimestamp accepts Developer ID")
     }
 
     private func updaterRelaunchOwnership(_ c: Checks) {
