@@ -275,8 +275,9 @@ struct OMLXEngine: SummaryEngine {
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     }
 
-    /// The key to offer, from this engine's own credential source. A `.fixed`
-    /// source reaches neither the keychain nor oMLX's settings file — not even
+    /// The key to offer, from this engine's own credential source. This is
+    /// the only path either request path takes to a key, so a `.fixed` source
+    /// calls neither `OMLXKey.typed()` nor `OMLXKey.fromSettings()` — not even
     /// to find nothing there.
     private func bearer() -> String? {
         switch credential {

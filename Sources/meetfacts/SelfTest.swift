@@ -283,11 +283,14 @@ struct SelfTest: ParsableCommand {
     ///
     /// Synthetic content only, loopback only, ports the kernel picks, and a
     /// `.fixed` credential: the engine here is built with a bearer this check
-    /// made up, so nothing in it reaches for the keychain or for oMLX's
-    /// settings file, and `OMLXKey.lookups` is asserted not to have moved.
-    /// A check that sends a real request to a throwaway listener has no
+    /// made up, so nothing in it calls `OMLXKey.typed()` or
+    /// `OMLXKey.fromSettings()`, and `OMLXKey.lookups` is asserted not to have
+    /// moved. A check that sends a real request to a throwaway listener has no
     /// business carrying somebody's actual key to it — and asserting the
     /// header is only worth anything when the value is one this check chose.
+    /// Those two entry points are the whole of what the counter covers: it is
+    /// evidence about Meetfacts' own oMLX key source, not about Foundation's
+    /// ambient credentials, which never pass through it.
     ///
     /// The last check drives the identical redirect through
     /// `URLSession.shared` — the transport this code used to use — and
@@ -471,11 +474,13 @@ struct SelfTest: ParsableCommand {
         c.expect(followed.count, 1, "which receives the request the engine refuses to send")
         c.expect(followed.first?.body, marker, "with the body it was carrying")
 
-        // Everything above sent real requests, and none of it went looking for
-        // a real key to send with them: no keychain query, no read of oMLX's
-        // settings file, not even one that found nothing.
+        // Everything above sent real requests, and none of it called the app's
+        // key source to find something to send with them — no `typed()`
+        // keychain query, no `fromSettings()` read, not even one that found
+        // nothing. Those two calls are what this establishes; `URLSession`'s
+        // own credential storage is outside it.
         c.expect(OMLXKey.lookups, lookupsBefore,
-                 "and the whole section asked for nobody's actual oMLX key")
+                 "and the whole section called neither OMLXKey.typed() nor fromSettings()")
     }
 
     /// Where the oMLX key comes from, and what that means for the checks that
@@ -488,7 +493,11 @@ struct SelfTest: ParsableCommand {
     /// secret in a place it has no reason to be. So the credential is a source
     /// the engine is given, `.live` by default and `.fixed` only when asked
     /// for by name — and this section establishes both halves: that the app
-    /// still gets the live source, and that a fixed one reaches for nothing.
+    /// still gets the live source, and that a fixed one calls neither
+    /// `OMLXKey.typed()` nor `OMLXKey.fromSettings()`. That pair of calls is
+    /// the claim, precisely: this is regression evidence that the app's own
+    /// oMLX key source was not consulted, not an audit of the OS credential
+    /// stores, and `URLSession`'s ambient credentials would not show up in it.
     private func omlxCredentialSource(_ c: Checks) throws {
         print("\nOMLXEngine credential source")
 
@@ -563,12 +572,12 @@ struct SelfTest: ParsableCommand {
         c.expect(post.header ?? "none", "Bearer a-key-this-check-made-up",
                  "a fixed key is the one that goes out on the summary POST")
         c.expect(post.lookups, 0,
-                 "and sending it read neither the keychain nor oMLX's settings file")
+                 "and sending it called neither OMLXKey.typed() nor fromSettings()")
 
         let get = offered(.fixed("a-key-this-check-made-up"), method: "GET")
         c.expect(get.header ?? "none", "Bearer a-key-this-check-made-up",
                  "the model-list GET offers the same fixed key")
-        c.expect(get.lookups, 0, "having looked nothing up either")
+        c.expect(get.lookups, 0, "having called neither of those either")
 
         // The settings file next to this check has a key in it. A fixed source
         // must not be reading that one — it is standing in for the real
@@ -587,8 +596,12 @@ struct SelfTest: ParsableCommand {
         // The live source, end to end. Behind the keychain flag because
         // `.live` queries the keychain before it reads the file, and that call
         // is the one that puts a modal on the screen where there is no login
-        // keychain — the same reason the `OMLXKey` section is gated. Nothing
-        // here stores or deletes a keychain item.
+        // keychain — the same reason the `OMLXKey` section is gated. So this
+        // case does *not* run in CI, and neither does that section: what CI
+        // establishes is the isolation direction and the settings parsing,
+        // while the live wiring above is established by the two `.credential`
+        // checks and by reading `bearer()`. Nothing here stores or deletes a
+        // keychain item.
         if keychainOptIn("  the live source over the wire") {
             let live = offered(.live)
             c.expect(live.header ?? "none", "Bearer from-a-synthetic-settings-file",
