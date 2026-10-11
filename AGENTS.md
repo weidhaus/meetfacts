@@ -47,3 +47,15 @@ been written, tested, and reviewed; the branches were simply never pushed. Two o
 them carried security fixes that therefore never reached CI or a release build, and
 one review signed off on a commit no third party could fetch. Nothing had to be
 rebuilt — but nobody could tell that without going to the machine that made them.
+
+
+## Hosted CI budget
+
+The owner chose manual-only GitHub Actions checks. Do not add push or
+pull-request triggers, dispatch workflows automatically, or rerun failed
+billing-blocked jobs. Run local lint, build and tests while iterating.
+Request one hosted check for the exact final integration or release commit
+when the owner approves its use of hosted minutes. Record the checked SHA;
+any later code change requires fresh validation. Keep security, signing,
+notarization and release acceptance gates intact. A paused or unrun check
+is not a passing check.
