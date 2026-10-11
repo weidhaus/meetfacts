@@ -51,7 +51,9 @@ rebuilt — but nobody could tell that without going to the machine that made th
 
 ## Hosted CI budget
 
-The owner chose manual-only GitHub Actions checks. Do not add push or
+The owner chose manual-only GitHub Actions checks (`manual-check.yml`).
+The legacy `check.yml` workflow must stay disabled because older branches
+still carry its automatic triggers. Do not add push or
 pull-request triggers, dispatch workflows automatically, or rerun failed
 billing-blocked jobs. Run local lint, build and tests while iterating.
 Request one hosted check for the exact final integration or release commit
