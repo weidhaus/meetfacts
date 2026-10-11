@@ -36,6 +36,38 @@ enum OMLXKey {
 
     static var current: String? { typed() ?? fromSettings() }
 
+    // MARK: - Lookup audit
+
+    /// How many times `typed()` or `fromSettings()` has been called — a
+    /// keychain query, or a read of oMLX's settings file — counted whether or
+    /// not a key was found.
+    ///
+    /// Nothing in the app reads this. It exists so that a check which sends a
+    /// real request can show it never reached for anybody's actual key: an
+    /// `OMLXEngine.Credential.fixed` source must leave this number alone.
+    /// Counting the attempt rather than the hit is deliberate — a lookup that
+    /// found nothing still read the keychain.
+    ///
+    /// Read it for exactly what it measures, which is these two entry points
+    /// and nothing wider. It is not an OS credential audit and not a sandbox:
+    /// it says that Meetfacts' own oMLX key source was not consulted, not that
+    /// no credential store was touched by anything in the process. Foundation
+    /// has its own ambient credentials — `URLCredentialStorage` on the default
+    /// session configuration, and the cached credentials it may offer in answer
+    /// to an HTTP or proxy authentication challenge — and none of those pass
+    /// through here, so none of them would move this number. Establishing
+    /// *that* would need the session configured to carry no credential storage
+    /// and to refuse every non-server-trust challenge, which is a wider
+    /// transport policy than this counter claims.
+    private static let auditLock = NSLock()
+    nonisolated(unsafe) private static var lookupCount = 0
+
+    static var lookups: Int { auditLock.withLock { lookupCount } }
+
+    private static func countLookup() {
+        auditLock.withLock { lookupCount += 1 }
+    }
+
     static var source: Source {
         if typed() != nil { return .typed }
         return fromSettings() != nil ? .omlxSettings : .none
@@ -46,6 +78,7 @@ enum OMLXKey {
     /// to fall back quietly rather than to fail: the server may not want a key
     /// at all.
     static func fromSettings() -> String? {
+        countLookup()
         guard let data = try? Data(contentsOf: settingsURL),
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let auth = object["auth"] as? [String: Any],
@@ -66,6 +99,7 @@ enum OMLXKey {
     }
 
     static func typed() -> String? {
+        countLookup()
         var lookup = query()
         lookup[kSecReturnData as String] = true
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne

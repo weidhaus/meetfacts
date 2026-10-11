@@ -19,13 +19,20 @@ struct ModelList: View {
     @State private var keySource = OMLXKey.source
     @State private var typedHost = Config.omlxHost()?.absoluteString ?? ""
     @State private var host = OMLXEngine(model: "").host
+    @State private var insecureOptIn = Config.omlxInsecureOptIn()
 
     /// oMLX's own admin panel, wherever the server actually is.
     private var dashboard: URL { host.appending(path: "/admin") }
 
     /// Whether oMLX is this machine. Several sentences on this page are
     /// promises that are only true while it is.
-    private var onThisMac: Bool { host.host() == "127.0.0.1" || host.host() == "localhost" }
+    private var onThisMac: Bool { OMLXEngine.isLoopback(host.host()) }
+
+    /// Whether the address would put everything in the clear on a network.
+    private var insecureRemote: Bool { OMLXEngine.isInsecureRemote(host) }
+
+    /// Whether this exact address has been allowed over plain HTTP.
+    private var allowsInsecure: Bool { insecureOptIn == host.absoluteString }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.m) {
@@ -250,6 +257,36 @@ struct ModelList: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if insecureRemote { insecureWarning }
+        }
+    }
+
+    /// The plain-HTTP decision, asked rather than assumed.
+    ///
+    /// A bare address now becomes `https://`, so getting here takes typing
+    /// `http://` in front of another machine. That is allowed — a Mac Studio
+    /// under the desk running oMLX has no certificate — but it is a disclosure
+    /// and it is made once, deliberately, instead of silently on every
+    /// summary.
+    private var insecureWarning: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xs) {
+            Label(
+                "\(host.host() ?? "That server") is addressed over plain http://. The transcript, the "
+                    + "meeting title, the attendees' names and your oMLX API key would cross the network "
+                    + "unencrypted, readable by anything between the two machines.",
+                systemImage: "exclamationmark.triangle")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.errorInk)
+                .fixedSize(horizontal: false, vertical: true)
+            if allowsInsecure {
+                Button("Stop Sending Over Plain HTTP") { allowInsecure(false) }
+            } else {
+                Text("Nothing is sent to it until you allow this. An https:// address is the better fix.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Send Over Plain HTTP Anyway") { allowInsecure(true) }
+            }
         }
     }
 
@@ -266,6 +303,26 @@ struct ModelList: View {
                     return
                 }
                 try Config.set("omlx_host", to: wanted)
+            }
+            // A plain-HTTP yes was given for one machine. Pointing the field
+            // somewhere else withdraws it rather than carrying it over, and
+            // coming back to the old address asks again.
+            if Config.omlxInsecureOptIn() != OMLXEngine.address(wanted)?.absoluteString {
+                try Config.remove("omlx_insecure_ok")
+            }
+            failure = nil
+            Task { await refresh() }
+        } catch {
+            failure = "\(error.localizedDescription)"
+        }
+    }
+
+    private func allowInsecure(_ allow: Bool) {
+        do {
+            if allow {
+                try Config.set("omlx_insecure_ok", to: host.absoluteString)
+            } else {
+                try Config.remove("omlx_insecure_ok")
             }
             failure = nil
             Task { await refresh() }
@@ -294,6 +351,7 @@ struct ModelList: View {
         let engine = OMLXEngine(model: "")
         host = engine.host
         typedHost = Config.omlxHost()?.absoluteString ?? ""
+        insecureOptIn = Config.omlxInsecureOptIn()
         served = (try? await engine.models()) ?? []
         serverRunning = await engine.serverRunning()
         loaded = true

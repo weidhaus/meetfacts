@@ -91,6 +91,11 @@ struct SelfTest: ParsableCommand {
             ("actionItems", actionItems),
             ("trial", trial),
             ("omlxAddress", omlxAddress),
+            ("omlxTransport", omlxTransport),
+            ("omlxRedirects", omlxRedirects),
+            ("omlxRedirectsLive", omlxRedirectsLive),
+            ("omlxCredentialSource", omlxCredentialSource),
+            ("omlxPermissionLifetime", omlxPermissionLifetime),
         ]
     }
 
@@ -117,17 +122,554 @@ struct SelfTest: ParsableCommand {
 
     /// The address field takes what people actually type, which is rarely a
     /// URL. Getting this wrong points summaries at nowhere and reports the
-    /// server as down.
+    /// server as down — or, as it did until WEI-334, fills the missing scheme
+    /// in with `http` and sends the meeting across the network in the clear.
     private func omlxAddress(_ c: Checks) {
         print("\nOMLXEngine.address")
         func text(_ typed: String) -> String { OMLXEngine.address(typed)?.absoluteString ?? "nil" }
-        c.expect(text("192.168.1.5:8000"), "http://192.168.1.5:8000", "bare host and port gains a scheme")
-        c.expect(text("mac-studio.local:8000"), "http://mac-studio.local:8000", "bonjour name")
+        c.expect(text("192.168.1.5:8000"), "https://192.168.1.5:8000",
+                 "a bare address somewhere else gains https, not http")
+        c.expect(text("mac-studio.local:8000"), "https://mac-studio.local:8000",
+                 "a bonjour name is somewhere else too")
         c.expect(text("https://box.example:443"), "https://box.example:443", "an explicit scheme is kept")
-        c.expect(text("  127.0.0.1:8000  "), "http://127.0.0.1:8000", "surrounding space is trimmed")
+        c.expect(text("http://box.example:8000"), "http://box.example:8000",
+                 "including a deliberate http — allowed to be set, gated before it is used")
+        c.expect(text("  127.0.0.1:8000  "), "http://127.0.0.1:8000",
+                 "loopback keeps http, where oMLX serves it and there is no wire")
+        c.expect(text("127.1.2.3:8000"), "http://127.1.2.3:8000", "all of 127.0.0.0/8 is this machine")
+        c.expect(text("localhost:8000"), "http://localhost:8000", "by name as well")
+        c.expect(text("[::1]:8000"), "http://[::1]:8000", "and over IPv6")
+        c.expect(text("127.0.0.1.example.com:8000"), "https://127.0.0.1.example.com:8000",
+                 "a name that merely starts like loopback is not loopback")
+        c.expect(text("0.0.0.0:8000"), "https://0.0.0.0:8000",
+                 "every interface is not this machine — it is reachable from the network")
+        c.expect(text("localhost.:8000"), "https://localhost.:8000",
+                 "a trailing dot is not the loopback name; asking again is the safe way to be wrong")
+        c.expect(text("127.0.0.01:8000"), "http://127.0.0.01:8000", "a padded octet still is loopback")
+
+        // The predicate itself, where a bad octet can be put in front of it
+        // without having to also be a URL the parser accepts.
+        c.expect(OMLXEngine.isLoopback("127.0.0.1"), true, "the address itself")
+        c.expect(OMLXEngine.isLoopback("127.+1.0.1"), false,
+                 "a signed octet is not a number here, though Int(_:) reads one")
+        c.expect(OMLXEngine.isLoopback("127.-1.0.1"), false, "negative likewise")
+        c.expect(OMLXEngine.isLoopback("127.0.0.١"), false, "nor is an Arabic-Indic digit an octet")
+        c.expect(OMLXEngine.isLoopback("127.0.0.0001"), false, "four digits is not an octet")
+        c.expect(OMLXEngine.isLoopback("127.0.0."), false, "nor is a missing one")
+        c.expect(OMLXEngine.isLoopback("127.0.0.256"), false, "nor one out of range")
+        c.expect(OMLXEngine.isLoopback("0.0.0.0"), false, "and every interface stays outside the exemption")
+        c.expect(OMLXEngine.isLoopback("localhost."), false, "as does the trailing-dot name")
+        c.expect(OMLXEngine.isLoopback("LOCALHOST"), true, "case is not a different machine")
+        c.expect(OMLXEngine.isLoopback("::1"), true, "and IPv6 loopback is this machine")
+        c.expect(OMLXEngine.isLoopback("0:0:0:0:0:0:0:1"), false,
+                 "written out it is not matched — refusing is the safe way to be wrong")
+        c.expect(OMLXEngine.isLoopback(nil), false, "no host at all is not loopback")
+        c.expect(text("ftp://box.example:8000"), "nil", "only http and https can reach oMLX")
+        c.expect(text("file:///etc/passwd"), "nil", "a local file is not a server")
         c.expect(text(""), "nil", "empty is not an address")
         c.expect(text("   "), "nil", "blank is not an address")
         c.expect(text(":8000"), "nil", "a port with no host is not an address")
+    }
+
+    /// Whether anything may be sent at all, which is a separate question from
+    /// where. Plain HTTP to another machine discloses the transcript, the
+    /// meeting title, the attendees' names and the oMLX API key, so it waits
+    /// for a deliberate yes — and the yes is for one address, not forever.
+    private func omlxTransport(_ c: Checks) {
+        print("\nOMLXEngine transport")
+
+        func mayTransmit(_ typed: String, allowing optIn: String? = nil) -> Bool {
+            guard let url = OMLXEngine.address(typed) else { return false }
+            return OMLXEngine(host: url, permission: .fixed(optIn), model: "").mayTransmit()
+        }
+
+        c.expect(mayTransmit("192.168.1.5:8000"), true, "https to another machine needs no permission")
+        c.expect(mayTransmit("127.0.0.1:8000"), true, "nor does loopback over http")
+        c.expect(mayTransmit("localhost:8000"), true, "by name")
+        c.expect(mayTransmit("[::1]:8000"), true, "or over IPv6")
+        c.expect(mayTransmit("http://box.example:8000"), false,
+                 "plain http elsewhere sends nothing until it is allowed")
+        c.expect(mayTransmit("http://box.example:8000", allowing: "http://box.example:8000"), true,
+                 "and sends once it is")
+        c.expect(mayTransmit("http://box.example:8000", allowing: "http://other.example:8000"), false,
+                 "a yes for one server is not a yes for another")
+        c.expect(mayTransmit("http://box.example:9000", allowing: "http://box.example:8000"), false,
+                 "nor for another port on the same one")
+
+        // The gate is in the request paths, not only in the predicate: both
+        // the model list and the summary itself must refuse before any socket
+        // is opened, which is why these cases need no network to run.
+        func reaching(_ typed: String, allowing optIn: String? = nil) -> String {
+            guard let url = OMLXEngine.address(typed) else { return "not an address" }
+            let engine = OMLXEngine(host: url, permission: .fixed(optIn), model: "")
+            do {
+                _ = try runBlocking { try await engine.condense("a sentence from the meeting") }
+                return "sent"
+            } catch OMLXEngine.Trouble.insecureTransport {
+                return "refused"
+            } catch {
+                return "sent"
+            }
+        }
+
+        func listing(_ typed: String, allowing optIn: String? = nil) -> String {
+            guard let url = OMLXEngine.address(typed) else { return "not an address" }
+            let engine = OMLXEngine(host: url, permission: .fixed(optIn), model: "")
+            do {
+                _ = try runBlocking { try await engine.models() }
+                return "asked"
+            } catch OMLXEngine.Trouble.insecureTransport {
+                return "refused"
+            } catch {
+                return "asked"
+            }
+        }
+
+        c.expect(reaching("http://box.example:8000"), "refused",
+                 "no transcript crosses the network in the clear")
+        c.expect(listing("http://box.example:8000"), "refused",
+                 "and the Authorization header is not offered to it either")
+    }
+
+    /// A redirect is a second address, chosen by the server rather than by the
+    /// user. `URLSession.shared` follows one by itself, which would have taken
+    /// the transcript past every check in `omlxTransport` above — so neither
+    /// path may use it, and every 3xx is an error rather than a hop.
+    private func omlxRedirects(_ c: Checks) {
+        print("\nOMLXEngine redirects")
+
+        c.expect(OMLXEngine.redirectsRefused, true,
+                 "the session both paths use has the refusal attached, not Foundation's default")
+        c.expect(OMLXEngine.session !== URLSession.shared, true,
+                 "and it is not the shared session, which follows redirects on its own")
+
+        func followed(_ target: String) -> Bool {
+            guard let url = URL(string: target) else { return false }
+            return OMLXEngine.redirect(to: URLRequest(url: url)) != nil
+        }
+
+        c.expect(followed("https://elsewhere.example:8000/v1/chat/completions"), false,
+                 "a body-preserving redirect to another origin is refused")
+        c.expect(followed("http://box.example:8000/v1/chat/completions"), false,
+                 "including one to a machine on the network, which a loopback setting would reach")
+        c.expect(followed("http://127.0.0.1:8000/v1/chat/completions"), false,
+                 "and one down from https to plain http")
+        c.expect(followed("https://127.0.0.1:8000/v1/models"), false,
+                 "and so is same-origin, because oMLX has no use for one")
+
+        // What the refusal then reports. A 3xx left as "oMLX is not running"
+        // sends someone to reinstall a server that answered.
+        c.expect(OMLXEngine.Answer.of(307, location: "https://elsewhere.example/v1"),
+                 .redirected(to: "https://elsewhere.example/v1"),
+                 "a 307 is the address being wrong, named as that")
+        c.expect(OMLXEngine.Answer.of(302), .redirected(to: nil), "with or without a Location")
+        c.expect(OMLXEngine.Answer.of(200), .ok, "200 is still the answer")
+        c.expect(OMLXEngine.Answer.of(401), .needsKey, "401 is still the key")
+        c.expect(OMLXEngine.Answer.of(403), .needsKey, "so is 403")
+        c.expect(OMLXEngine.Answer.of(404), .other(404), "and a missing path is still the caller's call")
+    }
+
+    /// The same refusal, through Foundation rather than asserted about it.
+    ///
+    /// `omlxRedirects` above checks the decision and the wiring, which is as
+    /// far as reading the code gets you: whether `URLSession` actually asks a
+    /// task delegate before following a `3xx` on a `.default` session is
+    /// Foundation's behaviour, not ours. So this stands up two throwaway
+    /// servers on loopback, points the engine at one, has it answer with a
+    /// redirect to the other, and looks at who received what. The destination
+    /// is the whole assertion: a redirect that was followed would be a
+    /// request there — the transcript, the meeting title, the attendees'
+    /// names — to an address `mayTransmit()` never saw.
+    ///
+    /// Synthetic content only, loopback only, ports the kernel picks, and a
+    /// `.fixed` credential: the engine here is built with a bearer this check
+    /// made up, so nothing in it calls `OMLXKey.typed()` or
+    /// `OMLXKey.fromSettings()`, and `OMLXKey.lookups` is asserted not to have
+    /// moved. A check that sends a real request to a throwaway listener has no
+    /// business carrying somebody's actual key to it — and asserting the
+    /// header is only worth anything when the value is one this check chose.
+    /// Those two entry points are the whole of what the counter covers: it is
+    /// evidence about Meetfacts' own oMLX key source, not about Foundation's
+    /// ambient credentials, which never pass through it.
+    ///
+    /// The last check drives the identical redirect through
+    /// `URLSession.shared` — the transport this code used to use — and
+    /// requires it to be followed, so the section proves it can still fail:
+    /// if the engine ever goes back to the shared session, the "received
+    /// nothing" checks break rather than quietly passing.
+    ///
+    /// What "received nothing" means, exactly: `taken()` records complete
+    /// HTTP messages. A connection opened and dropped before its headers
+    /// finish, or TLS bytes arriving at this plain-HTTP listener, leave no
+    /// record — so these checks establish that no HTTP request was received
+    /// there, not that no TCP connection was ever made. Where that
+    /// distinction bites is noted at the case it affects.
+    ///
+    /// One gap, deliberately not papered over: every case here is HTTP, so a
+    /// redirect *down* from a TLS endpoint to plain `http` is not exercised
+    /// live. That would need a certificate the test harness trusts; doing it
+    /// without weakening the trust the app relies on is possible but is more
+    /// machinery than this buys. What covers it instead is that
+    /// `redirect(to:)` has no scheme branch at all — it returns nil for
+    /// everything — plus the scheme-changing case below.
+    private func omlxRedirectsLive(_ c: Checks) {
+        print("\nOMLXEngine redirects, through Foundation")
+        guard let destination = LoopbackHTTP.start(), let origin = LoopbackHTTP.start() else {
+            c.expect(false, true, "two loopback listeners could be opened")
+            return
+        }
+        defer {
+            origin.stop()
+            destination.stop()
+        }
+
+        let marker = "WEI-334 synthetic transcript — not a real meeting"
+        // Made up here, and the only key this section can possibly send.
+        let bearer = "WEI-334-synthetic-bearer-not-a-real-key"
+        let lookupsBefore = OMLXKey.lookups
+        let engine = OMLXEngine(
+            host: URL(string: origin.base)!, permission: .liveConfig,
+            credential: .fixed(bearer), model: "a-model")
+        let elsewhereChat = "\(destination.base)/v1/chat/completions"
+        let elsewhereModels = "\(destination.base)/v1/models/status"
+
+        func outcome(_ work: @escaping @Sendable () async throws -> Void) -> String {
+            do {
+                try runBlocking { try await work() }
+                return "answered"
+            } catch OMLXEngine.Trouble.redirected(let named) {
+                return "refused: \(named ?? "no Location")"
+            } catch {
+                return "\(error)"
+            }
+        }
+
+        // Both production request paths, as the app reaches them: condense()
+        // is the transcript, models() is the one that carries the key.
+        func condensing() -> String {
+            outcome { _ = try await engine.condense(marker) }
+        }
+        func listing() -> String {
+            outcome { _ = try await engine.models() }
+        }
+
+        /// One case: the configured address answers `status`, and the address
+        /// it names must receive nothing.
+        func refused(
+            _ status: Int, to location: String?, by request: () -> String, _ label: String
+        ) {
+            // A 301 is cacheable, and Foundation will answer the next
+            // identical GET out of its own cache without going to the server
+            // at all — harmless (nothing is sent either way) but it would
+            // make "asked once" below a lie. Cleared so each case is a real
+            // round trip; the case after these deliberately does not.
+            URLCache.shared.removeAllCachedResponses()
+            OMLXEngine.session.configuration.urlCache?.removeAllCachedResponses()
+            origin.plan(LoopbackHTTP.Reply(status: status, location: location))
+            let answer = request()
+            let asked = origin.taken()
+            let leaked = destination.taken()
+            c.expect(answer, "refused: \(location ?? "no Location")", label)
+            c.expect(asked.count, 1, "  \(status): the configured address was asked once")
+            // The request that was refused a second hop really was carrying
+            // the key, so "no Authorization reached the other server" below is
+            // about a header that existed rather than one never set.
+            c.expect(asked.first?.headers["authorization"] ?? "none", "Bearer \(bearer)",
+                     "  \(status): and it carried the key, as the app's would")
+            c.expect(leaked.count, 0,
+                     "  \(status): while the address it named received no request")
+            c.expect(leaked.contains { $0.body.contains(marker) }, false,
+                     "  \(status): no transcript reached it")
+            c.expect(leaked.contains { $0.headers["authorization"] != nil }, false,
+                     "  \(status): nor any Authorization header")
+        }
+
+        refused(307, to: elsewhereChat, by: condensing,
+                "a 307 on the summary POST is refused — the body-preserving one")
+        refused(308, to: elsewhereChat, by: condensing, "and a 308")
+        refused(302, to: elsewhereChat, by: condensing, "and a 302, which would become a GET")
+        refused(303, to: elsewhereChat, by: condensing, "and a 303")
+        refused(301, to: elsewhereModels, by: listing, "a 301 on the model list is refused too")
+
+        // The same model-list request again, with the cache left alone. The
+        // 301 above is still in it, so this one may never reach oMLX — and
+        // whether it does is Foundation's business, not this check's, so the
+        // count is printed rather than asserted. What is asserted is that
+        // either way it is refused, and either way the address the server
+        // named receives nothing: a redirect that comes back out of a cache
+        // is not followed by whoever remembered it.
+        //
+        // For this one request, answering from the cache sends less than
+        // asking again would. That is not a general claim about caching: a
+        // remembered 3xx can outlive the configuration that produced it and
+        // go on reporting a wrong address after the server has been fixed,
+        // which is a freshness problem rather than a disclosure one, and is
+        // why production is left on Foundation's default policy here.
+        origin.plan(LoopbackHTTP.Reply(status: 302, location: elsewhereModels))
+        let again = listing()
+        let asked = origin.taken().count
+        c.expect(again, "refused: \(elsewhereModels)",
+                 "a repeat is refused whether it comes from the server or from the cache")
+        c.expect(destination.taken().count, 0, "and still reaches nothing")
+        print("    (the server was asked \(asked)× for that one — 0 means Foundation had it cached)")
+
+        // Scheme-changing, and the one case where "received nothing" is the
+        // weaker reading: the destination speaks plain HTTP, so TLS bytes sent
+        // to it would not parse into a request to record. What this
+        // establishes is that the outcome is the refusal — classified as a
+        // redirect, by the same path as every other — and not that no
+        // connection was attempted.
+        refused(307, to: "https://127.0.0.1:\(destination.port)/v1/chat/completions", by: condensing,
+                "a redirect that changes scheme is the same refusal, not a different path")
+        refused(307, to: "\(origin.base)/v2/chat/completions", by: condensing,
+                "same-origin is refused as well, because oMLX has no use for one")
+        refused(302, to: nil, by: condensing, "a 3xx with no Location is still the wrong address")
+
+        // The harness can let a request through, so "refused" above is a
+        // decision rather than everything failing: this is the same engine,
+        // the same session, and a 200.
+        origin.plan(LoopbackHTTP.Reply(
+            status: 200, body: #"{"choices":[{"message":{"content":"notes"}}]}"#))
+        c.expect(condensing(), "answered", "a 200 from the configured address still answers")
+        let delivered = origin.taken()
+        c.expect(delivered.count, 1, "having actually been sent")
+        c.expect(delivered.first?.method, "POST", "as a POST")
+        c.expect(delivered.first?.body.contains(marker), true, "carrying the transcript")
+        c.expect(delivered.first?.headers["authorization"] ?? "none", "Bearer \(bearer)",
+                 "and the key this check made up, not one belonging to whoever ran it")
+
+        // The other request path, allowed through: the model list is a GET,
+        // and it is the one that offers the key without a body to go with it.
+        URLCache.shared.removeAllCachedResponses()
+        OMLXEngine.session.configuration.urlCache?.removeAllCachedResponses()
+        origin.plan(LoopbackHTTP.Reply(
+            status: 200, body: #"{"models":[{"id":"a-model","model_type":"llm"}]}"#))
+        c.expect(listing(), "answered", "and the model list is answered too")
+        let listed = origin.taken()
+        c.expect(listed.count, 1, "having been sent")
+        c.expect(listed.first?.method, "GET", "as a GET")
+        c.expect(listed.first?.headers["authorization"] ?? "none", "Bearer \(bearer)",
+                 "with the same made-up key")
+        c.expect(destination.taken().count, 0, "and neither of those reached the other server")
+
+        // Sensitivity. The identical 307, driven through URLSession.shared —
+        // what both paths used before WEI-334. Foundation follows it on its
+        // own, so the destination gets the request and answers it, and the
+        // status that comes back is the *destination's*. This is the
+        // regression demonstrated rather than argued from source, and it is
+        // what makes the checks above capable of failing.
+        origin.plan(LoopbackHTTP.Reply(status: 307, location: elsewhereChat))
+        let originChat = "\(origin.base)/v1/chat/completions"
+        let status = (try? runBlocking { () async throws -> Int in
+            var probe = URLRequest(url: URL(string: originChat)!)
+            probe.httpMethod = "POST"
+            probe.timeoutInterval = 10
+            probe.httpBody = Data(marker.utf8)
+            let (_, response) = try await URLSession.shared.data(for: probe)
+            return (response as? HTTPURLResponse)?.statusCode ?? 0
+        }) ?? 0
+        _ = origin.taken()
+        let followed = destination.taken()
+        c.expect(status, 200, "the shared session follows the redirect through to the other server")
+        c.expect(followed.count, 1, "which receives the request the engine refuses to send")
+        c.expect(followed.first?.body, marker, "with the body it was carrying")
+
+        // Everything above sent real requests, and none of it called the app's
+        // key source to find something to send with them — no `typed()`
+        // keychain query, no `fromSettings()` read, not even one that found
+        // nothing. Those two calls are what this establishes; `URLSession`'s
+        // own credential storage is outside it.
+        c.expect(OMLXKey.lookups, lookupsBefore,
+                 "and the whole section called neither OMLXKey.typed() nor fromSettings()")
+    }
+
+    /// Where the oMLX key comes from, and what that means for the checks that
+    /// send a real request.
+    ///
+    /// The app reads the keychain and then oMLX's settings file. A check that
+    /// stands up a throwaway listener and points the engine at it must not do
+    /// that: it would pick up the key of whoever ran `selftest` and offer it
+    /// to a synthetic fixture, which no check here needs and which is a real
+    /// secret in a place it has no reason to be. So the credential is a source
+    /// the engine is given, `.live` by default and `.fixed` only when asked
+    /// for by name — and this section establishes both halves: that the app
+    /// still gets the live source, and that a fixed one calls neither
+    /// `OMLXKey.typed()` nor `OMLXKey.fromSettings()`. That pair of calls is
+    /// the claim, precisely: this is regression evidence that the app's own
+    /// oMLX key source was not consulted, not an audit of the OS credential
+    /// stores, and `URLSession`'s ambient credentials would not show up in it.
+    private func omlxCredentialSource(_ c: Checks) throws {
+        print("\nOMLXEngine credential source")
+
+        // The app's engines, built the way the app builds them.
+        c.expect(OMLXEngine(model: "").credential, .live,
+                 "the app's engine reads the real key, as it always did")
+        c.expect(OMLXEngine(host: OMLXEngine.defaultHost, permission: .liveConfig, model: "")
+                     .credential, .live,
+                 "and so does one built with an address but no credential named")
+
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-omlx-key-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settings = dir.appendingPathComponent("settings.json")
+        try Data(#"{"auth":{"api_key":"from-a-synthetic-settings-file"}}"#.utf8).write(to: settings)
+        // Both overrides point the live source at this directory and at a
+        // service name of this check's own, so nothing below can read — or
+        // write — what the person running it actually has. oMLX's real
+        // settings file is never written to in any case.
+        setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
+        setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
+        defer {
+            unsetenv("MEETFACTS_OMLX_SETTINGS")
+            unsetenv("MEETFACTS_OMLX_SERVICE")
+        }
+
+        // `OMLXKey.lookups` is what "reached for nothing" is asserted with
+        // below, so first: it moves when a real lookup happens. Without this
+        // the isolation checks would pass against a counter that never counts.
+        let settingsRead = OMLXKey.lookups
+        c.expect(OMLXKey.fromSettings(), "from-a-synthetic-settings-file",
+                 "the live source reads oMLX's settings file")
+        c.expect(OMLXKey.lookups, settingsRead + 1, "and that read is counted")
+
+        guard let server = LoopbackHTTP.start() else {
+            c.expect(false, true, "a loopback listener could be opened")
+            return
+        }
+        defer { server.stop() }
+
+        /// Drive one real request with this credential source and report the
+        /// `Authorization` header the server actually received, plus how many
+        /// times a real key was looked for while it was in flight.
+        func offered(_ credential: OMLXEngine.Credential, method: String = "POST")
+            -> (header: String?, lookups: Int)
+        {
+            URLCache.shared.removeAllCachedResponses()
+            OMLXEngine.session.configuration.urlCache?.removeAllCachedResponses()
+            let engine = OMLXEngine(
+                host: URL(string: server.base)!, permission: .liveConfig,
+                credential: credential, model: "a-model")
+            server.plan(LoopbackHTTP.Reply(
+                status: 200,
+                body: method == "GET"
+                    ? #"{"models":[{"id":"a-model","model_type":"llm"}]}"#
+                    : #"{"choices":[{"message":{"content":"notes"}}]}"#))
+            let before = OMLXKey.lookups
+            _ = try? runBlocking { () async throws -> Void in
+                if method == "GET" {
+                    _ = try await engine.models()
+                } else {
+                    _ = try await engine.condense("a sentence from the meeting")
+                }
+            }
+            let asked = server.taken()
+            c.expect(asked.first?.method ?? "nothing", method, "  a \(method) was received")
+            return (asked.first?.headers["authorization"], OMLXKey.lookups - before)
+        }
+
+        let post = offered(.fixed("a-key-this-check-made-up"))
+        c.expect(post.header ?? "none", "Bearer a-key-this-check-made-up",
+                 "a fixed key is the one that goes out on the summary POST")
+        c.expect(post.lookups, 0,
+                 "and sending it called neither OMLXKey.typed() nor fromSettings()")
+
+        let get = offered(.fixed("a-key-this-check-made-up"), method: "GET")
+        c.expect(get.header ?? "none", "Bearer a-key-this-check-made-up",
+                 "the model-list GET offers the same fixed key")
+        c.expect(get.lookups, 0, "having called neither of those either")
+
+        // The settings file next to this check has a key in it. A fixed source
+        // must not be reading that one — it is standing in for the real
+        // user's, and the point is that it is never consulted.
+        c.expect(post.header?.contains("from-a-synthetic-settings-file"), false,
+                 "and what went out was not what the live source would have found")
+
+        let none = offered(.fixed(nil))
+        c.expect(none.header, nil, "a fixed source with no key sends no Authorization at all")
+        c.expect(none.lookups, 0, "rather than falling back to the real one")
+
+        let empty = offered(.fixed(""))
+        c.expect(empty.header, nil, "and an empty string is no key, not a blank bearer")
+        c.expect(empty.lookups, 0, "with nothing looked up to replace it")
+
+        // The live source, end to end. Behind the keychain flag because
+        // `.live` queries the keychain before it reads the file, and that call
+        // is the one that puts a modal on the screen where there is no login
+        // keychain — the same reason the `OMLXKey` section is gated. So this
+        // case does *not* run in CI, and neither does that section: what CI
+        // establishes is the isolation direction and the settings parsing,
+        // while the live wiring above is established by the two `.credential`
+        // checks and by reading `bearer()`. Nothing here stores or deletes a
+        // keychain item.
+        if keychainOptIn("  the live source over the wire") {
+            let live = offered(.live)
+            c.expect(live.header ?? "none", "Bearer from-a-synthetic-settings-file",
+                     "the live source sends what it finds")
+            c.expect(live.lookups >= 1, true, "having actually gone and looked")
+        }
+    }
+
+    /// The plain-HTTP yes is read per request, not held. Summarizing an hour
+    /// of transcript is a dozen requests over several minutes, and **Stop
+    /// Sending Over Plain HTTP** has to stop the next one — not the next
+    /// summary.
+    private func omlxPermissionLifetime(_ c: Checks) throws {
+        print("\nOMLXEngine permission lifetime")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-omlx-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        setenv("MEETFACTS_CONFIG", dir.appendingPathComponent("config.json").path, 1)
+        defer { unsetenv("MEETFACTS_CONFIG") }
+
+        try Config.set("omlx_host", to: "http://box.example:8000")
+        try Config.set("omlx_insecure_ok", to: "http://box.example:8000")
+
+        // Built the way the app builds it: both halves from the config file.
+        let engine = OMLXEngine(model: "")
+        c.expect(engine.host.absoluteString, "http://box.example:8000", "the engine is at the allowed address")
+        c.expect(engine.mayTransmit(), true, "which it may use, because the file still names it")
+
+        func refusal(_ work: @escaping @Sendable (OMLXEngine) async throws -> Void) -> String {
+            do {
+                try runBlocking { try await work(engine) }
+                return "sent"
+            } catch OMLXEngine.Trouble.insecureTransport {
+                return "refused"
+            } catch {
+                return "sent"
+            }
+        }
+
+        // The user presses Stop Sending Over Plain HTTP between two chunks.
+        // The engine Summarizer is holding is this one.
+        try Config.remove("omlx_insecure_ok")
+        c.expect(engine.mayTransmit(), false, "withdrawing the permission stops the held engine")
+        c.expect(refusal { _ = try await $0.condense("a sentence from the meeting") }, "refused",
+                 "so the next chunk of a part-written summary is not sent")
+        c.expect(refusal { _ = try await $0.models() }, "refused",
+                 "nor is the Authorization header offered to it again")
+
+        // Given back, and then given for somewhere else: the held engine is
+        // only allowed while the file still names its own address.
+        try Config.set("omlx_insecure_ok", to: "http://box.example:8000")
+        c.expect(engine.mayTransmit(), true, "restored, it may send again")
+        try Config.set("omlx_insecure_ok", to: "http://other.example:8000")
+        c.expect(engine.mayTransmit(), false, "a permission moved to another server is not this one's")
+
+        // The address itself moving on is the same question. An engine built
+        // for the old one must not keep sending there.
+        try Config.set("omlx_insecure_ok", to: "http://box.example:8000")
+        try Config.set("omlx_host", to: "http://other.example:8000")
+        c.expect(engine.mayTransmit(), false, "nor may it send after the address changed under it")
+
+        // A malformed file is a refusal, not a fallback to the last good answer.
+        try Data("{ not json".utf8).write(to: Config.path)
+        c.expect(engine.mayTransmit(), false, "an unreadable config sends nothing")
+
+        c.expect(OMLXEngine(host: OMLXEngine.defaultHost, permission: .liveConfig, model: "").mayTransmit(),
+                 true, "none of which stops oMLX on this Mac, where there is no wire")
     }
 
     private func speakerMigration(_ c: Checks) throws {
