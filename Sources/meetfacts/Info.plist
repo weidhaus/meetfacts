@@ -25,7 +25,7 @@
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Meetfacts adds a meeting's action items to your Reminders, if you switch that on. It only writes the items it created and never reads the rest of your reminders.</string>
 	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/weidhaus/downloads/main/meetfacts/appcast.xml</string>
+	<string>https://updates.meetfacts.com/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>Jyjru4miE1iz4V/yMa2e19M/3IpCJRxxeAkrDr4oMnM=</string>
 	<key>SUScheduledCheckInterval</key>
