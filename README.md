@@ -123,8 +123,19 @@ Optional, at `~/.config/meetfacts/config.json`:
   one command plus a restart.
 - `transcription.enabled` — set `false` to just record.
 - `omlx_host` — where oMLX is listening, if not `http://127.0.0.1:8000`. A
-  bare `mac-studio.local:8000` works; the scheme is filled in. Set it from
-  Settings → Model rather than by hand.
+  bare `mac-studio.local:8000` works; the scheme is filled in, and for
+  anything that is not this machine it is filled in with `https`. Only
+  loopback — `localhost`, `127.0.0.0/8`, `::1` — keeps plain `http`, because
+  that is what oMLX serves and there is no network to listen to. Only `http`
+  and `https` are accepted at all. Set it from Settings → Model rather than by
+  hand.
+- `omlx_insecure_ok` — the one address you have agreed to use over plain
+  `http://` even though it is not this machine. Until it names the same
+  address as `omlx_host`, nothing is sent there at all: no transcript, no
+  meeting title, no attendee names, no `Authorization` header. Settings →
+  Model writes it when you press **Send Over Plain HTTP Anyway**, and clears
+  it as soon as the address changes — a yes for one server is never a yes for
+  the next.
 - `mic_voice_processing` — Apple's echo cancellation on the mic (default off).
   Set `true` when recording meetings through the speakers, so playback doesn't
   bleed into the mic track and get transcribed twice as "me". The trade: while
@@ -224,6 +235,81 @@ oMLX is normally on this Mac, but it does not have to be — `omlx_host` points
 meetfacts at a server on your own network, for the case where a Mac Studio does the
 work for a laptop. That is the one setting that moves a transcript off this
 machine, and the Model settings say so plainly whenever it is set.
+
+When it is set, the connection is HTTPS unless you deliberately make it
+otherwise. A typed address with no scheme becomes `https://`; plain `http://`
+is kept only for oMLX on this Mac. An `http://` address on another machine is
+allowed to be configured — a Mac Studio under the desk has no certificate —
+but nothing is sent to it until you say so once, in Settings → Model, under a
+warning that names what would cross the network unencrypted: the transcript,
+the meeting title, the attendees' names and your oMLX API key. The permission
+is recorded against that exact address and withdrawn when it changes.
+
+Three things follow from that permission being for one address. It is re-read
+from the config file before every request, so withdrawing it in Settings →
+Model stops the next one — not the next summary, which on an hour of
+transcript is a dozen requests several minutes apart. A redirect is never
+followed: a server that answers `302` or `307` is naming an address nobody
+agreed to, so the request ends there and is reported as the wrong address it
+is. And a request already sent cannot be recalled — withdrawing the permission
+stops what has not gone yet, and nothing more.
+
+Of those three, the redirect refusal is the one that cannot be established by
+reading the code: whether `URLSession` asks before it follows a `3xx` is
+Foundation's behaviour, not meetfacts's. So `selftest` stands up two throwaway
+HTTP servers on loopback, points the engine at one, has it answer `301`, `302`,
+`303`, `307` and `308` naming the other, and requires the second server to have
+received nothing at all — no request, no transcript, no `Authorization` header.
+One of those is deliberately repeated without clearing Foundation's cache,
+because a `301` is cacheable: a redirect that comes back out of the cache is
+refused in exactly the same way, and for that request answering from the cache
+sends less than asking again would. That is not a general claim in the cache's
+favour — a remembered `3xx` can outlive the configuration that produced it and
+go on reporting a wrong address after the server has been fixed, which is why
+restarting meetfacts is the cure for that one. The permission is still checked
+before every load, cache hit or not.
+It then drives the identical redirect through `URLSession.shared`, which *does*
+follow it, so the check can still fail: go back to the shared session and the
+"received nothing" assertions break instead of quietly passing.
+
+What "received nothing" means precisely: the second server records complete
+HTTP requests, so the checks establish that none arrived there — not that no
+connection was ever attempted. The engine's refusal is unconditional in the
+source, and these checks are about whether Foundation honours it.
+
+The engine that sends those requests is built with a key the check made up, so
+`selftest` never carries the oMLX key of whoever ran it to a throwaway
+listener: the credential source is something the engine is given, the real one
+by default and a fixed one only when asked for by name, and a separate section
+requires a fixed one to call neither `OMLXKey.typed()` — the keychain query —
+nor `OMLXKey.fromSettings()`. Read that for what it measures: it says
+meetfacts' own oMLX key source went unconsulted, not that no credential store
+was touched by anything in the process. `URLSession`'s own ambient credentials
+do not pass through those two calls, and establishing *they* were unused would
+take a session carrying no credential storage and refusing every
+non-server-trust challenge — a wider transport policy than this claims. The
+end-to-end live-key case, like the `OMLXKey` section itself, is behind
+`--keychain` and so does not run in CI; what CI runs is the isolation
+direction.
+
+```sh
+swift run meetfacts selftest --only omlx  # address, transport, redirects, credential source, permission lifetime
+```
+
+**The gap in that:** every case is plain HTTP, so a redirect *down* from a TLS
+endpoint to `http://` is not exercised live. That needs a certificate the
+harness trusts, which can be arranged without weakening the trust the app
+relies on, but is more machinery than this buys. What covers it instead is that
+the refusal has no scheme branch at all — it refuses every proposed redirect,
+including the scheme-changing case the self-check does drive.
+
+**And the platform record:** CI runs this on macOS 27 (27.0.1, Swift 6.4), which
+is not the oldest macOS the package supports. The same command has also been run
+on the supported minimum — macOS 26.7.1, Swift 6.4, target `arm64-apple-macosx26.0`
+— every section passing, with no difference in result from CI. These checks are
+partly evidence about Foundation's own redirect and cache behaviour rather than
+only about this code, so after a Foundation change the honest answer is to run
+them again on both, which is one command on each.
 
 Weights are **gigabytes and never download on their own** — meetfacts has no model
 download of its own at all; models are added in oMLX's dashboard. Summaries are

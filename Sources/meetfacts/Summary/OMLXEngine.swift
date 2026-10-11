@@ -14,21 +14,130 @@ import Foundation
 struct OMLXEngine: SummaryEngine {
     /// Where oMLX is listening. Its own default unless the user named
     /// somewhere else — a different port, or another machine entirely.
+    ///
+    /// Always one of `allowedSchemes`, because every way of setting it goes
+    /// through `address(_:)`.
     var host: URL = Config.omlxHost() ?? Self.defaultHost
 
     static let defaultHost = URL(string: "http://127.0.0.1:8000")!
+
+    /// The only two schemes oMLX can be reached over. A typed `file://` or a
+    /// pasted `ftp://` is a mistake rather than an address, and allowing it
+    /// would hand the transcript to whatever URLSession made of it.
+    static let allowedSchemes: Set<String> = ["http", "https"]
+
+    /// Whether this address is this machine, decided by the name itself and
+    /// never by resolving it. A DNS name that points at 127.0.0.1 today can
+    /// point at a rented box tomorrow, and what hangs on this answer is
+    /// whether the transcript may cross a network in the clear.
+    static func isLoopback(_ host: String?) -> Bool {
+        guard let host = host?.lowercased() else { return false }
+        if host == "localhost" || host == "::1" { return true }
+        // The whole of 127.0.0.0/8 is this machine, not just 127.0.0.1.
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0] == "127" else { return false }
+        return parts.allSatisfy { part in
+            // ASCII digits only, and at most three of them. `Int(_:)` alone
+            // accepts "+1" and would have read 127.+1.0.1 as this machine.
+            guard (1...3).contains(part.count),
+                part.allSatisfy({ $0.isASCII && $0.isNumber }),
+                let number = Int(part)
+            else { return false }
+            return (0...255).contains(number)
+        }
+    }
+
+    /// Whether this address would send everything to another machine in the
+    /// clear. The pair that matters: plain HTTP is fine for oMLX on this Mac
+    /// and is a disclosure anywhere else.
+    static func isInsecureRemote(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "http" && !isLoopback(url.host())
+    }
 
     /// What someone typed, as a URL, or nil if it cannot be one.
     ///
     /// The scheme is optional because nobody types one for a machine on their
     /// own network: `mac-studio.local:8000` and `192.168.1.5:8000` are what
-    /// people actually write down.
+    /// people actually write down. Filling in that blank used to mean `http`,
+    /// which quietly put the transcript, the meeting title, the attendees'
+    /// names and the oMLX key on the wire unencrypted. It now means `https`
+    /// for everywhere except this machine, where there is no wire to listen to
+    /// and oMLX serves plain HTTP by default.
     static func address(_ typed: String) -> URL? {
         let trimmed = typed.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
-        let text = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
-        guard let url = URL(string: text), let host = url.host(), !host.isEmpty else { return nil }
+        let text: String
+        if trimmed.contains("://") {
+            text = trimmed
+        } else {
+            let bare = URL(string: "http://\(trimmed)")?.host()
+            text = (isLoopback(bare) ? "http://" : "https://") + trimmed
+        }
+        guard let url = URL(string: text), let host = url.host(), !host.isEmpty,
+            let scheme = url.scheme?.lowercased(), allowedSchemes.contains(scheme)
+        else { return nil }
         return url
+    }
+
+    /// Where the plain-HTTP permission is read from when a request is about
+    /// to go out.
+    ///
+    /// Then, rather than when the engine was built. A long transcript is a
+    /// dozen requests over several minutes, and **Stop Sending Over Plain
+    /// HTTP** in Settings → Model has to stop the next one — including the next
+    /// one from the engine `Summarizer` is already part-way through using.
+    enum Permission: Equatable, Sendable {
+        /// The config file, read again for every request. What the app uses.
+        case liveConfig
+        /// A fixed answer, which has to be asked for by name so that nothing
+        /// in the app can end up holding a stale grant by accident. Tests.
+        case fixed(String?)
+    }
+
+    var permission: Permission = .liveConfig
+
+    /// Where the oMLX API key comes from.
+    ///
+    /// The app has one answer — the real one, keychain then oMLX's own
+    /// settings file. The reason this is a choice at all is that a check which
+    /// sends a real request to a throwaway listener would otherwise pick up
+    /// whatever key the person running it happens to have, and offer it to
+    /// that listener: a real secret in a synthetic fixture, for no benefit to
+    /// the thing being checked. Asking for a fixed key by name keeps the
+    /// credential lookup out of the checks that have no business doing one,
+    /// and means an assertion about the `Authorization` header is about a
+    /// value the check chose rather than about whatever was lying around.
+    enum Credential: Equatable, Sendable {
+        /// `OMLXKey.current` — the keychain, then oMLX's settings file. What
+        /// the app uses.
+        case live
+        /// A fixed key, or nil for none. Tests, which must ask by name.
+        case fixed(String?)
+    }
+
+    var credential: Credential = .live
+
+    /// Whether anything at all may be sent to `host`, answered now.
+    ///
+    /// False only for plain HTTP to another machine that has not been
+    /// explicitly allowed — and false there for every request, so the refusal
+    /// cannot be stepped around by whichever endpoint is asked first, nor
+    /// outlive the permission it was given under.
+    func mayTransmit() -> Bool {
+        guard Self.isInsecureRemote(host) else { return true }
+        switch permission {
+        case .fixed(let allowed):
+            return allowed == host.absoluteString
+        case .liveConfig:
+            // One read of the file, so the address and the permission cannot
+            // come from two different versions of it. Both must still name
+            // this exact address: a yes for another server is not a yes for
+            // this one, and a config whose address has moved on means this
+            // engine is pointed at the previous one.
+            let live = Config.omlxTransport()
+            guard live.host == host else { return false }
+            return live.insecureOptIn == host.absoluteString
+        }
     }
 
     /// Whatever oMLX calls the model — a directory name or an alias someone
@@ -55,12 +164,49 @@ struct OMLXEngine: SummaryEngine {
     enum Trouble: Error, Equatable {
         case unreachable
         case needsKey
+        case insecureTransport
+        /// The endpoint answered with a redirect, which is refused rather than
+        /// followed. Its own case because an address that points somewhere
+        /// else is a wrong address, not a server that is down, and the two
+        /// have nothing in common to do about them.
+        case redirected(to: String?)
+    }
+
+    /// What a status code means for an oMLX request. Shared by both request
+    /// paths so that neither can disagree with the other about a 3xx.
+    enum Answer: Equatable {
+        case ok
+        case needsKey
+        case redirected(to: String?)
+        case other(Int)
+
+        static func of(_ status: Int, location: String? = nil) -> Answer {
+            switch status {
+            case 200: return .ok
+            case 401, 403: return .needsKey
+            // Only reachable because the redirect was refused: had it been
+            // followed, this status would be the other server's answer and
+            // the transcript would already be there.
+            case 300...399: return .redirected(to: location)
+            default: return .other(status)
+            }
+        }
     }
 
     func availability() async -> SummaryAvailability {
         let served: [String]
         do {
             served = try await models()
+        } catch Trouble.insecureTransport {
+            return .unavailable(
+                "\(host.host() ?? "that server") is an http:// address on another machine — use https://, "
+                    + "or allow plain HTTP for it in Settings → Model")
+        } catch Trouble.redirected(let elsewhere) {
+            return .unavailable(
+                "\(host.host() ?? "that server") answered with a redirect"
+                    + (elsewhere.map { " to \($0)" } ?? "")
+                    + " — Meetfacts does not follow one, because the address it names was never "
+                    + "checked; point the setting at oMLX itself")
         } catch Trouble.needsKey {
             return .unavailable(
                 "oMLX needs an API key — paste one in Settings, or turn off the key check for localhost in its dashboard")
@@ -108,21 +254,38 @@ struct OMLXEngine: SummaryEngine {
     /// thing from the server not being there, and only the caller knows
     /// whether that matters.
     private func fetch(_ path: String) async throws -> [String: Any]? {
+        guard mayTransmit() else { throw Trouble.insecureTransport }
         var request = URLRequest(url: host.appending(path: path))
         request.timeoutInterval = 5
         authorize(&request)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 401 || status == 403 { throw Trouble.needsKey }
-        guard status == 200 else { return nil }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let (data, response) = try await Self.session.data(for: request, delegate: Self.refusal)
+        let http = response as? HTTPURLResponse
+        switch Answer.of(http?.statusCode ?? 0, location: http?.value(forHTTPHeaderField: "Location")) {
+        case .ok: return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        case .needsKey: throw Trouble.needsKey
+        case .redirected(let elsewhere): throw Trouble.redirected(to: elsewhere)
+        case .other: return nil
+        }
     }
 
     /// Bearer, which is what an OpenAI-compatible server expects. Omitted
     /// entirely when there is no key, because oMLX can be told not to want one.
     private func authorize(_ request: inout URLRequest) {
-        guard let key = OMLXKey.current else { return }
+        guard let key = bearer() else { return }
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+    }
+
+    /// The key to offer, from this engine's own credential source. This is
+    /// the only path either request path takes to a key, so a `.fixed` source
+    /// calls neither `OMLXKey.typed()` nor `OMLXKey.fromSettings()` — not even
+    /// to find nothing there.
+    private func bearer() -> String? {
+        switch credential {
+        case .live: return OMLXKey.current
+        case .fixed(let key):
+            guard let key, !key.isEmpty else { return nil }
+            return key
+        }
     }
 
     func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary {
@@ -141,6 +304,11 @@ struct OMLXEngine: SummaryEngine {
     // MARK: - HTTP
 
     private func chat(prompt: String) async throws -> String {
+        // Before the body is built, not after: the transcript, the meeting
+        // title, the attendees' names and the Authorization header all live in
+        // this request, and none of them may be assembled for a host that is
+        // not allowed to receive them.
+        guard mayTransmit() else { throw Trouble.insecureTransport }
         var request = URLRequest(url: host.appending(path: "/v1/chat/completions"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -155,12 +323,15 @@ struct OMLXEngine: SummaryEngine {
             "temperature": 0.2,
         ])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.session.data(for: request, delegate: Self.refusal)
         guard let http = response as? HTTPURLResponse else {
             throw SummaryError.badResponse("no response from oMLX")
         }
-        if http.statusCode == 401 || http.statusCode == 403 { throw Trouble.needsKey }
-        guard http.statusCode == 200 else {
+        switch Answer.of(http.statusCode, location: http.value(forHTTPHeaderField: "Location")) {
+        case .ok: break
+        case .needsKey: throw Trouble.needsKey
+        case .redirected(let elsewhere): throw Trouble.redirected(to: elsewhere)
+        case .other:
             // oMLX returns an OpenAI-shaped error; its message is the useful
             // half and is worth showing rather than a status code.
             let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -173,5 +344,48 @@ struct OMLXEngine: SummaryEngine {
             let content = message["content"] as? String
         else { throw SummaryError.badResponse("oMLX's reply had no message content") }
         return content
+    }
+
+    // MARK: - Transport
+
+    /// The session both request paths use, and the only one either may use.
+    ///
+    /// Its own rather than `URLSession.shared` for one reason: shared follows
+    /// redirects by itself, and a followed redirect is a request to an address
+    /// nothing checked. A `307` from an oMLX that someone allowed over plain
+    /// HTTP would have carried the transcript to whatever `Location` named —
+    /// off this Mac from a loopback setting, or to a second machine from a yes
+    /// given for one.
+    static let session = URLSession(
+        configuration: .default, delegate: OMLXEngine.refusal, delegateQueue: nil)
+
+    /// The one refusal, shared by the session and by every task on it. Passed
+    /// per task as well as held by the session, because a task delegate takes
+    /// precedence over a session's and this way both answers are the same one.
+    static let refusal = RefusesRedirects()
+
+    /// Whether the session above really has the refusal attached. The wiring
+    /// is the half worth asserting — the decision below is only ever reached
+    /// through it.
+    static var redirectsRefused: Bool { session.delegate is RefusesRedirects }
+
+    /// The answer to every proposed redirect: nothing.
+    ///
+    /// No subset is worth allowing. Same-origin buys oMLX nothing, and every
+    /// other kind — another host, another scheme, loopback to a network — is
+    /// exactly the decision `mayTransmit()` was asked to make, made again by
+    /// the server instead of by the user. So a 3xx ends the request and is
+    /// reported as the wrong address it is.
+    static func redirect(to proposed: URLRequest) -> URLRequest? { nil }
+
+    /// Hands every redirect to `redirect(to:)`, which says no.
+    final class RefusesRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(OMLXEngine.redirect(to: request))
+        }
     }
 }

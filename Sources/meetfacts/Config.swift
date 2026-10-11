@@ -175,9 +175,38 @@ enum Config {
     /// laptop. Worth saying out loud: pointing this somewhere else sends the
     /// transcript to that machine. It stays off the internet, but "on this
     /// Mac" becomes "on that one".
-    static func omlxHost() -> URL? {
-        guard let typed = load()?["omlx_host"] as? String else { return nil }
-        return OMLXEngine.address(typed)
+    static func omlxHost() -> URL? { omlxTransport().host }
+
+    /// The oMLX address the user deliberately allowed to be used over plain
+    /// HTTP, normalized the same way `omlxHost()` is so the two can be
+    /// compared at all.
+    ///
+    /// Stored as the whole address rather than a flag so the permission cannot
+    /// outlive the server it was given for. Hand-editing this file to point
+    /// `omlx_host` at an `http://` machine therefore does not start sending to
+    /// it; that still needs this key to name the same address.
+    static func omlxInsecureOptIn() -> String? { omlxTransport().insecureOptIn }
+
+    /// The oMLX address and the plain-HTTP permission, from one read of the
+    /// file.
+    ///
+    /// Together rather than separately because the engine compares them: a
+    /// permission is for one address, and reading the two halves from two
+    /// reads would let a file rewritten in between be answered with one key
+    /// from before it and one from after. Both are normalized through
+    /// `OMLXEngine.address(_:)`, which is also what makes them comparable at
+    /// all.
+    static func omlxTransport() -> (host: URL?, insecureOptIn: String?) {
+        let object = load()
+        var host: URL?
+        if let typed = object?["omlx_host"] as? String {
+            host = OMLXEngine.address(typed)
+        }
+        var allowed: String?
+        if let named = object?["omlx_insecure_ok"] as? String, !named.isEmpty {
+            allowed = OMLXEngine.address(named)?.absoluteString
+        }
+        return (host, allowed)
     }
 
     /// Transcript characters per summary request, overriding the model's own
