@@ -446,9 +446,21 @@ extension Install {
         // identity has no business contacting it and would just stall; a real
         // Developer ID needs it, because notarization requires a secure
         // timestamp.
+        // Hardened-runtime EventKit clients need this entitlement in the
+        // signature as well as the usage descriptions in Info.plist. Without
+        // it, TCC refuses to display the calendar permission prompt.
+        let entitlementsURL = fm.temporaryDirectory
+            .appendingPathComponent("meetfacts-entitlements-\(UUID().uuidString).plist")
+        defer { try? fm.removeItem(at: entitlementsURL) }
+        let entitlements = try PropertyListSerialization.data(
+            fromPropertyList: ["com.apple.security.personal-information.calendars": true],
+            format: .xml, options: 0)
+        try entitlements.write(to: entitlementsURL, options: .atomic)
+
         var arguments = [
             "--force",
             "--options", "runtime",
+            "--entitlements", entitlementsURL.path,
             "--sign", identity,
             "--identifier", Self.label,
             "--requirements", "=designated => \(Self.designatedRequirement(identity: identity))",
