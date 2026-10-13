@@ -58,8 +58,9 @@ enum Trial {
     /// Whole days left, floored at zero. Never negative: "−4 days left" is not
     /// a thing anyone needs to read.
     static func daysLeft(from start: Date, now: Date = Date()) -> Int {
-        let elapsed = Calendar(identifier: .gregorian)
-            .dateComponents([.day], from: start, to: now).day ?? 0
+        // Whole 24-hour periods, not calendar days: a calendar count in the
+        // local time zone comes up a day short across a clock change.
+        let elapsed = Int((now.timeIntervalSince(start) / 86_400).rounded(.down))
         return max(0, days - elapsed)
     }
 

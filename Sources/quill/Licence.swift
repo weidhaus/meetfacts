@@ -170,8 +170,9 @@ extension Licence {
             return now <= licence.updatesUntil ? .pro : .lapsed
         }
         guard let trialStarted else { return .free }
-        let elapsed = Calendar(identifier: .gregorian)
-            .dateComponents([.day], from: trialStarted, to: now).day ?? 0
+        // Whole 24-hour periods, not calendar days: a calendar count in the
+        // local time zone comes up a day short across a clock change.
+        let elapsed = Int((now.timeIntervalSince(trialStarted) / 86_400).rounded(.down))
         let left = trialDays - elapsed
         return left > 0 ? .trial(daysLeft: left) : .free
     }
