@@ -59,9 +59,11 @@ actor ParakeetEngine: TranscriptionEngine {
         guard manager == nil else { return }
         // Refuse before FluidAudio is asked anything: its loaders treat a
         // missing or unloadable file as a reason to download, and the
-        // receipt check is what keeps that question from coming up.
+        // receipt check is what keeps that question from coming up. Every
+        // byte is hashed, because an altered vocabulary of the same length
+        // loads perfectly well and writes a different transcript.
         let local = Self.localModel(for: version)
-        try store.ready(local)
+        try store.verify(local)
         ModelFetch.forbid()
         let models: AsrModels
         let manager = AsrManager()

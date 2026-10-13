@@ -1,3 +1,4 @@
+@preconcurrency import CoreML
 import FluidAudio
 import Foundation
 
@@ -57,11 +58,11 @@ final class SpeakerDiarizer: @unchecked Sendable {
             // Not `prepareModels()`: when a load fails, that deletes the
             // model folder and downloads another. Loading the models here
             // and handing them over means the manager never has a reason to.
-            try store.ready(.diarization)
+            try store.verify(.diarization)
+            let psi = try store.pldaPsi()
             ModelFetch.forbid()
             do {
-                let models = try await OfflineDiarizerModels.load(from: store.root)
-                manager.initialize(models: models)
+                manager.initialize(models: try await Self.load(from: store, psi: psi))
             } catch {
                 throw LocalModelProblem.loadFailed(.diarization, error.localizedDescription)
             }
@@ -93,6 +94,29 @@ final class SpeakerDiarizer: @unchecked Sendable {
             embeddings = sums.mapValues { entry in entry.acc.map { $0 / Float(entry.n) } }
         }
         return Result(turns: turns, embeddings: embeddings)
+    }
+
+    /// What `OfflineDiarizerModels.load(from:)` does, without its search for
+    /// `plda-parameters.json`: that looks beside the model folder before it
+    /// looks inside it, so a file nothing imported or checked would decide
+    /// how voices are told apart. The compiled models come from the imported
+    /// folder and the parameters are the ones the store just read from it.
+    private static func load(from store: LocalModelStore, psi: [Double]) async throws -> OfflineDiarizerModels {
+        typealias Names = ModelNames.OfflineDiarizer
+        let started = Date()
+        let most = try await ModelHub.loadModels(
+            .diarizer, modelNames: [Names.segmentationPath, Names.embeddingPath, Names.pldaRhoPath],
+            directory: store.root, computeUnits: .all, variant: "offline")
+        // FBank on the CPU, as the library loads it.
+        let fbank = try await ModelHub.loadModels(
+            .diarizer, modelNames: [Names.fbankPath],
+            directory: store.root, computeUnits: .cpuOnly, variant: "offline")
+        guard let segmentation = most[Names.segmentationPath], let embedding = most[Names.embeddingPath],
+            let rho = most[Names.pldaRhoPath], let filterbank = fbank[Names.fbankPath]
+        else { throw LocalModelProblem.loadFailed(.diarization, "a compiled model did not load") }
+        return OfflineDiarizerModels(
+            segmentationModel: segmentation, fbankModel: filterbank, embeddingModel: embedding,
+            pldaRhoModel: rho, pldaPsi: psi, compilationDuration: Date().timeIntervalSince(started))
     }
 
     func release() {
