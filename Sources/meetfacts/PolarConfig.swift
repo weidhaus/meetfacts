@@ -11,20 +11,17 @@ enum PolarConfig {
     /// Placeholder ids are marked so `isConfigured` can spot them.
     static let placeholderPrefix = "REPLACE-ME-"
 
-    /// ⚠️ PLACEHOLDER. The three Polar products do not exist yet — the owner
-    /// has the account but has not created them. Everything below is built and
-    /// tested against a stubbed transport; a build shipped with these values
-    /// still in place refuses every key, which is the safe direction to fail.
-    static let organizationID = "REPLACE-ME-polar-organization-id"
+    /// Production organization and licence-key benefits supplied by the owner.
+    static let organizationID = "68af9b98-96d5-4910-b446-5ee0973559ac"
 
-    /// ⚠️ PLACEHOLDER. The benefit attached to the HoldFn product, v1.
-    static let holdfnBenefitID = "REPLACE-ME-benefit-holdfn-v1"
+    /// The benefit attached to the HoldFn product, v1.
+    static let holdfnBenefitID = "59532744-6d97-4111-9002-f0fac239e2d6"
 
-    /// ⚠️ PLACEHOLDER. The benefit attached to the Meetfacts product, v1.
-    static let meetfactsBenefitID = "REPLACE-ME-benefit-meetfacts-v1"
+    /// The benefit attached to the Meetfacts product, v1.
+    static let meetfactsBenefitID = "50425f64-3581-4957-9c3f-761c5a9080d1"
 
-    /// ⚠️ PLACEHOLDER. The benefit attached to the two-app bundle, v1.
-    static let bundleBenefitID = "REPLACE-ME-benefit-bundle-v1"
+    /// The benefit attached to the two-app bundle, v1.
+    static let bundleBenefitID = "b28e0630-fdac-49c9-88e6-1177c7e7ed1c"
 
     /// The benefits this build treats as Pro.
     ///

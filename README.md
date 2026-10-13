@@ -451,8 +451,8 @@ refuses rather than warns. Three things stop it, in this order:
 
 1. **A placeholder Polar id.** `PolarConfig.isConfigured` is false while any of
    the four product ids still starts with `REPLACE-ME-`. The refusal names which
-   ones. **This is what stops a release today** — the Polar products do not
-   exist yet, so every other check below is unreachable until they are created.
+   ones. The production organization and licence-key benefit IDs are configured;
+   this guard still rejects a build whose configuration regresses to placeholders.
 2. **An identity that cannot be notarized.** Ad-hoc (`-`) and the self-signed
    `meetfacts-dev` certificate both fail `Install.usesTimestamp`; Gatekeeper
    refuses an un-notarized app on a customer's Mac, so exit 0 here would mean
