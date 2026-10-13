@@ -8,13 +8,16 @@ struct Meetfacts: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "meetfacts",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, SelfTest.self],
+        subcommands: [Run.self, Doctor.self, ModelsCommand.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, SelfTest.self],
         defaultSubcommand: Run.self
     )
 
     /// Before any subcommand, because every one of them reads settings, the
     /// licence or the speaker registry out of a directory the rebrand renamed.
     static func main() {
+        // Before anything can reach a FluidAudio loader: Meetfacts does not
+        // fetch models, whichever subcommand this turns out to be.
+        ModelFetch.forbid()
         Rebrand.migrateStateDirectories()
         main(nil)
     }
@@ -765,10 +768,8 @@ final class AppController {
         switch status {
         case .idle:
             menuBar.updateTranscription(nil, transcribing: false)
-        case .preparingModel(let downloading):
-            menuBar.updateTranscription(
-                downloading ? "downloading speech model (~480 MB)…" : "loading speech model…",
-                transcribing: true)
+        case .preparingModel:
+            menuBar.updateTranscription("loading speech model…", transcribing: true)
         case .transcribing(let name, let queued):
             menuBar.updateTranscription(
                 queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)",
@@ -776,6 +777,9 @@ final class AppController {
             )
         case .failed(let name):
             menuBar.updateTranscription("transcription failed · \(name)", transcribing: false)
+        case .modelsNeeded:
+            menuBar.updateTranscription(
+                "speech models not installed · run `meetfacts models guide`", transcribing: false)
         }
     }
 

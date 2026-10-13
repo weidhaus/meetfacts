@@ -86,8 +86,9 @@ enum DoctorReport {
     }
 
     /// Never discover a missing model after an important meeting: report
-    /// whether the parakeet models are already in FluidAudio's cache.
-    static func checkTranscription() -> Check {
+    /// whether the speech model has been imported. Meetfacts does not
+    /// download it, so "missing" here stays missing until somebody acts.
+    static func checkTranscription(store: LocalModelStore = .standard) -> Check {
         guard Config.transcriptionEnabled() else {
             return Check(
                 name: "transcription",
@@ -96,33 +97,35 @@ enum DoctorReport {
             )
         }
         let version = ParakeetEngine.version(forConfigured: Config.transcriptionEngine()) ?? .v3
-        let cache = AsrModels.defaultCacheDirectory(for: version)
-        if AsrModels.modelsExist(at: cache, version: version) {
-            return Check(name: "transcription", status: .ok, remediation: nil)
-        }
-        return Check(
-            name: "transcription",
-            status: .warn("parakeet models not downloaded (~480 MB)"),
-            remediation: "downloads automatically on first transcription — record a short test session while online"
-        )
+        return modelCheck("transcription", ParakeetEngine.localModel(for: version), in: store)
     }
 
-    /// Report whether the speaker-diarization models are already cached, so
-    /// the ~130 MB download never surprises anyone after a meeting.
-    static func checkDiarization() -> Check {
+    /// The same for the speaker-diarization models.
+    static func checkDiarization(store: LocalModelStore = .standard) -> Check {
         guard Config.transcriptionEnabled(), Config.diarizationEnabled() else {
             return Check(name: "diarization", status: .warn("disabled in config"), remediation: nil)
         }
-        let dir = OfflineDiarizerModels.defaultModelsDirectory()
-        let contents = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        if !contents.isEmpty {
-            return Check(name: "diarization", status: .ok, remediation: nil)
+        return modelCheck("diarization", .diarization, in: store)
+    }
+
+    static func modelCheck(_ name: String, _ model: LocalModel, in store: LocalModelStore) -> Check {
+        do {
+            try store.ready(model)
+            return Check(name: name, status: .ok, remediation: nil)
+        } catch LocalModelProblem.notInstalled {
+            return Check(
+                name: name,
+                status: .warn("\(model.title) not installed (\(model.approximateSize))"),
+                remediation: "Meetfacts does not download models — run `meetfacts models guide`, "
+                    + "then `meetfacts models import <folder>`"
+            )
+        } catch {
+            return Check(
+                name: name,
+                status: .warn("\(model.title) damaged"),
+                remediation: "\(error)"
+            )
         }
-        return Check(
-            name: "diarization",
-            status: .warn("speaker models not downloaded (~130 MB)"),
-            remediation: "downloads automatically on first transcription"
-        )
     }
 
 

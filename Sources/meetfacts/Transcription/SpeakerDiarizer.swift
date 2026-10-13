@@ -1,10 +1,11 @@
 import FluidAudio
 import Foundation
 
-/// Offline speaker diarization via FluidAudio. Models (~130 MB) download once
-/// into FluidAudio's shared per-machine cache on first use. Returned turns
-/// carry per-speaker embeddings, which SpeakerRegistry matches against named
-/// voice profiles saved from earlier meetings.
+/// Offline speaker diarization via FluidAudio. The models are loaded from
+/// Meetfacts' own model folder, which only `meetfacts models import` fills
+/// (see LocalModels.swift); nothing here fetches them. Returned turns carry
+/// per-speaker embeddings, which SpeakerRegistry matches against named voice
+/// profiles saved from earlier meetings.
 ///
 /// @unchecked Sendable: only the coordinator's serial drain loop touches the
 /// manager, one diarize at a time (same contract as MicRecorder).
@@ -31,14 +32,17 @@ final class SpeakerDiarizer: @unchecked Sendable {
     /// Exact speaker count when the user knows it (`speakers redo`); nil
     /// lets the clusterer estimate.
     private let numSpeakers: Int?
+    private let store: LocalModelStore
     private var manager: OfflineDiarizerManager?
 
     init(
         threshold: Double = SpeakerDiarizer.meetingThreshold,
-        numSpeakers: Int? = nil
+        numSpeakers: Int? = nil,
+        store: LocalModelStore = .standard
     ) {
         self.threshold = threshold
         self.numSpeakers = numSpeakers
+        self.store = store
     }
 
     func diarize(_ audio: URL) async throws -> Result {
@@ -50,7 +54,17 @@ final class SpeakerDiarizer: @unchecked Sendable {
             config.clustering.threshold = threshold
             config.clustering.numSpeakers = numSpeakers
             manager = OfflineDiarizerManager(config: config)
-            try await manager.prepareModels()
+            // Not `prepareModels()`: when a load fails, that deletes the
+            // model folder and downloads another. Loading the models here
+            // and handing them over means the manager never has a reason to.
+            try store.ready(.diarization)
+            ModelFetch.forbid()
+            do {
+                let models = try await OfflineDiarizerModels.load(from: store.root)
+                manager.initialize(models: models)
+            } catch {
+                throw LocalModelProblem.loadFailed(.diarization, error.localizedDescription)
+            }
             self.manager = manager
         }
 

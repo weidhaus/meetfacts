@@ -57,8 +57,9 @@ enum Config {
     }
 
     /// Whether the system track is speaker-diarized after transcription so
-    /// "them" becomes per-voice labels (or known names). Default on; first
-    /// use downloads FluidAudio's diarizer models (~130 MB) once.
+    /// "them" becomes per-voice labels (or known names). Default on; needs
+    /// the diarization models imported with `meetfacts models import`, and
+    /// falls back to the plain "them" label without them.
     static func diarizationEnabled() -> Bool {
         transcription()?["diarization"] as? Bool ?? true
     }

@@ -5,7 +5,7 @@ import Security
 
 /// Tiny assertion accumulator: prints one line per check and remembers how
 /// many failed, so `run()` can set the exit code.
-private final class Checks {
+final class Checks {
     private(set) var failures = 0
 
     func expect<T: Equatable>(_ actual: T, _ expected: T, _ label: String) {
@@ -98,6 +98,9 @@ struct SelfTest: ParsableCommand {
             ("omlxRedirectsLive", omlxRedirectsLive),
             ("omlxCredentialSource", omlxCredentialSource),
             ("omlxPermissionLifetime", omlxPermissionLifetime),
+            ("localModels", LocalModelChecks.store),
+            ("localModelGuide", LocalModelChecks.guide),
+            ("modelFetch", ModelFetchChecks.noFetch),
         ]
     }
 
