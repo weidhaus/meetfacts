@@ -372,6 +372,18 @@ enum LicenceMessage {
         + "activate again. This attempt has already used one of the key's activations, so if it "
         + "keeps failing, remove this Mac from your Polar customer portal before retrying."
 
+    /// The removal did not happen. Said rather than swallowed, because the
+    /// person most likely to press Remove Licence is selling the Mac or handing
+    /// it back, and they need to know the key and the name and email on it are
+    /// still in its keychain. Names the status so a support email is
+    /// actionable; never the record.
+    static func couldNotRemove(status: Int32) -> String {
+        "This licence could not be removed from this Mac, so the key and the name and email on "
+            + "it are still stored here (keychain error \(status)). That is usually a locked "
+            + "keychain — unlock it in Keychain Access and try again. Removing this Mac from your "
+            + "Polar customer portal frees the activation either way."
+    }
+
     static func graceExpired(lastGood: Date) -> String {
         "Pro is off because Meetfacts has not been able to reach Polar since "
             + "\(day(lastGood)). Nothing you have made is locked away, and Pro comes straight "

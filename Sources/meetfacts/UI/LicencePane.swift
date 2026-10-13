@@ -312,9 +312,17 @@ struct LicencePane: View {
     }
 
     private func remove() {
-        LicenceStore.remove()
         removing = false
-        failure = nil
+        switch LicenceStore.remove() {
+        case .removed:
+            failure = nil
+        case .failed(let status):
+            // Truthful state, not a cleared screen. `reload` below re-reads the
+            // vault, so the licence correctly still shows as installed — and
+            // without this line that reads as a removal that mysteriously undid
+            // itself, which is the one reading that stops somebody retrying.
+            failure = LicenceMessage.couldNotRemove(status: status)
+        }
         reload()
     }
 }

@@ -10,7 +10,28 @@ import Foundation
 protocol LicenceVault: Sendable {
     func read() -> LicenceRecord?
     @discardableResult func write(_ record: LicenceRecord) -> Bool
-    func clear()
+    /// Remove the stored record, and say whether it is actually gone.
+    ///
+    /// Deliberately not `@discardableResult`: a removal whose answer is thrown
+    /// away is the bug this return value exists to stop.
+    func clear() -> LicenceRemoval
+}
+
+/// What happened when the stored licence was asked to go away.
+///
+/// A `Bool` would be enough to stop the lie, but not enough to act on it: the
+/// Security framework status is the only thing that tells a locked keychain
+/// apart from a declined prompt, and it is what makes the one sentence the
+/// pane can show worth sending to us. It carries nothing about the licence —
+/// not the key, not the name, not the email.
+enum LicenceRemoval: Equatable, Sendable {
+    /// Nothing is stored any more. An absent record lands here too: that is
+    /// the state the caller asked for, not a failure.
+    case removed
+    /// The record is still there, and the status that says so.
+    case failed(status: Int32)
+
+    var isRemoved: Bool { self == .removed }
 }
 
 /// The encoded record, plus a checksum over the bytes as stored.
@@ -108,6 +129,17 @@ struct KeychainVault: LicenceVault {
         return "com.meetfacts.Meetfacts.licence"
     }()
 
+    /// The delete itself, as a value, so the status handling in `clear()` can
+    /// be checked against statuses no test can make a real keychain return.
+    ///
+    /// A stand-in vault that returns `.failed` on its own says nothing about
+    /// this type: swap the failure branch below for `.removed` and such a test
+    /// still passes, which is how the first WEI-404 guard was shown to be no
+    /// guard at all. Unlike `service` this is not reachable from the
+    /// environment — only code that builds the vault can replace it — so it
+    /// does not need to be DEBUG only.
+    var deleteItem: @Sendable (CFDictionary) -> OSStatus = { SecItemDelete($0) }
+
     func read() -> LicenceRecord? {
         var lookup = query
         lookup[kSecReturnData as String] = true
@@ -150,8 +182,24 @@ struct KeychainVault: LicenceVault {
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    func clear() {
-        SecItemDelete(query as CFDictionary)
+    /// Delete the one keychain item, and report what the keychain said.
+    ///
+    /// The status used to be discarded, so every way a delete can fail — a
+    /// locked keychain, a declined prompt, `errSecInteractionNotAllowed` under
+    /// an unsigned or re-signed binary — looked exactly like a successful
+    /// removal. The pane then forgot the licence on screen while the record
+    /// stayed in the keychain, key and licensee name and email with it, and
+    /// came back at the next launch. Somebody removing a licence because they
+    /// are handing the Mac on has to be told when that did not happen.
+    ///
+    /// `errSecItemNotFound` is success: there is nothing stored, which is what
+    /// was asked for. Removing a licence twice is not an error.
+    func clear() -> LicenceRemoval {
+        let status = deleteItem(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            return .failed(status: status)
+        }
+        return .removed
     }
 
     private var query: [String: Any] {
@@ -290,7 +338,12 @@ enum LicenceStore {
         vault.write(stored)
     }
 
-    static func remove(in vault: LicenceVault = keychain) {
+    /// Forget the licence on this Mac, and say whether it worked.
+    ///
+    /// Checked by every caller. The removal UI used to clear its own error line
+    /// and re-read the vault, so a failed delete left the licence on screen
+    /// with nothing explaining why it was still there.
+    static func remove(in vault: LicenceVault = keychain) -> LicenceRemoval {
         vault.clear()
     }
 
