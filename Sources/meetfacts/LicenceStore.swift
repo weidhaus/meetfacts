@@ -129,6 +129,17 @@ struct KeychainVault: LicenceVault {
         return "com.meetfacts.Meetfacts.licence"
     }()
 
+    /// The delete itself, as a value, so the status handling in `clear()` can
+    /// be checked against statuses no test can make a real keychain return.
+    ///
+    /// A stand-in vault that returns `.failed` on its own says nothing about
+    /// this type: swap the failure branch below for `.removed` and such a test
+    /// still passes, which is how the first WEI-404 guard was shown to be no
+    /// guard at all. Unlike `service` this is not reachable from the
+    /// environment — only code that builds the vault can replace it — so it
+    /// does not need to be DEBUG only.
+    var deleteItem: @Sendable (CFDictionary) -> OSStatus = { SecItemDelete($0) }
+
     func read() -> LicenceRecord? {
         var lookup = query
         lookup[kSecReturnData as String] = true
@@ -184,7 +195,7 @@ struct KeychainVault: LicenceVault {
     /// `errSecItemNotFound` is success: there is nothing stored, which is what
     /// was asked for. Removing a licence twice is not an error.
     func clear() -> LicenceRemoval {
-        let status = SecItemDelete(query as CFDictionary)
+        let status = deleteItem(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             return .failed(status: status)
         }

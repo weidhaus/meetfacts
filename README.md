@@ -503,7 +503,10 @@ What local removal does *not* do: the activation stays in the Polar customer
 portal, and the confirmation dialog says so. Removing it there is what frees
 the seat.
 
-The injected-failure path runs anywhere, with no keychain and no login session:
+The injected-failure path runs anywhere, with no keychain and no login session.
+It replaces only the `SecItemDelete` call inside `KeychainVault` (`deleteItem`)
+and leaves the handling of its status as shipped, so a change that swallows a
+failed delete fails this section:
 
 ```sh
 swift run meetfacts selftest --only licenceRemoval

@@ -1877,6 +1877,8 @@ struct SelfTest: ParsableCommand {
             LicenceStore.record(in: stuck)?.activationID, record.activationID,
             "and the record is still stored, which is what the pane now keeps saying")
 
+        keychainDeleteStatuses(c)
+
         print("\nThe sentence shown when it fails")
         guard case .failed(let status) = outcome else {
             c.expect("no failure", "a failure", "the refusal produced a status to report")
@@ -1890,6 +1892,49 @@ struct SelfTest: ParsableCommand {
         c.expect(sentence.contains(record.key), false, "and never the licence key")
         c.expect(sentence.contains(record.customerEmail), false, "nor the licensee's email")
         c.expect(sentence.contains(record.customerName), false, "nor their name")
+    }
+
+    /// `KeychainVault.clear()` itself, against each status the keychain can
+    /// answer a delete with.
+    ///
+    /// The checks above go through `UndeletableVault`, which returns `.failed`
+    /// by itself — they hold `LicenceStore` and the sentence to account, and
+    /// nothing about the real vault. Review proved it: with the failure branch
+    /// of `clear()` replaced by `.removed`, every one of them still passed.
+    /// These replace only the `SecItemDelete` call and leave the handling of
+    /// its answer as shipped, so that mutation fails here. Still no keychain:
+    /// the injected delete is the only Security call `clear()` makes.
+    private func keychainDeleteStatuses(_ c: Checks) {
+        print("\nWhat KeychainVault makes of the keychain's answer")
+        func cleared(_ status: OSStatus) -> LicenceRemoval {
+            KeychainVault(
+                service: "com.meetfacts.Meetfacts.selftest.licence",
+                deleteItem: { _ in status }
+            ).clear()
+        }
+        c.expect(cleared(errSecSuccess), .removed, "a delete that succeeds is a removal")
+        c.expect(
+            cleared(errSecItemNotFound), .removed,
+            "a delete that finds nothing is a removal too — it is the state asked for")
+        c.expect(
+            cleared(errSecInteractionNotAllowed),
+            .failed(status: errSecInteractionNotAllowed),
+            "a delete the keychain will not perform is a failure, carrying that status")
+        // A second, unrelated status: the rule is "everything else fails", not
+        // "this one status fails", and one example cannot tell those apart.
+        c.expect(
+            cleared(errSecAuthFailed), .failed(status: errSecAuthFailed),
+            "and so is any other status — a declined prompt is not a removal either")
+
+        // The store on top of the real vault, so the whole path the pane calls
+        // is covered with nothing standing in for either half.
+        let refusing = KeychainVault(
+            service: "com.meetfacts.Meetfacts.selftest.licence",
+            deleteItem: { _ in errSecInteractionNotAllowed })
+        c.expect(
+            LicenceStore.remove(in: refusing),
+            .failed(status: errSecInteractionNotAllowed),
+            "and the store hands the real vault's failure on unchanged")
     }
 
     private func keychainVault(_ c: Checks) {
