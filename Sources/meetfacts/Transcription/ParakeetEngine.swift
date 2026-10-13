@@ -3,11 +3,12 @@ import FluidAudio
 import Foundation
 
 /// Parakeet TDT 0.6B via FluidAudio's Core ML port — v3 (multilingual) by
-/// default, v2 (English-only) via config. Models download once into
-/// FluidAudio's managed per-machine cache (~480 MB); the v3 weights are the
-/// same ones holdfn loads, so the two apps share a single cached copy. After
-/// download, transcription runs entirely on-device at roughly 20 seconds per
-/// hour of audio on Apple Silicon.
+/// default, v2 (English-only) via config. The models are loaded from
+/// Meetfacts' own model folder, which only `meetfacts models import` fills
+/// (see LocalModels.swift); this engine never fetches them, and a model that
+/// is absent or damaged is an error for the person to act on. Transcription
+/// runs entirely on-device at roughly 20 seconds per hour of audio on Apple
+/// Silicon.
 actor ParakeetEngine: TranscriptionEngine {
     enum EngineError: Error, CustomStringConvertible {
         case notPrepared
@@ -27,6 +28,7 @@ actor ParakeetEngine: TranscriptionEngine {
     nonisolated let model: String
 
     private let version: AsrModelVersion
+    private let store: LocalModelStore
     private var manager: AsrManager?
     private var models: AsrModels?
 
@@ -40,8 +42,14 @@ actor ParakeetEngine: TranscriptionEngine {
         }
     }
 
-    init(version: AsrModelVersion = .v3) {
+    /// Which imported model a Parakeet version is loaded from.
+    static func localModel(for version: AsrModelVersion) -> LocalModel {
+        version == .v2 ? .parakeetV2 : .parakeetV3
+    }
+
+    init(version: AsrModelVersion = .v3, store: LocalModelStore = .standard) {
         self.version = version
+        self.store = store
         self.model = version == .v2
             ? "parakeet-tdt-0.6b-v2-coreml"
             : "parakeet-tdt-0.6b-v3-coreml"
@@ -49,9 +57,20 @@ actor ParakeetEngine: TranscriptionEngine {
 
     func prepare() async throws {
         guard manager == nil else { return }
-        let models = try await AsrModels.downloadAndLoad(version: version)
+        // Refuse before FluidAudio is asked anything: its loaders treat a
+        // missing or unloadable file as a reason to download, and the
+        // receipt check is what keeps that question from coming up.
+        let local = Self.localModel(for: version)
+        try store.ready(local)
+        ModelFetch.forbid()
+        let models: AsrModels
         let manager = AsrManager()
-        try await manager.loadModels(models)
+        do {
+            models = try await AsrModels.load(from: store.directory(for: local), version: version)
+            try await manager.loadModels(models)
+        } catch {
+            throw LocalModelProblem.loadFailed(local, error.localizedDescription)
+        }
         self.models = models
         self.manager = manager
     }

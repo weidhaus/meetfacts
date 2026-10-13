@@ -11,13 +11,15 @@ import Foundation
 actor TranscriptionCoordinator {
     enum Status: Sendable {
         case idle
-        /// The speech model is being fetched or loaded. Distinct from
-        /// transcribing because the first run downloads ~480 MB, and saying
-        /// "transcribing" through all of it made a long download look like a
-        /// hung transcription.
-        case preparingModel(downloading: Bool)
+        /// The speech model is being loaded from the imported copy. Nothing
+        /// is fetched: Meetfacts does not download models (WEI-410).
+        case preparingModel
         case transcribing(session: String, queued: Int)
         case failed(session: String)
+        /// Transcription stopped because the models are not installed, or
+        /// are damaged. Its own case because the remedy is the person's —
+        /// import the models — and "failed, see the log" would hide that.
+        case modelsNeeded(session: String)
     }
 
     private var queue: [URL] = []
@@ -25,6 +27,7 @@ actor TranscriptionCoordinator {
     private var engine: TranscriptionEngine?
     private var diarizer: SpeakerDiarizer?
     private var lastFailure: String?
+    private var lastFailureWasModels = false
     private var statusHandler: (@Sendable (Status) -> Void)?
 
     func setStatusHandler(_ handler: @escaping @Sendable (Status) -> Void) {
@@ -148,6 +151,7 @@ actor TranscriptionCoordinator {
         guard !draining, !queue.isEmpty else { return }
         draining = true
         lastFailure = nil
+        lastFailureWasModels = false
         Task { await drain() }
     }
 
@@ -162,9 +166,26 @@ actor TranscriptionCoordinator {
                 await summarizeIfEnabled(dir)
                 notifyUser(title: "Meetfacts — transcript ready", body: dir.lastPathComponent)
                 runHook(for: dir)
+            } catch let problem as LocalModelProblem {
+                // The recording stays exactly where it is. With no
+                // transcript beside it, `resumePending` picks it up again the
+                // next time Meetfacts starts — after the models are imported.
+                log(dir, "not transcribed: \(problem)")
+                lastFailure = dir.lastPathComponent
+                // Once per batch: every recording waiting behind this one
+                // is about to fail for the same reason.
+                if !lastFailureWasModels {
+                    notifyUser(
+                        title: "Meetfacts — speech models needed",
+                        body: "Recording kept, not transcribed. Meetfacts does not download models: "
+                            + "run `meetfacts models guide` in Terminal."
+                    )
+                }
+                lastFailureWasModels = true
             } catch {
                 log(dir, "transcription failed: \(error)")
                 lastFailure = dir.lastPathComponent
+                lastFailureWasModels = false
                 notifyUser(
                     title: "Meetfacts — transcription failed",
                     body: "\(dir.lastPathComponent) — see transcribe.log"
@@ -175,7 +196,8 @@ actor TranscriptionCoordinator {
         engine = nil
         diarizer?.release()
         diarizer = nil
-        publish(lastFailure.map { .failed(session: $0) } ?? .idle)
+        let needsModels = lastFailureWasModels
+        publish(lastFailure.map { needsModels ? .modelsNeeded(session: $0) : .failed(session: $0) } ?? .idle)
         draining = false
         // An enqueue that landed between the loop exiting and the release
         // finishing would otherwise sit until the next enqueue.
@@ -263,11 +285,7 @@ actor TranscriptionCoordinator {
         if let engine { return engine }
         let configured = Config.transcriptionEngine()
         let version = ParakeetEngine.version(forConfigured: configured)
-        // Say which of the two slow things is happening before starting it.
-        let cached = version.map {
-            AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: $0), version: $0)
-        } ?? false
-        publish(.preparingModel(downloading: !cached))
+        publish(.preparingModel)
         if version == nil {
             FileHandle.standardError.write(Data(
                 "warning: unknown transcription engine \"\(configured)\" — using parakeet\n".utf8
