@@ -489,6 +489,42 @@ the two refusals apart. WEI-88 shipped this gate with nothing calling it and
 closed while `bundle --identity -` still exited 0; if you change
 `releaseBlocker`, change `releaseGate` in `SelfTest.swift` with it.
 
+## Removing a licence
+
+Settings → Licence → **Remove Licence…** deletes the one keychain item that
+holds the record: the key, and the name and email Polar returned with it. That
+delete can fail — a locked keychain, a declined prompt — and when it does the
+pane says so and keeps showing the licence as installed, because it still is.
+It never reports a removal it did not perform (WEI-404): `KeychainVault.clear()`
+returns `LicenceRemoval`, `errSecItemNotFound` counts as removed, and every
+other `SecItemDelete` status reaches the pane as a sentence naming the status.
+
+What local removal does *not* do: the activation stays in the Polar customer
+portal, and the confirmation dialog says so. Removing it there is what frees
+the seat.
+
+The injected-failure path runs anywhere, with no keychain and no login session:
+
+```sh
+swift run meetfacts selftest --only licenceRemoval
+```
+
+The real keychain round trip is opt-in, because `SecItemAdd` blocks forever
+where there is no login keychain:
+
+```sh
+swift run meetfacts selftest --keychain --only keychainVault
+```
+
+Neither is the end of it. The acceptance for a release candidate is done by
+hand on the signed build, because entitlements and the signing identity decide
+which keychain item the app can reach at all: activate a licence, press Remove
+Licence…, confirm the item is gone from Keychain Access
+(`com.meetfacts.Meetfacts.licence`, account `record`), then relaunch and
+confirm it is still gone and the pane says Free. Record the candidate's source
+SHA, its signing identity and the artifact hash — never the key or the
+licensee.
+
 ## Gotchas
 
 - A global tap records *everything* the Mac plays. Scope it per app — see

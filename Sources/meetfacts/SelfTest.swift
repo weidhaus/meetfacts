@@ -82,6 +82,7 @@ struct SelfTest: ParsableCommand {
             ("arm64Only", arm64Only),
             ("loginItemPlist", loginItemPlist),
             ("licence", licenceGate),
+            ("licenceRemoval", licenceRemoval),
             ("keychainVault", keychainVault),
             ("brandMark", brandMark),
             ("updaterRelaunchOwnership", updaterRelaunchOwnership),
@@ -860,10 +861,11 @@ struct SelfTest: ParsableCommand {
             return stored != nil
         }
 
-        func clear() {
+        func clear() -> LicenceRemoval {
             lock.lock()
             defer { lock.unlock() }
             stored = nil
+            return .removed
         }
     }
 
@@ -948,11 +950,46 @@ struct SelfTest: ParsableCommand {
         @discardableResult
         func write(_ record: LicenceRecord) -> Bool { false }
 
-        func clear() {
+        func clear() -> LicenceRemoval {
             lock.lock()
             defer { lock.unlock() }
             stored = nil
+            return .removed
         }
+    }
+
+    /// A vault holding a record that will not delete.
+    ///
+    /// Stands in for `SecItemDelete` answering anything other than success or
+    /// `errSecItemNotFound` — a locked keychain, a declined prompt. That status
+    /// used to be discarded, so the removal UI reported a removal that had not
+    /// happened and left the key, name and email in the keychain.
+    private final class UndeletableVault: LicenceVault, @unchecked Sendable {
+        /// The status a keychain that will not let go actually returns.
+        static let refusal = errSecInteractionNotAllowed
+
+        private let lock = NSLock()
+        private var stored: LicenceRecord?
+
+        init(holding record: LicenceRecord?) { stored = record }
+
+        func read() -> LicenceRecord? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+
+        @discardableResult
+        func write(_ record: LicenceRecord) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            stored = record
+            return true
+        }
+
+        /// Refuses, and keeps the record. Both halves matter: the caller has to
+        /// hear the failure *and* still find the licence where it was.
+        func clear() -> LicenceRemoval { .failed(status: Self.refusal) }
     }
 
     private static func json(_ object: [String: Any]) -> Data {
@@ -1562,8 +1599,8 @@ struct SelfTest: ParsableCommand {
         c.expect(
             LicenceStore.record(in: box)?.activationID, good.activationID,
             "a stored record comes back out")
-        LicenceStore.remove(in: box)
-        c.expect(LicenceStore.record(in: box) == nil, true, "and removing it takes it away")
+        c.expect(LicenceStore.remove(in: box), .removed, "and removing it reports success")
+        c.expect(LicenceStore.record(in: box) == nil, true, "and takes it away")
 
         if let sealed = LicenceEnvelope.seal(good),
             let text = String(data: sealed, encoding: .utf8)
@@ -1806,6 +1843,55 @@ struct SelfTest: ParsableCommand {
         }
     }
 
+    /// Removing a licence, and what happens when the keychain refuses.
+    ///
+    /// The failure this guards (WEI-404): `clear()` discarded `SecItemDelete`'s
+    /// status, so the removal UI cleared its error line and reported a removal
+    /// that had not happened. The stored record — key, licensee name, licensee
+    /// email — was still on the Mac, and came back at the next launch. No
+    /// keychain here: the refusal is injected, which is the only way to reach
+    /// the path at all on a runner with no login keychain.
+    private func licenceRemoval(_ c: Checks) {
+        print("\nRemoving a licence")
+        let record = grantedRecord()
+
+        let box = MemoryVault()
+        box.write(record)
+        c.expect(LicenceStore.remove(in: box), .removed, "a stored record is removed")
+        c.expect(LicenceStore.record(in: box) == nil, true, "and is gone afterwards")
+        c.expect(
+            LicenceStore.remove(in: box), .removed,
+            "removing nothing is a removal, not a failure — an absent record is the state asked for")
+
+        print("\nA removal the keychain refuses")
+        let stuck = UndeletableVault(holding: record)
+        let outcome = LicenceStore.remove(in: stuck)
+        c.expect(
+            outcome, .failed(status: UndeletableVault.refusal),
+            "a delete that fails is reported as a failure, with the status that caused it")
+        c.expect(outcome.isRemoved, false, "and is not a removal")
+        // The half that makes it a data-deletion bug rather than a cosmetic
+        // one: the licence is still there, so anything that reported success
+        // reported personal data as deleted while it was not.
+        c.expect(
+            LicenceStore.record(in: stuck)?.activationID, record.activationID,
+            "and the record is still stored, which is what the pane now keeps saying")
+
+        print("\nThe sentence shown when it fails")
+        guard case .failed(let status) = outcome else {
+            c.expect("no failure", "a failure", "the refusal produced a status to report")
+            return
+        }
+        let sentence = LicenceMessage.couldNotRemove(status: status)
+        c.expect(sentence.contains("\(status)"), true, "names the keychain status, so it is reportable")
+        // Never the record. This sentence goes on screen and into support
+        // email, and a licence key or an email address in it would be a second
+        // disclosure caused by reporting the first.
+        c.expect(sentence.contains(record.key), false, "and never the licence key")
+        c.expect(sentence.contains(record.customerEmail), false, "nor the licensee's email")
+        c.expect(sentence.contains(record.customerName), false, "nor their name")
+    }
+
     private func keychainVault(_ c: Checks) {
         // Two separate gates, and both are needed. The flag stops a plain
         // `selftest` reaching SecItemAdd at all; the keychain check stops an
@@ -1823,8 +1909,8 @@ struct SelfTest: ParsableCommand {
         }
         print("\nKeychainVault")
         let vault = KeychainVault(service: "com.meetfacts.Meetfacts.selftest.licence")
-        vault.clear()
-        defer { vault.clear() }
+        _ = vault.clear()
+        defer { _ = vault.clear() }
 
         let record = grantedRecord()
         c.expect(vault.read() == nil, true, "nothing stored is no licence")
@@ -1841,8 +1927,12 @@ struct SelfTest: ParsableCommand {
         c.expect(vault.write(second), true, "an existing record is replaced")
         c.expect(vault.read()?.activationID, "ACT-0002", "with the new one")
 
-        vault.clear()
-        c.expect(vault.read() == nil, true, "and removing it takes it away")
+        c.expect(vault.clear(), .removed, "removing it reports success")
+        c.expect(vault.read() == nil, true, "and takes it away")
+        // The status that is not an error. A second delete finds nothing, which
+        // is the state the caller asked for — reporting it as a failure would
+        // put a keychain error in front of somebody whose licence is gone.
+        c.expect(vault.clear(), .removed, "and removing it again is still a removal, not an error")
     }
 
     private func loginItemPlist(_ c: Checks) {
