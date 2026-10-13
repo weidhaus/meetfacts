@@ -51,6 +51,13 @@ enum ModelFetchChecks {
         c.expect(aimed, true, "FluidAudio's registry is aimed at the loopback listener for this check")
         guard aimed else { return }
         c.expect(ModelFetch.isForbidden, true, "model fetches are forbidden from the moment the process starts")
+        // A model stored under any other name is "missing" to FluidAudio,
+        // however intact its receipt says it is.
+        let named: [(LocalModel, Repo)] = [
+            (.parakeetV3, .parakeetV3), (.parakeetV2, .parakeetV2), (.diarization, .diarizer)
+        ]
+        c.expect(named.allSatisfy { $0.folder == $1.folderName && $0.repository == $1.rawValue }, true,
+                 "each model is stored under the folder name FluidAudio loads from")
 
         cold(c, spy: spy, tmp: tmp)
         unloadable(c, spy: spy, tmp: tmp)
