@@ -21,9 +21,17 @@ enum ModelFetchChecks {
         }
     }
 
+    /// "Would not load" because Core ML was handed the files and refused
+    /// them — not because FluidAudio looked in a folder of another name and
+    /// found nothing, which is the same error from further away and is what
+    /// this check passed on before the folder names were fixed.
     private static func loadFailed(_ error: Error?, _ model: LocalModel) -> Bool {
-        if case .loadFailed(let which, _)? = error as? LocalModelProblem { return which == model }
-        return false
+        guard case .loadFailed(let which, let why)? = error as? LocalModelProblem else { return false }
+        return which == model && !why.contains("models missing") && !why.contains("Model file not found")
+    }
+
+    private static func changed(_ error: Error?, _ model: LocalModel, _ path: String) -> Bool {
+        (error as? LocalModelProblem) == .changedSinceImport(model, [path])
     }
 
     static func noFetch(_ c: Checks) {
@@ -61,6 +69,7 @@ enum ModelFetchChecks {
 
         cold(c, spy: spy, tmp: tmp)
         unloadable(c, spy: spy, tmp: tmp)
+        altered(c, spy: spy, tmp: tmp)
         oldCalls(c, spy: spy, tmp: tmp)
     }
 
@@ -103,6 +112,41 @@ enum ModelFetchChecks {
         c.expect(spy.taken().count, 0, "unloadable models: no replacement was asked for")
         let intact = LocalModel.allCases.allSatisfy { (try? store.verify($0)) != nil }
         c.expect(intact, true, "unloadable models: and nothing was deleted to make room for one")
+    }
+
+    /// Imported, then altered without changing a single size: the engines
+    /// themselves must refuse, before FluidAudio is asked, and without
+    /// treating it as a reason to fetch.
+    private static func altered(_ c: Checks, spy: LoopbackHTTP, tmp: URL) {
+        let store = LocalModelStore(root: tmp.appendingPathComponent("altered"))
+        for model in LocalModel.allCases {
+            _ = try? store.importModel(from: LocalModelChecks.synthetic(model, in: tmp), allowUnpinned: true)
+        }
+        func flip(_ model: LocalModel, _ path: String, fromEnd: Int) {
+            let url = store.directory(for: model).appendingPathComponent(path)
+            guard var bytes = try? Data(contentsOf: url), bytes.count > fromEnd else { return }
+            bytes[bytes.count - fromEnd] ^= 0x01
+            try? bytes.write(to: url)
+        }
+        // Three bytes from the end of the vocabulary is the last character
+        // of its final token, so the file stays valid JSON of the same
+        // length: a vocabulary that would load and transcribe differently.
+        flip(.parakeetV3, "parakeet_vocab.json", fromEnd: 3)
+        flip(.parakeetV2, "Encoder.mlmodelc/weights/weight.bin", fromEnd: 1)
+        flip(.diarization, "plda-parameters.json", fromEnd: 8)
+        let clip = tmp.appendingPathComponent("no-such-clip.caf")
+        let v3 = failure { try await ParakeetEngine(version: .v3, store: store).prepare() }
+        c.expect(changed(v3, .parakeetV3, "parakeet_vocab.json"), true,
+                 "altered vocabulary, same length: the v3 engine refuses to load it")
+        let v2 = failure { try await ParakeetEngine(version: .v2, store: store).prepare() }
+        c.expect(changed(v2, .parakeetV2, "Encoder.mlmodelc/weights/weight.bin"), true,
+                 "altered weights, same length: the v2 engine refuses to load them")
+        let speakers = failure { _ = try await SpeakerDiarizer(store: store).diarize(clip) }
+        c.expect(changed(speakers, .diarization, "plda-parameters.json"), true,
+                 "altered PLDA parameters, same length: the diarizer refuses to load them")
+        c.expect(spy.taken().count, 0, "altered models: no replacement was asked for")
+        c.expect(LocalModel.allCases.allSatisfy { (try? store.ready($0)) != nil }, true,
+                 "altered models: and nothing was deleted")
     }
 
     /// The calls Meetfacts used to make, made directly. They must fail

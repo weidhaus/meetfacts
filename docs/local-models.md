@@ -209,12 +209,27 @@ says why, and leaves your recordings where they are.
 | `… it is the v2 vocabulary, so this is not parakeet-v3` | The folder mixes v2 and v3 files. | Download one repository into an empty folder. |
 | `these are not the files of … at revision …` | A damaged download, or a different revision. | Delete the folder and download again with `--revision`. |
 | `… have changed since they were imported` | The installed copy was altered, truncated or partly deleted. | `meetfacts models verify`, then import again. |
+| `… were imported as revision …, and this version of Meetfacts loads revision …` | The app was updated to a newer model revision. | Download the revision `meetfacts models guide` names, then import it. |
+| `… is a link to a folder` | The folder given to `import` is a symlink. | Give `import` the real folder. |
 | `… would not load` | The files are as imported, but Core ML could not load them. | `meetfacts models verify`; import again; if it persists, the files do not suit this macOS version. |
 
-Two checks, at different prices: every time a model is loaded, Meetfacts
-confirms each installed file is still a plain file of the size that was
-imported. `meetfacts models verify` re-reads every byte and compares hashes;
-run it when you suspect disk damage.
+Every time a model is loaded, Meetfacts re-reads every installed file and
+compares its SHA-256 with what was imported — and, for a pinned import, with
+the list built into the app — so an altered file is refused even when its size
+has not changed. This takes about a second for the speech model. `meetfacts
+models verify` runs the same check on request. `models status` and `doctor`
+only look at names and sizes, so they can report a damaged model as installed;
+`verify` and the next load will not.
+
+What this does not cover: the import record sits beside the models, so for
+files imported with `--allow-unpinned` a program that can rewrite the models
+can rewrite the record to match. And Core ML opens the files by name a moment
+after they are checked. Neither check protects against other software running
+as you.
+
+Meetfacts does not look through links: not the folder you import from, not
+the model folder, not `Models` itself. If you keep models on another volume,
+set `MEETFACTS_MODELS` to the folder itself.
 
 To remove a model, delete its folder in
 `~/Library/Application Support/Meetfacts/Models`.

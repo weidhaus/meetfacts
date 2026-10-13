@@ -87,13 +87,10 @@ enum LocalModel: String, CaseIterable, Sendable {
     /// Which model a downloaded folder holds, judged by what is in it. The v3
     /// repository also carries an older `JointDecision.mlmodelc`, so v3 is
     /// asked about first.
-    static func detect(in directory: URL) -> LocalModel? {
-        func has(_ name: String) -> Bool {
-            FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path)
-        }
-        if has("Segmentation.mlmodelc") { return .diarization }
-        if has("JointDecisionv3.mlmodelc") { return .parakeetV3 }
-        if has("JointDecision.mlmodelc") { return .parakeetV2 }
+    static func detect(in folder: HeldFolder) -> LocalModel? {
+        if folder.hasFolder("Segmentation.mlmodelc") { return .diarization }
+        if folder.hasFolder("JointDecisionv3.mlmodelc") { return .parakeetV3 }
+        if folder.hasFolder("JointDecision.mlmodelc") { return .parakeetV2 }
         return nil
     }
 }
@@ -122,6 +119,7 @@ struct LocalModelPin: Sendable {
 enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
     case notInstalled(LocalModel)
     case notAFolder(String)
+    case linkedFolder(String)
     case unrecognisedFolder(String)
     case missing(LocalModel, [String])
     case notARegularFile(LocalModel, String)
@@ -130,6 +128,7 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
     case malformed(LocalModel, String, String)
     case notThisRevision(LocalModel, [String])
     case changedSinceImport(LocalModel, [String])
+    case anotherRevision(LocalModel, String)
     case copyFailed(LocalModel, String)
     case loadFailed(LocalModel, String)
 
@@ -143,6 +142,9 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
                 + "Your recording is kept and is transcribed once the models are there."
         case .notAFolder(let path):
             return "\(path) is not a folder. Give `meetfacts models import` the folder the model files are in."
+        case .linkedFolder(let path):
+            return "\(path) is a link to a folder, and Meetfacts does not look through links. "
+                + "Give `meetfacts models import` the folder itself."
         case .unrecognisedFolder(let path):
             return "\(path) does not look like a supported model folder: it has none of "
                 + "Segmentation.mlmodelc, JointDecisionv3.mlmodelc or JointDecision.mlmodelc. \(Self.guide)"
@@ -167,6 +169,10 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
         case .changedSinceImport(let model, let paths):
             return "the installed \(model.title) have changed since they were imported "
                 + "(\(paths.joined(separator: ", "))). Import them again: `meetfacts models import <folder>`."
+        case .anotherRevision(let model, let revision):
+            return "the installed \(model.title) were imported as revision \(revision.prefix(12)), and this "
+                + "version of Meetfacts loads revision \(model.pin.revision.prefix(12)). Download that "
+                + "revision and import it. \(Self.guide)"
         case .copyFailed(let model, let why):
             return "could not copy the \(model.title): \(why). Nothing was installed or replaced."
         case .loadFailed(let model, let why):
@@ -176,8 +182,12 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
     }
 }
 
-/// What was imported, written beside it. The load path trusts this file's
-/// sizes on every load and its hashes when asked to `verify`.
+/// What was imported, written beside it. Every load hashes the installed
+/// files and compares them with this, and a receipt that names a revision is
+/// compared with the list compiled into the app as well. It is a record, not
+/// a signature: whoever can rewrite the models can rewrite this file too, and
+/// only the compiled list stands against that — which is the difference
+/// between a pinned import and an `--allow-unpinned` one.
 struct LocalModelReceipt: Codable, Equatable, Sendable {
     struct Entry: Codable, Equatable, Sendable {
         let path: String
@@ -226,32 +236,12 @@ struct LocalModelStore: Sendable {
         case regular(Int64)
     }
 
-    /// What is at `path` under `directory`, refusing to look through a link.
-    /// Every component below the folder is checked, so a linked
-    /// `weights` directory is as much a refusal as a linked `weight.bin`.
-    static func state(of path: String, in directory: URL) -> FileState {
-        var current = directory
-        let components = path.split(separator: "/").map(String.init)
-        for (index, component) in components.enumerated() {
-            current.appendPathComponent(component)
-            var info = stat()
-            guard lstat(current.path, &info) == 0 else { return .absent }
-            let kind = info.st_mode & S_IFMT
-            let last = index == components.count - 1
-            if last {
-                return kind == S_IFREG ? .regular(Int64(info.st_size)) : .irregular
-            }
-            guard kind == S_IFDIR else { return .irregular }
-        }
-        return .absent
-    }
-
     /// The required files that are absent, then the first one that is there
-    /// but unusable. Cheap: no file is opened.
-    static func shape(of model: LocalModel, in directory: URL) throws {
+    /// but unusable. Cheap: nothing is read.
+    static func shape(of model: LocalModel, in folder: HeldFolder) throws {
         var missing: [String] = []
         for path in model.requiredPaths {
-            switch state(of: path, in: directory) {
+            switch folder.state(of: path) {
             case .absent: missing.append(path)
             case .irregular: throw LocalModelProblem.notARegularFile(model, path)
             case .regular(let size):
@@ -261,7 +251,7 @@ struct LocalModelStore: Sendable {
         }
         guard missing.isEmpty else { throw LocalModelProblem.missing(model, missing) }
         for path in model.optionalPaths {
-            switch state(of: path, in: directory) {
+            switch folder.state(of: path) {
             case .absent: continue
             case .irregular: throw LocalModelProblem.notARegularFile(model, path)
             case .regular(let size):
@@ -270,11 +260,11 @@ struct LocalModelStore: Sendable {
         }
     }
 
-    static func sha256(of url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
+    static func sha256(of path: String, in folder: HeldFolder) -> String? {
+        guard let handle = folder.file(path).handle else { return nil }
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
@@ -285,22 +275,17 @@ struct LocalModelStore: Sendable {
     /// The JSON beside the compiled models has to be the JSON that model
     /// needs. This is also what tells a v2 folder from a v3 one once the
     /// file names agree: the vocabularies are not the same size.
-    static func checkParameters(of model: LocalModel, in directory: URL) throws {
+    static func checkParameters(of model: LocalModel, in folder: HeldFolder) throws {
         let path = model.parameters
-        let url = directory.appendingPathComponent(path)
-        guard let data = try? Data(contentsOf: url),
+        guard let data = folder.contents(of: path),
             let json = try? JSONSerialization.jsonObject(with: data)
         else { throw LocalModelProblem.malformed(model, path, "it is not JSON") }
 
         switch model {
         case .diarization:
-            guard let root = json as? [String: Any],
-                let tensors = root["tensors"] as? [String: Any],
-                let psi = tensors["psi"] as? [String: Any],
-                let encoded = psi["data_base64"] as? String,
-                let decoded = Data(base64Encoded: encoded, options: [.ignoreUnknownCharacters]),
-                decoded.count >= MemoryLayout<Float>.size
-            else { throw LocalModelProblem.malformed(model, path, "it has no PLDA psi tensor") }
+            guard psi(in: json) != nil else {
+                throw LocalModelProblem.malformed(model, path, "it has no PLDA psi tensor")
+            }
         case .parakeetV3, .parakeetV2:
             guard let vocabulary = json as? [String: String], !vocabulary.isEmpty,
                 vocabulary.keys.allSatisfy({ Int($0) != nil })
@@ -315,44 +300,89 @@ struct LocalModelStore: Sendable {
         }
     }
 
+    /// The PLDA psi vector in a decoded `plda-parameters.json`: little-endian
+    /// 32-bit floats, base64 — the layout FluidAudio's own loader reads.
+    private static func psi(in json: Any) -> [Double]? {
+        guard let root = json as? [String: Any],
+            let tensors = root["tensors"] as? [String: Any],
+            let psi = tensors["psi"] as? [String: Any],
+            let encoded = psi["data_base64"] as? String,
+            let decoded = Data(base64Encoded: encoded, options: [.ignoreUnknownCharacters])
+        else { return nil }
+        let count = decoded.count / MemoryLayout<Float>.size
+        guard count > 0 else { return nil }
+        var floats = [Float](repeating: 0, count: count)
+        _ = floats.withUnsafeMutableBytes { decoded.copyBytes(to: $0) }
+        return floats.map(Double.init)
+    }
+
+    /// The speaker models' PLDA parameters, read from the imported copy and
+    /// from nowhere else. FluidAudio's own loader looks beside the model
+    /// folder first, at a file `import` never wrote and nothing checks; the
+    /// diarizer is handed this instead, so that file is never opened.
+    func pldaPsi() throws -> [Double] {
+        let model = LocalModel.diarization
+        guard let held = HeldFolder(root),
+            let data = held.contents(of: "\(model.folder)/\(model.parameters)"),
+            let json = try? JSONSerialization.jsonObject(with: data),
+            let psi = Self.psi(in: json)
+        else { throw LocalModelProblem.changedSinceImport(model, [model.parameters]) }
+        return psi
+    }
+
     // MARK: - Import
 
     /// Copy a downloaded folder into the store, or throw and change nothing.
     ///
     /// Only the files on the model's own list are copied — the folder is
     /// never enumerated, so nothing in it can name its own destination — and
-    /// only plain files reached without following a link. They are hashed as
-    /// they are copied into a staging folder, checked there, and moved into
-    /// place in one rename. A copy that stops halfway leaves the previous
-    /// model, or the previous absence of one, exactly as it was.
+    /// only plain files reached without following a link. The folder is
+    /// opened once and held, so what is checked and what is copied are the
+    /// same folder even if its path is pointed somewhere else meanwhile. The
+    /// files are hashed as they are copied into a private staging folder,
+    /// checked there, and put in place in one step. A copy that stops
+    /// halfway leaves the previous model, or the previous absence of one,
+    /// exactly as it was.
     @discardableResult
     func importModel(
         from source: URL, as wanted: LocalModel? = nil, allowUnpinned: Bool = false
     ) throws -> LocalModelReceipt {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDirectory),
-            isDirectory.boolValue
-        else { throw LocalModelProblem.notAFolder(source.path) }
-        guard let model = wanted ?? LocalModel.detect(in: source) else {
+        var info = stat()
+        guard lstat(source.path, &info) == 0 else { throw LocalModelProblem.notAFolder(source.path) }
+        guard info.st_mode & S_IFMT != S_IFLNK else { throw LocalModelProblem.linkedFolder(source.path) }
+        guard let held = HeldFolder(source) else { throw LocalModelProblem.notAFolder(source.path) }
+        guard let model = wanted ?? LocalModel.detect(in: held) else {
             throw LocalModelProblem.unrecognisedFolder(source.path)
         }
-        try Self.shape(of: model, in: source)
+        try Self.shape(of: model, in: held)
 
         let fm = FileManager.default
+        try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+        // One import at a time, by a lock on the store folder itself.
+        guard let lock = HeldFolder(root), lock.lock() else {
+            throw LocalModelProblem.copyFailed(
+                model, "\(root.path) is not a folder Meetfacts can use to keep models in (a link is refused)")
+        }
+        defer { lock.unlock() }
         let staging = root.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         let staged = staging.appendingPathComponent(model.folder, isDirectory: true)
         defer { try? fm.removeItem(at: staging) }
 
         let entries: [LocalModelReceipt.Entry]
         do {
-            try fm.createDirectory(at: staged, withIntermediateDirectories: true)
-            entries = try Self.copy(model, from: source, to: staged)
+            try fm.createDirectory(
+                at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try fm.createDirectory(at: staged, withIntermediateDirectories: false)
+            entries = try Self.copy(model, from: held, to: staged)
         } catch let problem as LocalModelProblem {
             throw problem
         } catch {
             throw LocalModelProblem.copyFailed(model, error.localizedDescription)
         }
-        try Self.checkParameters(of: model, in: staged)
+        guard let copied = HeldFolder(staged) else {
+            throw LocalModelProblem.copyFailed(model, "the staged copy went missing")
+        }
+        try Self.checkParameters(of: model, in: copied)
 
         let differing = Self.differences(between: entries, and: model.pin)
         guard differing.isEmpty || allowUnpinned else {
@@ -376,40 +406,34 @@ struct LocalModelStore: Sendable {
 
     /// Copy the listed files, hashing what is actually written.
     private static func copy(
-        _ model: LocalModel, from source: URL, to staged: URL
+        _ model: LocalModel, from source: HeldFolder, to staged: URL
     ) throws -> [LocalModelReceipt.Entry] {
         let fm = FileManager.default
         var entries: [LocalModelReceipt.Entry] = []
         for path in model.requiredPaths + model.optionalPaths {
-            // Asked again at the moment of copying: the folder is somebody
-            // else's, and it may not be what `shape` saw a moment ago.
-            guard case .regular = state(of: path, in: source) else {
+            // Opened, not asked about and then opened: the descriptor is the
+            // file that was found to be a plain one.
+            guard let input = source.file(path).handle else {
                 if model.requiredPaths.contains(path) { throw LocalModelProblem.notARegularFile(model, path) }
                 continue
             }
+            defer { try? input.close() }
             let destination = staged.appendingPathComponent(path)
             try fm.createDirectory(
                 at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let (size, digest) = try copyFile(
-                model, path, from: source.appendingPathComponent(path), to: destination)
+            let (size, digest) = try copyFile(model, path, from: input, to: destination)
             entries.append(.init(path: path, size: size, sha256: digest))
         }
         return entries
     }
 
     private static func copyFile(
-        _ model: LocalModel, _ path: String, from: URL, to: URL
+        _ model: LocalModel, _ path: String, from input: FileHandle, to: URL
     ) throws -> (Int64, String) {
-        // O_NOFOLLOW closes the gap between checking the last component and
-        // opening it.
-        let descriptor = open(from.path, O_RDONLY | O_NOFOLLOW)
-        guard descriptor >= 0 else { throw LocalModelProblem.notARegularFile(model, path) }
-        let input = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        defer { try? input.close() }
-        guard FileManager.default.createFile(atPath: to.path, contents: nil) else {
-            throw LocalModelProblem.copyFailed(model, "cannot write \(to.path)")
-        }
-        let output = try FileHandle(forWritingTo: to)
+        // A new file or nothing: never written through something already there.
+        let descriptor = open(to.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
+        guard descriptor >= 0 else { throw LocalModelProblem.copyFailed(model, "cannot write \(to.path)") }
+        let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? output.close() }
 
         var hasher = SHA256()
@@ -434,65 +458,114 @@ struct LocalModelStore: Sendable {
         }
     }
 
-    /// Swap the staged copy in. The model being replaced is moved aside
-    /// first and put back if the swap fails.
+    /// Put the staged copy in place. When a model is being replaced the two
+    /// folders change places in one step, so there is no moment at which the
+    /// model is absent; the old one leaves with the staging folder.
     private func install(_ staged: URL, as model: LocalModel) throws {
-        let fm = FileManager.default
         let destination = directory(for: model)
+        if Self.exchange(staged, destination) { return }
+        var info = stat()
+        guard lstat(destination.path, &info) == 0 else {
+            // Nothing to replace.
+            guard rename(staged.path, destination.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            return
+        }
+        // A volume that cannot exchange two folders (not APFS): move the old
+        // one aside and put it back if the new one does not go in. A crash
+        // between the two moves leaves the model "not installed" and the
+        // old copy in `.replaced-…`; importing again repairs it.
+        let fm = FileManager.default
         let aside = root.appendingPathComponent(".replaced-\(UUID().uuidString)", isDirectory: true)
-        let replacing = fm.fileExists(atPath: destination.path)
-        if replacing { try fm.moveItem(at: destination, to: aside) }
+        try fm.moveItem(at: destination, to: aside)
         do {
             try fm.moveItem(at: staged, to: destination)
         } catch {
-            if replacing { try? fm.moveItem(at: aside, to: destination) }
+            try fm.moveItem(at: aside, to: destination)
             throw error
         }
-        if replacing { try? fm.removeItem(at: aside) }
+        try? fm.removeItem(at: aside)
+    }
+
+    private static func exchange(_ one: URL, _ other: URL) -> Bool {
+        #if canImport(Darwin)
+        return renamex_np(one.path, other.path, UInt32(RENAME_SWAP)) == 0
+        #else
+        errno = ENOTSUP
+        return false
+        #endif
     }
 
     // MARK: - Is it still what was imported
 
-    func receipt(for model: LocalModel) -> LocalModelReceipt? {
-        let url = directory(for: model).appendingPathComponent(LocalModelReceipt.name)
-        guard case .regular = Self.state(of: LocalModelReceipt.name, in: directory(for: model)),
-            let data = try? Data(contentsOf: url),
+    private func receipt(for model: LocalModel, in held: HeldFolder) -> LocalModelReceipt? {
+        guard let data = held.contents(of: "\(model.folder)/\(LocalModelReceipt.name)"),
             let receipt = try? JSONDecoder().decode(LocalModelReceipt.self, from: data),
             receipt.model == model.rawValue
         else { return nil }
         return receipt
     }
 
-    /// The check every load runs first. A model with no receipt was not put
-    /// here by `import` and is treated as not installed, however complete it
-    /// looks; one whose files no longer have the sizes that were imported is
-    /// refused. Sizes only, so it costs a few `lstat` calls per meeting.
-    @discardableResult
-    func ready(_ model: LocalModel) throws -> LocalModelReceipt {
-        guard let receipt = receipt(for: model) else { throw LocalModelProblem.notInstalled(model) }
-        let recorded = Set(receipt.files.map(\.path))
+    func receipt(for model: LocalModel) -> LocalModelReceipt? {
+        HeldFolder(root).flatMap { receipt(for: model, in: $0) }
+    }
+
+    /// A model with no receipt was not put here by `import` and is treated as
+    /// not installed, however complete it looks. One whose receipt names a
+    /// file outside the model's own list, or whose files no longer have the
+    /// sizes that were imported, is refused. The store folder and the model
+    /// folder are opened without following a link, like everything in them.
+    private func sized(_ model: LocalModel, in held: HeldFolder) throws -> LocalModelReceipt {
+        guard let receipt = receipt(for: model, in: held) else { throw LocalModelProblem.notInstalled(model) }
+        let listed = Set(model.requiredPaths + model.optionalPaths)
+        let recorded = receipt.files.map(\.path)
+        let unlisted = recorded.filter { !listed.contains($0) }
+        guard unlisted.isEmpty, Set(recorded).count == recorded.count else {
+            throw LocalModelProblem.changedSinceImport(model, unlisted.isEmpty ? [LocalModelReceipt.name] : unlisted)
+        }
         let unrecorded = model.requiredPaths.filter { !recorded.contains($0) }
         guard unrecorded.isEmpty else { throw LocalModelProblem.changedSinceImport(model, unrecorded) }
-        let changed = receipt.files.filter {
-            Self.state(of: $0.path, in: directory(for: model)) != .regular($0.size)
-        }
+        let changed = receipt.files.filter { held.state(of: "\(model.folder)/\($0.path)") != .regular($0.size) }
         guard changed.isEmpty else {
             throw LocalModelProblem.changedSinceImport(model, changed.map(\.path))
         }
         return receipt
     }
 
-    /// `ready`, and then every byte: the installed files are hashed again
-    /// and compared with what was imported.
+    /// Is a model installed, by receipt and file sizes. For `doctor` and
+    /// `models status`, which are asked often and load nothing; it is not
+    /// what a load relies on.
+    @discardableResult
+    func ready(_ model: LocalModel) throws -> LocalModelReceipt {
+        guard let held = HeldFolder(root) else { throw LocalModelProblem.notInstalled(model) }
+        return try sized(model, in: held)
+    }
+
+    /// The check every load runs first, and `models verify`: `ready`, and
+    /// then every byte. The installed files are hashed and compared with
+    /// what was imported, and a pinned import is compared with the revision
+    /// compiled into this build as well, so a rewritten receipt does not
+    /// carry altered files past it. About a second for the speech model.
+    ///
+    /// Core ML then opens the files by path, so this is a statement about
+    /// the files a moment before the load, not about the load itself.
     @discardableResult
     func verify(_ model: LocalModel) throws -> LocalModelReceipt {
-        let receipt = try ready(model)
+        guard let held = HeldFolder(root) else { throw LocalModelProblem.notInstalled(model) }
+        let receipt = try sized(model, in: held)
         let changed = receipt.files.filter {
-            let url = directory(for: model).appendingPathComponent($0.path)
-            return (try? Self.sha256(of: url)) != $0.sha256
+            Self.sha256(of: "\(model.folder)/\($0.path)", in: held) != $0.sha256
         }
         guard changed.isEmpty else {
             throw LocalModelProblem.changedSinceImport(model, changed.map(\.path))
+        }
+        if let revision = receipt.revision {
+            guard revision == model.pin.revision else {
+                throw LocalModelProblem.anotherRevision(model, revision)
+            }
+            let differing = Self.differences(between: receipt.files, and: model.pin)
+            guard differing.isEmpty else { throw LocalModelProblem.changedSinceImport(model, differing) }
         }
         return receipt
     }
@@ -507,5 +580,98 @@ struct LocalModelStore: Sendable {
         } catch {
             return (false, "\(error)")
         }
+    }
+}
+
+/// A folder held open. Everything below it is reached one name at a time,
+/// each opened relative to the last and never through a link, so a path
+/// cannot be redirected by swapping a folder above the file for a link —
+/// neither inside the folder nor, once it is held, above it. The folder
+/// itself must not be a link either. Links further up the path it was opened
+/// by are the system's own (`/tmp`, `/var`) and are followed, once.
+final class HeldFolder {
+    /// Receipts and parameter files are read whole; nothing read whole is
+    /// expected to be larger than this.
+    private static let largestWhole: Int64 = 16 << 20
+
+    private let descriptor: Int32
+
+    init?(_ url: URL) {
+        let opened = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard opened >= 0 else { return nil }
+        descriptor = opened
+    }
+
+    deinit { close(descriptor) }
+
+    /// Wait for, and take, the right to change this folder.
+    func lock() -> Bool {
+        flock(descriptor, LOCK_EX) == 0
+    }
+
+    func unlock() {
+        _ = flock(descriptor, LOCK_UN)
+    }
+
+    /// Open the last name in `path` with `flags`, having walked to it.
+    private func reach(_ path: String, _ flags: Int32) -> (state: LocalModelStore.FileState, descriptor: Int32) {
+        let names = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard let last = names.last, !names.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            return (.irregular, -1)
+        }
+        var current = descriptor
+        func step(_ name: String, _ flags: Int32) -> Int32 {
+            let next = openat(current, name, flags | O_NOFOLLOW | O_CLOEXEC)
+            let failure = errno
+            if current != descriptor { close(current) }
+            current = descriptor
+            errno = failure
+            return next
+        }
+        for name in names.dropLast() {
+            let next = step(name, O_RDONLY | O_DIRECTORY)
+            guard next >= 0 else { return (errno == ENOENT ? .absent : .irregular, -1) }
+            current = next
+        }
+        let opened = step(last, flags)
+        guard opened >= 0 else { return (errno == ENOENT ? .absent : .irregular, -1) }
+        return (.regular(0), opened)
+    }
+
+    /// The plain file at `path`, open for reading, or why there is none.
+    /// The size and kind are the opened file's own, not a second look at
+    /// the name.
+    func file(_ path: String) -> (state: LocalModelStore.FileState, handle: FileHandle?) {
+        // O_NONBLOCK so that a pipe left where a file should be is refused
+        // below instead of waited on.
+        let reached = reach(path, O_RDONLY | O_NONBLOCK)
+        guard reached.descriptor >= 0 else { return (reached.state, nil) }
+        var info = stat()
+        guard fstat(reached.descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            close(reached.descriptor)
+            return (.irregular, nil)
+        }
+        return (.regular(Int64(info.st_size)), FileHandle(fileDescriptor: reached.descriptor, closeOnDealloc: true))
+    }
+
+    func state(of path: String) -> LocalModelStore.FileState {
+        let found = file(path)
+        try? found.handle?.close()
+        return found.state
+    }
+
+    func hasFolder(_ path: String) -> Bool {
+        let reached = reach(path, O_RDONLY | O_DIRECTORY)
+        guard reached.descriptor >= 0 else { return false }
+        close(reached.descriptor)
+        return true
+    }
+
+    func contents(of path: String) -> Data? {
+        let found = file(path)
+        guard let handle = found.handle, case .regular(let size) = found.state, size <= Self.largestWhole
+        else { return nil }
+        defer { try? handle.close() }
+        return try? handle.readToEnd()
     }
 }
