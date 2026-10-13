@@ -32,8 +32,8 @@ enum LocalModel: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .parakeetV3: return "Parakeet TDT 0.6B v3 speech model"
-        case .parakeetV2: return "Parakeet TDT 0.6B v2 speech model"
+        case .parakeetV3: return "Parakeet TDT 0.6B v3 speech models"
+        case .parakeetV2: return "Parakeet TDT 0.6B v2 speech models"
         case .diarization: return "speaker diarization models"
         }
     }
