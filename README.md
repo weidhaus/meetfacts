@@ -489,6 +489,32 @@ the two refusals apart. WEI-88 shipped this gate with nothing calling it and
 closed while `bundle --identity -` still exited 0; if you change
 `releaseBlocker`, change `releaseGate` in `SelfTest.swift` with it.
 
+### Before you cut: check the ref
+
+`bundle`'s refusals are about the build. They say nothing about the *ref* you
+are building, and two things a release depends on are invisible to them: a
+commit that has to be in the ref's history, and `SUFeedURL`, which is a
+compile-time string in `Sources/meetfacts/Info.plist`. A ref can carry every required commit and
+still ship a build that installs, runs, looks perfect, and silently never
+updates again for the life of that install.
+
+```sh
+RELEASE_REF=origin/main ./scripts/check-release-ref.sh   # the ref you are about to cut
+./scripts/test-check-release-ref.sh                  # prove the gate itself still works
+```
+
+The gate asserts that each pinned commit is an ancestor of the ref, then that
+`SUFeedURL` is present, is not GitHub-hosted, and is `https` (today:
+`https://updates.meetfacts.com/appcast.xml`). It encodes no hostname, so moving the feed again does not mean
+editing it.
+
+**What breaks first:** a pinned SHA that no longer resolves. `REQUIRED` pins
+abbreviated SHAs, so a history rewrite — WEI-234 did one — turns the gate into
+a refusal for every ref, which is worse than no gate because the next person
+switches it off. That is what case 1 of `test-check-release-ref.sh` is for: run
+it, and re-pin `REQUIRED` against the new history if it fails. Neither script
+runs automatically yet (WEI-200).
+
 ## Removing a licence
 
 Settings → Licence → **Remove Licence…** deletes the one keychain item that

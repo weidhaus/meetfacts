@@ -11,6 +11,10 @@ import Foundation
 /// or with a key that is not in that file, needs a way to say so. That one
 /// goes in the keychain rather than the config file — config.json is plain
 /// text people paste into support mails.
+///
+/// The settings-file key is this Mac's own oMLX server's secret, so it is only
+/// offered to a loopback host. A server on another machine gets a typed key or
+/// none: its operator has no business holding the key to this one.
 enum OMLXKey {
     enum Source: Equatable {
         case typed
@@ -34,7 +38,19 @@ enum OMLXKey {
             .appendingPathComponent(".omlx/settings.json")
     }
 
-    static var current: String? { typed() ?? fromSettings() }
+    /// The key for the configured host.
+    static var current: String? { current(for: configuredHost) }
+
+    /// The key to offer `host`: a typed one, else oMLX's own when `host` is
+    /// this Mac.
+    static func current(for host: URL) -> String? { typed() ?? settingsKey(for: host) }
+
+    /// oMLX's settings-file key, but only for a loopback `host`.
+    static func settingsKey(for host: URL) -> String? {
+        OMLXEngine.isLoopback(host.host()) ? fromSettings() : nil
+    }
+
+    private static var configuredHost: URL { Config.omlxHost() ?? OMLXEngine.defaultHost }
 
     // MARK: - Lookup audit
 
@@ -70,7 +86,7 @@ enum OMLXKey {
 
     static var source: Source {
         if typed() != nil { return .typed }
-        return fromSettings() != nil ? .omlxSettings : .none
+        return settingsKey(for: configuredHost) != nil ? .omlxSettings : .none
     }
 
     /// The key as oMLX has it, or nil when there is no file, no key in it, or

@@ -350,6 +350,7 @@ struct ModelList: View {
         // above, and an engine captured once would keep asking the old one.
         let engine = OMLXEngine(model: "")
         host = engine.host
+        keySource = OMLXKey.source
         typedHost = Config.omlxHost()?.absoluteString ?? ""
         insecureOptIn = Config.omlxInsecureOptIn()
         served = (try? await engine.models()) ?? []

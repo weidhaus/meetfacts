@@ -534,6 +534,16 @@ struct SelfTest: ParsableCommand {
                  "the live source reads oMLX's settings file")
         c.expect(OMLXKey.lookups, settingsRead + 1, "and that read is counted")
 
+        // That key is this Mac's oMLX server's, so only a loopback host gets it.
+        for host in ["http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000"] {
+            c.expect(OMLXKey.settingsKey(for: URL(string: host)!), "from-a-synthetic-settings-file",
+                     "\(host) is offered the settings-file key")
+        }
+        for host in ["https://mac-studio.local:8000", "http://192.168.1.5:8000", "https://box.example"] {
+            c.expect(OMLXKey.settingsKey(for: URL(string: host)!), nil,
+                     "\(host) is not offered the settings-file key")
+        }
+
         guard let server = LoopbackHTTP.start() else {
             c.expect(false, true, "a loopback listener could be opened")
             return
@@ -1129,6 +1139,47 @@ struct SelfTest: ParsableCommand {
         c.expect(
             PolarConfig.unconfiguredIdentifierNames.isEmpty, PolarConfig.isConfigured,
             "which holds only because the name list is empty exactly when configured")
+
+        // Everything above only asks whether an id is *still a placeholder*,
+        // so it passes on any four distinct uuids. That is not a hypothetical
+        // gap: a direct commit to main (meetfacts f054670, holdfn ec7d6b1)
+        // filled these constants with Polar's three *product* ids, the gate
+        // said configured, and HoldFn 1.2.1 shipped and was published with
+        // them. A licence key's `benefit_id` is never a product id, so every
+        // activation and every revalidation would have failed shut.
+        //
+        // Shape checks cannot separate the two — product ids are also
+        // distinct, lowercase, canonical uuids. Only the values themselves
+        // can, so the values are pinned here. They are read live from Polar
+        // and recorded on WEI-330's `polar-ids` document, and the bundle id
+        // is independently corroborated: the owner's real licence key
+        // (WEI-50) carries exactly this `benefit_id`.
+        //
+        // These are account facts, not configuration. If Polar ever remints a
+        // benefit, this check is the thing that must be updated deliberately —
+        // which is the point. Changing an id should cost a conversation.
+        print("\nPolarConfig — the ids are the benefit ids, not the product ids")
+        c.expect(
+            PolarConfig.organizationID, "68af9b98-96d5-4910-b446-5ee0973559ac",
+            "the Weidhaus Polar organisation")
+        c.expect(
+            PolarConfig.holdfnBenefitID, "72c5ab63-cf67-4e45-985e-f8d8c43f5c2d",
+            "HoldFn's licence-key benefit, prefix HOLDFN — not this app's, "
+                + "which is the swap the API's reverse ordering invites")
+        c.expect(
+            PolarConfig.meetfactsBenefitID, "0c024f3a-c6ea-4e1d-a028-7a7c7b049591",
+            "this app's licence-key benefit, Polar key prefix MEETFACTS")
+        c.expect(
+            PolarConfig.bundleBenefitID, "cb807c53-3b2d-445d-a5ca-7dd6ecf8dc7b",
+            "the two-app bundle benefit, prefix AVIARY — the id on the owner's own key")
+
+        // The bundle must unlock this app too. This is the one line of the
+        // four-id edit that is per-app rather than shared, so it is the one a
+        // copy-paste between the two repos silently gets wrong.
+        c.expect(
+            PolarConfig.acceptedBenefitIDs,
+            [PolarConfig.meetfactsBenefitID, PolarConfig.bundleBenefitID],
+            "Meetfacts accepts its own benefit and the bundle, and nothing else")
     }
 
     // MARK: - The licence gate
@@ -2493,10 +2544,14 @@ struct SelfTest: ParsableCommand {
             let settings = omlxDir.appendingPathComponent("settings.json")
             setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
             setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
+            // No config file, so the host is the loopback default whatever
+            // omlx_host the person running this has set.
+            setenv("MEETFACTS_CONFIG", omlxDir.appendingPathComponent("config.json").path, 1)
             defer {
                 OMLXKey.store(nil)
                 unsetenv("MEETFACTS_OMLX_SETTINGS")
                 unsetenv("MEETFACTS_OMLX_SERVICE")
+                unsetenv("MEETFACTS_CONFIG")
             }
             OMLXKey.store(nil)
 
@@ -3282,6 +3337,8 @@ struct SelfTest: ParsableCommand {
             FileManager.default.fileExists(
                 atPath: session.dir.appendingPathComponent(Consent.fileName).path), true,
             "the record is on disk before any audio")
+        let mode = try FileManager.default.attributesOfItem(atPath: session.dir.path)[.posixPermissions]
+        c.expect((mode as? NSNumber)?.intValue, 0o700, "a session folder is readable by its owner only")
         session.stop()
         func consentIn(_ dir: URL) throws -> [String: String]? {
             let meta = try JSONSerialization.jsonObject(
