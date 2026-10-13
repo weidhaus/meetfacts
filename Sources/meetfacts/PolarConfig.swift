@@ -14,14 +14,21 @@ enum PolarConfig {
     /// Production organization and licence-key benefits supplied by the owner.
     static let organizationID = "68af9b98-96d5-4910-b446-5ee0973559ac"
 
-    /// The benefit attached to the HoldFn product, v1.
-    static let holdfnBenefitID = "59532744-6d97-4111-9002-f0fac239e2d6"
+    /// The benefit attached to the HoldFn product, v1. Polar key prefix `HOLDFN`.
+    ///
+    /// This is the *benefit* id, not the product id — Polar mints one of each
+    /// per product, and only the benefit id is what a licence key's
+    /// `benefit_id` field actually carries. A previous commit on this file put
+    /// the three product ids here instead (WEI-232); every key would have
+    /// failed `acceptedBenefitIDs` silently. Values below are read live from
+    /// Polar and recorded on WEI-330's `polar-ids` document.
+    static let holdfnBenefitID = "72c5ab63-cf67-4e45-985e-f8d8c43f5c2d"
 
-    /// The benefit attached to the Meetfacts product, v1.
-    static let meetfactsBenefitID = "50425f64-3581-4957-9c3f-761c5a9080d1"
+    /// The benefit attached to the Meetfacts product, v1. Polar key prefix `MEETFACTS`.
+    static let meetfactsBenefitID = "0c024f3a-c6ea-4e1d-a028-7a7c7b049591"
 
-    /// The benefit attached to the two-app bundle, v1.
-    static let bundleBenefitID = "b28e0630-fdac-49c9-88e6-1177c7e7ed1c"
+    /// The benefit attached to the two-app bundle, v1. Polar key prefix `AVIARY`.
+    static let bundleBenefitID = "cb807c53-3b2d-445d-a5ca-7dd6ecf8dc7b"
 
     /// The benefits this build treats as Pro.
     ///
