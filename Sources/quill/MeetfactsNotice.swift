@@ -6,9 +6,11 @@ import Foundation
 /// go instead. It installs and deletes nothing: Meetfacts' first launch moves
 /// the settings and speaker profiles itself.
 enum MeetfactsNotice {
-    /// Every Meetfacts release, newest first, so the link never names a
-    /// version that later stops being the current one.
-    static let downloadPage = URL(string: "https://github.com/weidhaus/downloads/releases?q=meetfacts")!
+    /// Meetfacts' own site rather than a release or a disk image, so the link
+    /// never names a version that later stops being the current one. It was
+    /// the releases page of `weidhaus/downloads`, which is private and so a
+    /// 404 to everyone this notice is for (WEI-303).
+    static let downloadPage = URL(string: "https://meetfacts.com/")!
 
     /// Where Meetfacts installs itself, and where its disk image puts it.
     static let installedApp = URL(fileURLWithPath: "/Applications/meetfacts.app")
