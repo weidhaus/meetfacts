@@ -108,8 +108,8 @@ struct OMLXEngine: SummaryEngine {
     /// and means an assertion about the `Authorization` header is about a
     /// value the check chose rather than about whatever was lying around.
     enum Credential: Equatable, Sendable {
-        /// `OMLXKey.current` — the keychain, then oMLX's settings file. What
-        /// the app uses.
+        /// `OMLXKey.current(for:)` — the keychain, then oMLX's settings file
+        /// when `host` is this Mac. What the app uses.
         case live
         /// A fixed key, or nil for none. Tests, which must ask by name.
         case fixed(String?)
@@ -281,7 +281,7 @@ struct OMLXEngine: SummaryEngine {
     /// to find nothing there.
     private func bearer() -> String? {
         switch credential {
-        case .live: return OMLXKey.current
+        case .live: return OMLXKey.current(for: host)
         case .fixed(let key):
             guard let key, !key.isEmpty else { return nil }
             return key
