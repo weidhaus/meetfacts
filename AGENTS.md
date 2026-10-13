@@ -61,3 +61,30 @@ when the owner approves its use of hosted minutes. Record the checked SHA;
 any later code change requires fresh validation. Keep security, signing,
 notarization and release acceptance gates intact. A paused or unrun check
 is not a passing check.
+
+## Text you write into Paperclip: never a backslash before `n` or `r`
+
+The Paperclip control plane replaces the literal two-character sequences `\n`, `\r` and the
+pair `\r\n` with one real newline before it stores an issue description, a comment or an
+issue document. `\\`, `\t`, `\"`, `\u0041`, `\x41` and real newlines are untouched. The
+corruption is silent: the artifact renders correctly and only breaks when someone restores
+it and runs it. Full measurements and the fix spec: WEI-358.
+
+It is not only escapes. Any backslash followed by `n` or `r` is hit, including Windows paths
+(`C:\reports`) and LaTeX commands (`\newcommand`, `\ref`, `\right`). Doubling the backslash
+does not help.
+
+1. **Content that must survive byte-for-byte goes in an attachment**, not a document body.
+   `POST /api/companies/{companyId}/issues/{issueId}/attachments` (multipart, field `file`)
+   is byte-exact; link it from the comment.
+2. **Inline, use the hex escape:** `\x0a` for `\n`, `\x0d` for `\r`. Exceptions, with their
+   substitutes: Java `\012` (Java has no `\x` escape, and `\u000A` ends the literal before
+   the compiler tokenizes it), JSON `\u000a`, Swift `\u{0A}`, C# `\u000A`, POSIX `sh` and
+   POSIX ERE a real newline. C and C++ accept `\x0a` but it absorbs a following hex digit.
+3. **Better still, use a real newline** where the language has one — a triple-quoted string,
+   a raw string, a template literal, a heredoc.
+4. **Verify.** When the bytes matter, `GET` the document back and `cmp` it against the local
+   file before citing it as evidence.
+
+This replaces the zero-backslash rule from WEI-354, which was stricter than the defect
+requires and forbade correct code.
