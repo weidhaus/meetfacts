@@ -67,18 +67,31 @@ tracks on next launch, marked `"recovered": true` with unknown track offsets.
 
 ## Transcription
 
-Built in, on-device, automatic. The default engine is **Parakeet TDT 0.6B v3**
+Built in and on-device. The default engine is **Parakeet TDT 0.6B v3**
 (25 European languages) via [FluidAudio](https://github.com/FluidInference/FluidAudio)'s
-Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Models
-(~480 MB) download once on first transcription into FluidAudio's shared
-per-machine cache — the same v3 weights [HoldFn](https://github.com/weidhaus/holdfn)
-uses, so installing both apps costs one download, not two. `meetfacts doctor`
-tells you whether they're already cached so you're never downloading after an
-important meeting. Set `"engine": "parakeet-v2"` in config for the
-English-only v2 model.
+Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Set
+`"engine": "parakeet-v2"` in config for the English-only v2 model.
 
-The system track is also speaker-diarized (FluidAudio's offline pipeline;
-~130 MB of models download once), so multi-party calls come out as `them 1`,
+**Meetfacts does not include the models and does not download them.** You
+download them once yourself and import them:
+
+```sh
+meetfacts models guide                 # the steps, with the exact download commands
+meetfacts models import <folder>       # check a downloaded folder and copy it in
+meetfacts models status                # what is installed
+meetfacts models check                 # transcribe a spoken test sentence, network off
+```
+
+[docs/local-models.md](docs/local-models.md) is the same guide at more length.
+Until the speech model is imported, recordings are still made and kept; they
+are transcribed the next time meetfacts starts after the import. A missing,
+incomplete or altered model is reported with what to do about it — meetfacts
+never fetches a replacement. `meetfacts doctor` says whether the models are
+installed, so you find out before an important meeting rather than after.
+
+The system track is also speaker-diarized (FluidAudio's offline pipeline; its
+models are imported the same way and are optional), so multi-party calls come
+out as `them 1`,
 `them 2`, … instead of one undifferentiated `them`. Name a voice once —
 `meetfacts speakers name "them 2" "Andres"` — and the transcript is rewritten
 *and* the voice is remembered in `~/.config/meetfacts/speakers.json`, so future
@@ -171,8 +184,8 @@ meetfacts install --uninstall
 
 ## Credits
 
-Models are downloaded from Hugging Face on first use and are not redistributed
-here. Parakeet TDT 0.6B (v2/v3) is by **NVIDIA**, used under
+Models are not redistributed here and are not downloaded by meetfacts; the user
+downloads and imports them ([docs/local-models.md](docs/local-models.md)). Parakeet TDT 0.6B (v2/v3) is by **NVIDIA**, used under
 [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). Speaker diarization
 derives from **pyannote** `speaker-diarization-community-1` (segmentation by
 Plaquet & Bredin; WeSpeaker embeddings by Wang et al.), also CC-BY-4.0. Both
@@ -212,8 +225,8 @@ release `meetfacts bundle` refuses instead.
 ```sh
 meetfacts summarize                      # summarize the most recent session
 meetfacts summarize --enable             # and do it automatically from now on
-meetfacts summarize --download           # fetch a local model (asks first)
-meetfacts summarize --model mistral:7b   # Qwen2.5 by default
+meetfacts summarize --models             # list what oMLX is serving
+meetfacts summarize --model <name>       # choose one of them
 ```
 
 Produces `summary.md` and `summary.json` beside the transcript: an overview,
@@ -228,8 +241,9 @@ everybody:
 | **Apple on-device model** | Nothing to install, no download, no network — but needs Apple Intelligence switched on |
 | **A model served by oMLX** | Reads more of a long meeting at once, at the price of installing [oMLX](https://github.com/jundot/omlx) and a model download in its dashboard |
 
-Both run entirely on this Mac. There is no cloud option and there will not be
-one: it would undo the only promise meetfacts makes that matters.
+By default both run entirely on this Mac. Summaries are the only thing oMLX
+does here: it does not transcribe and it does not label speakers — those use
+the speech models you import (see Transcription), with or without oMLX.
 
 oMLX is normally on this Mac, but it does not have to be — `omlx_host` points
 meetfacts at a server on your own network, for the case where a Mac Studio does the

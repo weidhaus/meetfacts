@@ -7,8 +7,9 @@ import Foundation
 /// from GitHub. Apache-2.0 also requires stating whether a component was
 /// modified; none are, and it says so.
 ///
-/// The models are downloaded at runtime rather than redistributed, which
-/// removes most redistribution obligations but not the attribution.
+/// The models are neither redistributed nor fetched by meetfacts: the user
+/// downloads them and imports them (`meetfacts models import`). That removes
+/// most redistribution obligations but not the attribution.
 enum Notices {
     static let text = """
         meetfacts
@@ -44,12 +45,19 @@ enum Notices {
 
         Speech and speaker models
 
-        Downloaded from Hugging Face when first needed, and stored on this
-        Mac. They are not redistributed with meetfacts.
+        Not included with meetfacts and not downloaded by it. You download
+        them yourself from their publisher and import them with
+        `meetfacts models import`; meetfacts then reads its own copy on this
+        Mac. Run `meetfacts models guide` for the steps.
 
         Parakeet TDT 0.6B v3 (Core ML) — CC BY 4.0
           NVIDIA, converted to Core ML by Fluid Inference.
           https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml
+
+        Parakeet TDT 0.6B v2 (Core ML) — CC BY 4.0
+          The English-only alternative, when configured. NVIDIA, converted to
+          Core ML by Fluid Inference.
+          https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml
 
         Speaker diarization (Core ML) — CC BY 4.0
           Modified Core ML conversions of the pyannote Community-1 pipeline.

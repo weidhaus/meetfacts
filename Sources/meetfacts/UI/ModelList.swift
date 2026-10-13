@@ -65,8 +65,8 @@ struct ModelList: View {
                     .foregroundStyle(Studio.errorInk)
             }
             Text(onThisMac
-                ? "Nothing downloads on its own, and nothing is uploaded at all."
-                : "Nothing downloads on its own, and nothing leaves your own network.")
+                ? "Nothing downloads on its own, and nothing is uploaded at all. This is for summaries only: transcription uses the speech models you import with `meetfacts models import`."
+                : "Nothing downloads on its own. The transcript text is sent to the server you named. This is for summaries only: transcription uses the speech models you import with `meetfacts models import`.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
         }
@@ -80,7 +80,7 @@ struct ModelList: View {
                 .foregroundStyle(Studio.textSecondary)
             Text(onThisMac
                 ? "Summaries are written on this Mac. Nothing is sent anywhere, and none of it needs an account or an internet connection once the weights are here. This machine has \(Hardware.ramLabel)."
-                : "Summaries are written by the oMLX server you named below. Nothing goes to a company or over the internet, and none of it needs an account.")
+                : "Summaries are written by the oMLX server you named below, not on this Mac: the transcript text, the meeting title and the attendees' names are sent to it. Meetfacts cannot tell where that server is or who runs it.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -253,7 +253,7 @@ struct ModelList: View {
             }
             Text(onThisMac
                 ? "oMLX server address. Leave it as it is unless you moved the port."
-                : "Summaries are written on \(host.host() ?? "that server"), not on this Mac. The transcript is sent there over your network.")
+                : "Summaries are written on \(host.host() ?? "that server"), not on this Mac. The transcript is sent there.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

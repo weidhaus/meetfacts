@@ -29,7 +29,9 @@ Apache License 2.0
 Model weights
 --------------------------------------------------------------------------------
 
-  meetfacts does not redistribute model weights. Parakeet ASR and the speaker
-  diarization models are downloaded by the user, on first use, directly from
-  Hugging Face into FluidAudio's shared per-machine cache. Their licence terms
-  are set by their publishers and are not covered by this file. See MODELS.md.
+  meetfacts does not redistribute model weights and does not download them.
+  Parakeet ASR and the speaker diarization models are downloaded by the user
+  from their publisher and imported with `meetfacts models import`, which keeps
+  the publisher's LICENSE, NOTICE.md and README.md beside the copy when the
+  download has them. Their licence terms are set by their publishers and are
+  not covered by this file. See MODELS.md and docs/local-models.md.
