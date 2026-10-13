@@ -63,6 +63,7 @@ struct SelfTest: ParsableCommand {
             ("cosine", cosine),
             ("labelling", labelling),
             ("transcode", transcode),
+            ("soundCheck", soundCheck),
             ("summaryParsing", summaryParsing),
             ("meetingDetection", meetingDetection),
             ("audioProcesses", audioProcesses),
@@ -2776,6 +2777,30 @@ struct SelfTest: ParsableCommand {
         c.expect(
             mixed.label(start: 6, end: 7), "them",
             "the lone remaining stranger is not numbered")
+    }
+
+    /// The meter's arithmetic. The recorders' taps are not reachable without
+    /// a device; what they hand `AudioLevel` and how the bar scales it are.
+    private func soundCheck(_ c: Checks) {
+        print("\nAudioLevel")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480)!
+        buffer.frameLength = 480
+        for i in 0..<480 { buffer.floatChannelData![0][i] = i.isMultiple(of: 2) ? 0.5 : -0.5 }
+        let level = AudioLevel()
+        c.expect(level.value, 0, "nothing measured reads as silence")
+        level.push(buffer)
+        c.expect(level.value, 0.5, "RMS of a ±0.5 square wave is 0.5")
+        level.reset()
+        c.expect(level.value, 0, "and a stopped recorder does not leave the last level showing")
+
+        print("\nSoundCheckView.meterFraction")
+        c.expect(SoundCheckView.meterFraction(1), 1, "full scale fills the bar")
+        c.expect(SoundCheckView.meterFraction(0), 0, "silence is an empty bar, not a crash on log(0)")
+        c.expect(SoundCheckView.meterFraction(0.0005), 0, "below -60 dB stays empty")
+        c.expect(
+            SoundCheckView.meterFraction(0.05) > 0.5, true,
+            "ordinary speech already shows past half the bar")
     }
 
     private func transcode(_ c: Checks) throws {

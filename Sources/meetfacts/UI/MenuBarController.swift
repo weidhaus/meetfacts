@@ -43,6 +43,17 @@ final class MenuBarController: NSObject {
     /// Re-run the startup checks; a permission can be granted while meetfacts runs.
     var onMenuOpen: (() -> Void)?
 
+    /// Sound Check: live levels for the microphone and the system audio
+    /// meetfacts would record. The app controller owns the devices, so it
+    /// opens them and reports back through `soundCheckOpened`; the menu only
+    /// asks and draws.
+    var onSoundCheckStart: (() -> Void)?
+    var onSoundCheckStop: (() -> Void)?
+    var soundCheckLevels: (() -> (mic: Float, system: Float))?
+    private let soundCheckMenu = NSMenu()
+    private let soundCheckView = SoundCheckView(rows: 2)
+    private var soundCheckTimer: Timer?
+
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
@@ -113,6 +124,17 @@ final class MenuBarController: NSObject {
         let systemItem = NSMenuItem(title: "Record system audio from", action: nil, keyEquivalent: "")
         systemItem.submenu = systemAudioMenu
         menu.addItem(systemItem)
+
+        // A submenu, so the devices open only while someone is pointing at
+        // the meter — not on every glance at the menu, which would light the
+        // microphone and system-audio indicators for nothing.
+        let soundCheckItem = NSMenuItem(title: "Sound Check", action: nil, keyEquivalent: "")
+        soundCheckItem.submenu = soundCheckMenu
+        let meter = NSMenuItem()
+        meter.view = soundCheckView
+        soundCheckMenu.addItem(meter)
+        soundCheckMenu.delegate = self
+        menu.addItem(soundCheckItem)
 
         menu.addItem(calendarItem)
         menu.addItem(notificationsItem)
@@ -305,6 +327,47 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func quitClicked() { onQuit?() }
+
+    // MARK: - Sound Check
+
+    /// What opened, once it has. Ignored if the submenu closed first.
+    func soundCheckOpened(_ opened: SoundCheck.Opened) {
+        guard soundCheckTimer != nil else { return }
+        switch opened.mic {
+        case .success(let name): soundCheckView.setLabel("Microphone · \(name)", row: 0)
+        case .failure(let failure): soundCheckView.setLabel("⚠ \(failure.text)", row: 0)
+        }
+        switch opened.system {
+        case .success: soundCheckView.setLabel("System audio", row: 1)
+        case .failure(let failure): soundCheckView.setLabel("⚠ \(failure.text)", row: 1)
+        }
+    }
+
+    private func startSoundCheck() {
+        soundCheckView.reset()
+        soundCheckView.setLabel("Microphone · opening…", row: 0)
+        soundCheckView.setLabel("System audio · opening…", row: 1)
+        // Common modes: a menu being tracked runs the loop in event-tracking
+        // mode, where a default-mode timer never fires.
+        let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let levels = self.soundCheckLevels?()
+                self.soundCheckView.setLevel(levels?.mic, row: 0)
+                self.soundCheckView.setLevel(levels?.system, row: 1)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        soundCheckTimer = timer
+        onSoundCheckStart?()
+    }
+
+    private func stopSoundCheck() {
+        guard let timer = soundCheckTimer else { return }
+        timer.invalidate()
+        soundCheckTimer = nil
+        onSoundCheckStop?()
+    }
 }
 
 // MARK: - Audio selection
@@ -313,6 +376,10 @@ extension MenuBarController: NSMenuDelegate {
     /// Rebuilt every time the menu opens: microphones are plugged and unplugged,
     /// and the list of apps playing audio changes second to second.
     func menuWillOpen(_ menu: NSMenu) {
+        if menu === soundCheckMenu {
+            startSoundCheck()
+            return
+        }
         onMenuOpen?()
         rebuildAudioMenus()
         // Access can be granted or revoked in System Settings while meetfacts is
@@ -325,6 +392,12 @@ extension MenuBarController: NSMenuDelegate {
         notificationsItem.isHidden = !Notifications.isBundled || Notifications.isAuthorized
         Notifications.refresh()
         refreshLicenceHint()
+    }
+
+    /// The meter stops reading — and devices it opened close — the moment
+    /// the submenu does.
+    func menuDidClose(_ menu: NSMenu) {
+        if menu === soundCheckMenu { stopSoundCheck() }
     }
 
     /// Say the grace window is nearly up, or say nothing. Read from the cached

@@ -488,6 +488,10 @@ final class AppController {
     private var ticker: Timer?
     /// A start is in flight: not recording yet, and not idle either.
     private var starting = false
+    /// The menu's Sound Check while nothing records.
+    private let soundCheck = SoundCheck()
+    /// The meter opened its own devices, so closing it must close them.
+    private var soundCheckOwnsDevices = false
 
     init(root: URL) {
         self.root = root
@@ -497,6 +501,9 @@ final class AppController {
         // finalized either way rather than cut off by a terminate.
         SessionsWindowController.shared.onQuit = { [weak self] in self?.shutdown() }
         menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
+        menuBar.onSoundCheckStart = { [weak self] in self?.startSoundCheck() }
+        menuBar.onSoundCheckStop = { [weak self] in self?.stopSoundCheck() }
+        menuBar.soundCheckLevels = { [weak self] in self?.soundCheckLevels() ?? (0, 0) }
         // Two surfaces on purpose: the menu item persists until the update is
         // installed, the notification is the one moment it gets noticed.
         Updater.shared.onUpdateFound = { [weak self] version in
@@ -569,6 +576,37 @@ final class AppController {
         menuBar.setProblem("\(failed.name): \(detail)", settingsURL: failed.settingsURL)
     }
 
+    /// A recording already has both devices open, so the meter reads those
+    /// rather than opening a second pair; otherwise it opens its own.
+    private func startSoundCheck() {
+        if let session {
+            menuBar.soundCheckOpened(.init(mic: .success(session.micName), system: .success(())))
+            return
+        }
+        guard !starting else {
+            let busy = SoundCheck.Failure(text: "recording is starting")
+            menuBar.soundCheckOpened(.init(mic: .failure(busy), system: .failure(busy)))
+            return
+        }
+        soundCheckOwnsDevices = true
+        soundCheck.start(micUID: Config.inputDeviceUID(), scope: Config.systemAudioScope()) {
+            [weak self] opened in
+            Task { @MainActor in self?.menuBar.soundCheckOpened(opened) }
+        }
+    }
+
+    private func stopSoundCheck() {
+        guard soundCheckOwnsDevices else { return }
+        soundCheckOwnsDevices = false
+        soundCheck.stop()
+    }
+
+    private func soundCheckLevels() -> (mic: Float, system: Float) {
+        if let session { return (session.micLevel, session.systemLevel) }
+        guard soundCheckOwnsDevices else { return (0, 0) }
+        return (soundCheck.micLevel, soundCheck.systemLevel)
+    }
+
     /// Stop any live session cleanly (finalizing files) and exit.
     func shutdown() {
         stopSession()
@@ -611,6 +649,11 @@ final class AppController {
         starting = true
         menuBar.updateStarting(true)
         let root = self.root
+        // The meter's devices close before the session's open: a second mic
+        // or tap opening beside them is the stall RecordingSession.start
+        // describes.
+        stopSoundCheck()
+        let soundCheck = self.soundCheck
 
         // Opening the devices should take milliseconds. When it does not, it
         // has historically taken the whole app with it and left nothing in the
@@ -629,6 +672,7 @@ final class AppController {
         }
         Task { [weak self] in
             let outcome: Result<RecordingSession, Error> = await Task.detached {
+                soundCheck.waitUntilClosed()
                 do {
                     let session = try RecordingSession(root: root, consent: record)
                     do {

@@ -17,6 +17,13 @@ final class RecordingSession: @unchecked Sendable {
     private(set) var meeting: MeetingContext?
     private let system = SystemAudioRecorder()
 
+    /// What the menu's Sound Check reads while this session records.
+    var micLevel: Float { mic.level.value }
+    var systemLevel: Float { system.level.value }
+    var micName: String {
+        mic.activeDevice?.name ?? AudioDevices.defaultInput()?.name ?? "system default"
+    }
+
     private static let folderFormat: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy.MM.dd-HHmm"
