@@ -51,6 +51,7 @@ struct SelfTest: ParsableCommand {
         responsibleProcess(c)
         installerOutput(c)
         codeSigning(c)
+        releaseGate(c)
         loginItemPlist(c)
         licenceVerification(c)
         featherFrames(c)
@@ -313,6 +314,27 @@ struct SelfTest: ParsableCommand {
         }
         c.expect(installer.run("/nonexistent-quill-test", []).status, -1,
                  "reports failure to launch a tool")
+    }
+
+    /// The release gate. `bundle` only consults it in a Release build, and
+    /// nothing can call into a Release build — so it is exercised here, where
+    /// it compiles in both configurations.
+    private func releaseGate(_ c: Checks) {
+        print("\nBundleCommand.releaseBlocker")
+        c.expect(
+            BundleCommand.releaseBlocker(identity: "-"),
+            "✗ refusing to bundle a release build: - cannot be notarized\n"
+                + "  need a Developer ID Application identity — pass --identity\n",
+            "ad-hoc is refused, in these exact bytes")
+        c.expect(
+            BundleCommand.releaseBlocker(identity: "quill-dev") != nil, true,
+            "the self-signed dev certificate is refused")
+        c.expect(
+            BundleCommand.releaseBlocker(identity: "Developer ID Application: Someone (5SB3S8ESR3)"),
+            nil, "a Developer ID by name may be bundled")
+        c.expect(
+            BundleCommand.releaseBlocker(identity: String(repeating: "A", count: 40)),
+            nil, "and so may one by SHA-1")
     }
 
     /// What a signed bundle demands of whatever claims to be its next version,
