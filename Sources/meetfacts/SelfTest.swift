@@ -533,6 +533,16 @@ struct SelfTest: ParsableCommand {
                  "the live source reads oMLX's settings file")
         c.expect(OMLXKey.lookups, settingsRead + 1, "and that read is counted")
 
+        // That key is this Mac's oMLX server's, so only a loopback host gets it.
+        for host in ["http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000"] {
+            c.expect(OMLXKey.settingsKey(for: URL(string: host)!), "from-a-synthetic-settings-file",
+                     "\(host) is offered the settings-file key")
+        }
+        for host in ["https://mac-studio.local:8000", "http://192.168.1.5:8000", "https://box.example"] {
+            c.expect(OMLXKey.settingsKey(for: URL(string: host)!), nil,
+                     "\(host) is not offered the settings-file key")
+        }
+
         guard let server = LoopbackHTTP.start() else {
             c.expect(false, true, "a loopback listener could be opened")
             return
@@ -2358,10 +2368,14 @@ struct SelfTest: ParsableCommand {
             let settings = omlxDir.appendingPathComponent("settings.json")
             setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
             setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
+            // No config file, so the host is the loopback default whatever
+            // omlx_host the person running this has set.
+            setenv("MEETFACTS_CONFIG", omlxDir.appendingPathComponent("config.json").path, 1)
             defer {
                 OMLXKey.store(nil)
                 unsetenv("MEETFACTS_OMLX_SETTINGS")
                 unsetenv("MEETFACTS_OMLX_SERVICE")
+                unsetenv("MEETFACTS_CONFIG")
             }
             OMLXKey.store(nil)
 
@@ -3147,6 +3161,8 @@ struct SelfTest: ParsableCommand {
             FileManager.default.fileExists(
                 atPath: session.dir.appendingPathComponent(Consent.fileName).path), true,
             "the record is on disk before any audio")
+        let mode = try FileManager.default.attributesOfItem(atPath: session.dir.path)[.posixPermissions]
+        c.expect((mode as? NSNumber)?.intValue, 0o700, "a session folder is readable by its owner only")
         session.stop()
         func consentIn(_ dir: URL) throws -> [String: String]? {
             let meta = try JSONSerialization.jsonObject(

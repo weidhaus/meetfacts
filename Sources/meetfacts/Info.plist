@@ -28,7 +28,11 @@
 	<string>https://updates.meetfacts.com/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>Jyjru4miE1iz4V/yMa2e19M/3IpCJRxxeAkrDr4oMnM=</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
 	<key>SUScheduledCheckInterval</key>
 	<integer>86400</integer>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 </dict>
 </plist>

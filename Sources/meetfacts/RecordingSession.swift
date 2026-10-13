@@ -34,7 +34,12 @@ final class RecordingSession: @unchecked Sendable {
             candidate = root.appendingPathComponent("\(base)-\(n)", isDirectory: true)
             n += 1
         }
-        try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
+        // Owner-only: the audio, transcript and summary inside are a meeting,
+        // and the default umask would let every other account on this Mac
+        // read them. Also applies to a recordings root created here.
+        try FileManager.default.createDirectory(
+            at: candidate, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
         dir = candidate
         // When there is a record: written before any audio, and fatal if the write fails.
         if let consent {
