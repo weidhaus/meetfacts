@@ -446,14 +446,20 @@ extension Install {
         // identity has no business contacting it and would just stall; a real
         // Developer ID needs it, because notarization requires a secure
         // timestamp.
-        // Hardened-runtime EventKit clients need this entitlement in the
-        // signature as well as the usage descriptions in Info.plist. Without
-        // it, TCC refuses to display the calendar permission prompt.
+        // Hardened-runtime clients need these entitlements in the signature
+        // as well as the usage descriptions in Info.plist. Without the
+        // calendar one, TCC refuses to display the calendar prompt. Without
+        // audio-input, there is no microphone prompt either and no error:
+        // the mic opens and delivers zeros, so every meeting is recorded
+        // without you in it.
         let entitlementsURL = fm.temporaryDirectory
             .appendingPathComponent("meetfacts-entitlements-\(UUID().uuidString).plist")
         defer { try? fm.removeItem(at: entitlementsURL) }
         let entitlements = try PropertyListSerialization.data(
-            fromPropertyList: ["com.apple.security.personal-information.calendars": true],
+            fromPropertyList: [
+                "com.apple.security.personal-information.calendars": true,
+                "com.apple.security.device.audio-input": true,
+            ],
             format: .xml, options: 0)
         try entitlements.write(to: entitlementsURL, options: .atomic)
 
