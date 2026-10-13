@@ -35,6 +35,9 @@ final class SystemAudioRecorder {
     private let queue = DispatchQueue(label: "com.meetfacts.Meetfacts.system-tap")
     private(set) var isRecording = false
 
+    /// Loudness of the latest buffer, for the menu's Sound Check.
+    let level = AudioLevel()
+
     /// `file` and `firstBufferAt` cross between the main thread (start/stop/
     /// cleanup) and the IO proc block running on `queue`, so they live behind
     /// this lock — cleanup() niling the file mid-write is otherwise a race.
@@ -82,7 +85,8 @@ final class SystemAudioRecorder {
     /// processes constantly, so ids captured sooner would be stale.
     var scope: Scope = .everything
 
-    func start(writingTo url: URL) throws {
+    /// nil writes nothing and only keeps `level` current: the Sound Check.
+    func start(writingTo url: URL?) throws {
         guard !isRecording else { return }
 
         let description = try tapDescription()
@@ -98,7 +102,7 @@ final class SystemAudioRecorder {
         do {
             let format = try tapStreamFormat()
             try createAggregateDevice(tapUUID: description.uuid)
-            file = try makeFile(url: url, format: format)
+            file = try url.map { try makeFile(url: $0, format: format) }
             try installIOProc(format: format)
         } catch {
             cleanup()
@@ -147,6 +151,7 @@ final class SystemAudioRecorder {
             AudioDeviceStop(aggregateID, procID)
         }
         cleanup()
+        level.reset()
     }
 
     // MARK: -
@@ -212,13 +217,17 @@ final class SystemAudioRecorder {
     private func installIOProc(format: AVAudioFormat) throws {
         var status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) {
             [weak self] _, inInputData, _, _, _ in
-            guard let self, let file = self.file else { return }
-            self.markFirstBuffer()
+            guard let self else { return }
+            let file = self.file
+            if file != nil { self.markFirstBuffer() }
             guard let buffer = AVAudioPCMBuffer(
                 pcmFormat: format,
                 bufferListNoCopy: inInputData,
                 deallocator: nil
             ) else { return }
+            self.level.push(buffer)
+            // No file is the Sound Check: measured above, written nowhere.
+            guard let file else { return }
             do {
                 try file.write(from: buffer)
             } catch {

@@ -31,6 +31,9 @@ final class MicRecorder: @unchecked Sendable {
     private var url: URL?
     private(set) var isRecording = false
 
+    /// Loudness of the latest buffer, for the menu's Sound Check.
+    let level = AudioLevel()
+
     /// `file` and `firstBufferAt` are the only state shared between the main
     /// thread and the audio tap callback, so they live behind this lock. The
     /// tap already writes to disk and allocates, so it is not a real-time-safe
@@ -74,10 +77,15 @@ final class MicRecorder: @unchecked Sendable {
 
     /// Start capturing the mic, encoding AAC into `url` (use a .caf extension
     /// — CAF needs no finalization pass, so a crash loses nothing written).
-    func start(writingTo url: URL) throws {
+    ///
+    /// nil writes nothing and only keeps `level` current: the Sound Check.
+    /// That path is always raw — voice processing exists to keep the system
+    /// track out of a recording, and with nothing recorded it would only
+    /// duck the Mac's audio while the meter is open.
+    func start(writingTo url: URL?) throws {
         guard !isRecording else { return }
         self.url = url
-        try attach(voiceProcessing: Config.micVoiceProcessing())
+        try attach(voiceProcessing: url != nil && Config.micVoiceProcessing())
         isRecording = true
     }
 
@@ -88,6 +96,7 @@ final class MicRecorder: @unchecked Sendable {
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         file = nil
+        level.reset()
     }
 
     // MARK: -
@@ -187,12 +196,14 @@ final class MicRecorder: @unchecked Sendable {
             AVLinearPCMIsBigEndianKey: false,
         ]
         do {
-            file = try AVAudioFile(
-                forWriting: url!,
-                settings: settings,
-                commonFormat: monoFormat.commonFormat,
-                interleaved: monoFormat.isInterleaved
-            )
+            file = try url.map {
+                try AVAudioFile(
+                    forWriting: $0,
+                    settings: settings,
+                    commonFormat: monoFormat.commonFormat,
+                    interleaved: monoFormat.isInterleaved
+                )
+            }
         } catch {
             throw RecorderError.fileCreationFailed(error)
         }
@@ -241,7 +252,9 @@ final class MicRecorder: @unchecked Sendable {
     private func installVoiceTap(on input: AVAudioInputNode, format: AVAudioFormat) {
         let checkFrames = Int(format.sampleRate)
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            guard let self, let file = self.file else { return }
+            guard let self else { return }
+            self.level.push(buffer)
+            guard let file = self.file else { return }
             self.markFirstBuffer()
 
             if !self.livenessSettled {
@@ -280,15 +293,18 @@ final class MicRecorder: @unchecked Sendable {
             throw RecorderError.formatUnsupported(inputFormat)
         }
         input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
-            guard let self, let file = self.file else { return }
-            self.markFirstBuffer()
+            guard let self else { return }
+            // No file is the Sound Check: convert and measure, write nothing.
+            let file = self.file
+            if file != nil { self.markFirstBuffer() }
             guard let mono = AVAudioPCMBuffer(
                 pcmFormat: monoFormat,
                 frameCapacity: buffer.frameCapacity
             ) else { return }
             do {
                 try converter.convert(to: mono, from: buffer)
-                try file.write(from: mono)
+                self.level.push(mono)
+                try file?.write(from: mono)
             } catch {
                 FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
             }

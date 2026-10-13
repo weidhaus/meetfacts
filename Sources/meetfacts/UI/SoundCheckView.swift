@@ -1,0 +1,70 @@
+import AppKit
+
+/// The live level meter inside the menu's Sound Check submenu: one row per
+/// source, a name over a bar. Only draws — whoever owns the audio feeds it
+/// levels while the submenu is open.
+@MainActor
+final class SoundCheckView: NSView {
+    private var labels: [NSTextField] = []
+    private var bars: [NSLevelIndicator] = []
+    /// What each bar shows, falling back slowly so a word reads as a swell
+    /// rather than a flicker.
+    private var shown: [Double] = []
+
+    init(rows: Int) {
+        let rowHeight: CGFloat = 38
+        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: rowHeight * CGFloat(rows) + 8))
+        for row in 0..<rows {
+            let top = frame.height - 4 - rowHeight * CGFloat(row)
+            let label = NSTextField(labelWithString: "")
+            label.font = .menuFont(ofSize: NSFont.smallSystemFontSize)
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byTruncatingTail
+            label.frame = NSRect(x: 20, y: top - 16, width: 226, height: 16)
+            addSubview(label)
+
+            let bar = NSLevelIndicator(frame: NSRect(x: 20, y: top - 32, width: 226, height: 12))
+            bar.levelIndicatorStyle = .continuousCapacity
+            bar.minValue = 0
+            bar.maxValue = 1
+            // Green while speaking, amber when loud, red only near clipping.
+            bar.warningValue = 0.85
+            bar.criticalValue = 0.97
+            bar.isEditable = false
+            addSubview(bar)
+
+            labels.append(label)
+            bars.append(bar)
+            shown.append(0)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func setLabel(_ text: String, row: Int) {
+        labels[row].stringValue = text
+    }
+
+    /// Feed one RMS reading (0…~1), or nil when there is no source to read.
+    func setLevel(_ rms: Float?, row: Int) {
+        let target = rms.map(Self.meterFraction) ?? 0
+        shown[row] = target >= shown[row] ? target : max(target, shown[row] * 0.8)
+        bars[row].doubleValue = shown[row]
+    }
+
+    func reset() {
+        for row in shown.indices {
+            shown[row] = 0
+            bars[row].doubleValue = 0
+        }
+    }
+
+    /// RMS on a 60 dB scale. Linear RMS puts ordinary speech in the bottom
+    /// tenth of the bar, which reads as "barely working" when it is fine.
+    nonisolated static func meterFraction(_ rms: Float) -> Double {
+        guard rms > 0 else { return 0 }
+        let db = 20 * log10(Double(rms))
+        return min(1, max(0, (db + 60) / 60))
+    }
+}
