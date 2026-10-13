@@ -130,6 +130,7 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
     case changedSinceImport(LocalModel, [String])
     case anotherRevision(LocalModel, String)
     case copyFailed(LocalModel, String)
+    case setAside(LocalModel, String, String)
     case loadFailed(LocalModel, String)
 
     static let guide = "Run `meetfacts models guide` for the steps."
@@ -175,6 +176,10 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
                 + "revision and import it. \(Self.guide)"
         case .copyFailed(let model, let why):
             return "could not copy the \(model.title): \(why). Nothing was installed or replaced."
+        case .setAside(let model, let path, let why):
+            return "could not replace the \(model.title): \(why). The copy that was installed could not be "
+                + "put back and is now in \(path), so the models count as not installed. Import them again; "
+                + "after that the set-aside folder can be deleted."
         case .loadFailed(let model, let why):
             return "the installed \(model.title) would not load: \(why). Meetfacts will not fetch "
                 + "replacements. Run `meetfacts models verify`, and import the models again if it reports damage."
@@ -211,6 +216,8 @@ struct LocalModelStore: Sendable {
     static let largestFile: Int64 = 1 << 30
 
     let root: URL
+    /// How `install` moves folders; only a check passes anything else.
+    var moves = Moves.real
 
     /// `~/Library/Application Support/Meetfacts/Models`, or wherever
     /// `MEETFACTS_MODELS` says — the override is how a test or a second
@@ -398,6 +405,8 @@ struct LocalModelStore: Sendable {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(receipt).write(to: staged.appendingPathComponent(LocalModelReceipt.name))
             try install(staged, as: model)
+        } catch let problem as LocalModelProblem {
+            throw problem
         } catch {
             throw LocalModelProblem.copyFailed(model, error.localizedDescription)
         }
@@ -458,43 +467,70 @@ struct LocalModelStore: Sendable {
         }
     }
 
+    /// The two moves `install` is made of, each answering 0 or the `errno`
+    /// it failed with, so a check can make either of them fail.
+    struct Moves: Sendable {
+        var exchange: @Sendable (_ one: URL, _ other: URL) -> Int32
+        var rename: @Sendable (_ from: URL, _ to: URL) -> Int32
+
+        static let real = Moves(
+            exchange: { one, other in
+                #if canImport(Darwin)
+                return renamex_np(one.path, other.path, UInt32(RENAME_SWAP)) == 0 ? 0 : errno
+                #else
+                return ENOTSUP
+                #endif
+            },
+            rename: { from, to in
+                Foundation.rename(from.path, to.path) == 0 ? 0 : errno
+            })
+    }
+
+    /// What `exchange` fails with on a volume that cannot do it at all.
+    /// Nothing else is taken to mean that.
+    private static func cannotExchange(_ code: Int32) -> Bool {
+        code == ENOTSUP || code == EOPNOTSUPP
+    }
+
+    private static func reason(_ code: Int32) -> String {
+        String(cString: strerror(code))
+    }
+
     /// Put the staged copy in place. When a model is being replaced the two
     /// folders change places in one step, so there is no moment at which the
     /// model is absent; the old one leaves with the staging folder.
     private func install(_ staged: URL, as model: LocalModel) throws {
         let destination = directory(for: model)
-        if Self.exchange(staged, destination) { return }
+        let exchanged = moves.exchange(staged, destination)
+        if exchanged == 0 { return }
         var info = stat()
         guard lstat(destination.path, &info) == 0 else {
             // Nothing to replace.
-            guard rename(staged.path, destination.path) == 0 else {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
+            let moved = moves.rename(staged, destination)
+            guard moved == 0 else { throw LocalModelProblem.copyFailed(model, Self.reason(moved)) }
             return
         }
-        // A volume that cannot exchange two folders (not APFS): move the old
-        // one aside and put it back if the new one does not go in. A crash
-        // between the two moves leaves the model "not installed" and the
-        // old copy in `.replaced-…`; importing again repairs it.
-        let fm = FileManager.default
-        let aside = root.appendingPathComponent(".replaced-\(UUID().uuidString)", isDirectory: true)
-        try fm.moveItem(at: destination, to: aside)
-        do {
-            try fm.moveItem(at: staged, to: destination)
-        } catch {
-            try fm.moveItem(at: aside, to: destination)
-            throw error
+        // Any other failure is left as a failure: what is installed stays.
+        guard Self.cannotExchange(exchanged) else {
+            throw LocalModelProblem.copyFailed(
+                model, "the installed copy could not be exchanged for the new one (\(Self.reason(exchanged)))")
         }
-        try? fm.removeItem(at: aside)
-    }
-
-    private static func exchange(_ one: URL, _ other: URL) -> Bool {
-        #if canImport(Darwin)
-        return renamex_np(one.path, other.path, UInt32(RENAME_SWAP)) == 0
-        #else
-        errno = ENOTSUP
-        return false
-        #endif
+        // A volume that cannot exchange two folders (not APFS): move the old
+        // one aside and put it back if the new one does not go in. This is
+        // not atomic. A crash between the two moves, or a failure to put the
+        // old one back, leaves the model "not installed" and the old copy
+        // in `.replaced-…`; importing again repairs it.
+        let aside = root.appendingPathComponent(".replaced-\(UUID().uuidString)", isDirectory: true)
+        let away = moves.rename(destination, aside)
+        guard away == 0 else { throw LocalModelProblem.copyFailed(model, Self.reason(away)) }
+        let moved = moves.rename(staged, destination)
+        guard moved == 0 else {
+            guard moves.rename(aside, destination) == 0 else {
+                throw LocalModelProblem.setAside(model, aside.path, Self.reason(moved))
+            }
+            throw LocalModelProblem.copyFailed(model, Self.reason(moved))
+        }
+        try? FileManager.default.removeItem(at: aside)
     }
 
     // MARK: - Is it still what was imported
@@ -544,9 +580,14 @@ struct LocalModelStore: Sendable {
 
     /// The check every load runs first, and `models verify`: `ready`, and
     /// then every byte. The installed files are hashed and compared with
-    /// what was imported, and a pinned import is compared with the revision
-    /// compiled into this build as well, so a rewritten receipt does not
-    /// carry altered files past it. About a second for the speech model.
+    /// the receipt, and when the receipt names a revision, with the revision
+    /// compiled into this build as well. About a second for the speech model.
+    ///
+    /// No receipt is authenticated. It sits beside the files, and it is the
+    /// receipt that says whether an import was pinned, so this catches files
+    /// that changed under an unchanged receipt and nothing more: whoever can
+    /// rewrite both, including rewriting a pinned receipt as an unpinned
+    /// one, gets past it.
     ///
     /// Core ML then opens the files by path, so this is a statement about
     /// the files a moment before the load, not about the load itself.
@@ -575,7 +616,7 @@ struct LocalModelStore: Sendable {
         do {
             let receipt = try ready(model)
             let which = receipt.revision.map { "revision \($0.prefix(12))" }
-                ?? "unpinned files, imported with --allow-unpinned"
+                ?? "unpinned files: the import record names no revision"
             return (true, "\(model.repository) — \(which), imported \(receipt.importedAt)")
         } catch {
             return (false, "\(error)")

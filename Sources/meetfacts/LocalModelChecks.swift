@@ -66,6 +66,7 @@ enum LocalModelChecks {
         damage(c, store: store, downloads: downloads)
         vocabulary(c, tmp: tmp, downloads: downloads)
         linkedStore(c, tmp: tmp, downloads: downloads)
+        replacing(c, tmp: tmp, downloads: downloads)
     }
 
     /// The pinned list has to cover the files the loader needs, or a folder
@@ -378,6 +379,96 @@ enum LocalModelChecks {
             refused = true
         }
         c.expect(refused, true, "and nothing is imported through it")
+    }
+
+    /// Replacing an installed model, with the moves it is made of failing in
+    /// turn. Only a volume that cannot exchange gets the two-step, and every
+    /// other failure has to leave the installed copy where it was.
+    private static func replacing(_ c: Checks, tmp: URL, downloads: URL) {
+        let fm = FileManager.default
+        var store = LocalModelStore(root: tmp.appendingPathComponent("replacing"))
+        let good = synthetic(.diarization, in: downloads)
+        let folder = LocalModel.diarization.folder
+        let first = try? store.importModel(from: good, allowUnpinned: true)
+        let real = LocalModelStore.Moves.real
+        func failure(_ moves: LocalModelStore.Moves) -> LocalModelProblem? {
+            store.moves = moves
+            defer { store.moves = real }
+            return problem { try store.importModel(from: good, allowUnpinned: true) }
+        }
+        func untouched(_ what: String) {
+            c.expect(store.receipt(for: .diarization), first, "\(what): the installed receipt is the original")
+            c.expect(problem { try store.verify(.diarization) }, nil, "\(what): the installed copy still verifies")
+            c.expect(contents(store.root), [folder], "\(what): nothing is left beside it")
+        }
+
+        // An exchange that fails for a reason other than "this volume cannot"
+        // must not fall through to moving the installed copy aside.
+        var refused = false
+        if case .copyFailed? = failure(.init(exchange: { _, _ in EIO }, rename: real.rename)) { refused = true }
+        c.expect(refused, true, "an exchange that fails with an I/O error fails the import")
+        untouched("after a failed exchange")
+
+        // A volume that cannot exchange: the two-step, which works.
+        let unsupported: @Sendable (URL, URL) -> Int32 = { _, _ in ENOTSUP }
+        c.expect(failure(.init(exchange: unsupported, rename: real.rename)), nil,
+                 "a volume that cannot exchange gets the two-step replacement")
+        c.expect(problem { try store.verify(.diarization) }, nil, "which verifies")
+        c.expect(contents(store.root), [folder], "and leaves no set-aside copy")
+        let second = store.receipt(for: .diarization)
+
+        // The old copy cannot be moved aside: nothing has happened yet.
+        let stuck = failure(.init(exchange: unsupported, rename: { from, to in
+            to.lastPathComponent.hasPrefix(".replaced-") ? EACCES : real.rename(from, to)
+        }))
+        refused = false
+        if case .copyFailed? = stuck { refused = true }
+        c.expect(refused, true, "an old copy that cannot be moved aside fails the import")
+        c.expect(store.receipt(for: .diarization), second, "and stays installed")
+        c.expect(contents(store.root), [folder], "with nothing beside it")
+
+        // The new copy does not go in: the old one is put back.
+        let rolledBack = failure(.init(exchange: unsupported, rename: { from, to in
+            from.path.contains("/.staging-") ? EIO : real.rename(from, to)
+        }))
+        refused = false
+        if case .copyFailed? = rolledBack { refused = true }
+        c.expect(refused, true, "a new copy that does not go in fails the import")
+        c.expect(store.receipt(for: .diarization), second, "and the old copy is put back")
+        c.expect(problem { try store.verify(.diarization) }, nil, "where it still verifies")
+        c.expect(contents(store.root), [folder], "with no set-aside copy left")
+
+        // Nor can the old one be put back: the same state a crash between
+        // the two moves leaves. It has to be said, not reported as untouched.
+        let stranded = failure(.init(exchange: unsupported, rename: { from, to in
+            from.path.contains("/.staging-") || from.lastPathComponent.hasPrefix(".replaced-")
+                ? EIO : real.rename(from, to)
+        }))
+        var aside: String?
+        if case .setAside(.diarization, let path, _)? = stranded { aside = path }
+        let left = contents(store.root)
+        c.expect(aside.map { ($0 as NSString).lastPathComponent }, left.first,
+                 "a copy that could not be put back is reported with where it now is")
+        c.expect(left.count, 1, "and it is the only thing in the store")
+        c.expect(stranded?.description.contains("Nothing was installed or replaced"), false,
+                 "without the message claiming nothing was replaced")
+        c.expect(problem { try store.verify(.diarization) }, .notInstalled(.diarization),
+                 "the model then counts as not installed")
+        c.expect(aside.map { contents(URL(fileURLWithPath: $0)).contains(LocalModelReceipt.name) }, true,
+                 "the set-aside folder holds the old copy, receipt included")
+        c.expect(failure(real), nil, "importing again repairs it")
+        c.expect(problem { try store.verify(.diarization) }, nil, "and the repaired copy verifies")
+
+        // Something that is not a folder where the model belongs.
+        let plain = LocalModelStore(root: tmp.appendingPathComponent("plain-file"))
+        try? fm.createDirectory(at: plain.root, withIntermediateDirectories: true)
+        try? Data("not a model".utf8).write(to: plain.directory(for: .diarization))
+        c.expect(problem { try plain.verify(.diarization) }, .notInstalled(.diarization),
+                 "a plain file where the model folder belongs is not an installed model")
+        c.expect(problem { try plain.importModel(from: good, allowUnpinned: true) }, nil,
+                 "importing replaces it with the model")
+        c.expect(problem { try plain.verify(.diarization) }, nil, "which verifies")
+        c.expect(contents(plain.root), [folder], "and the file is gone, with nothing set aside")
     }
 
     /// The instructions have to name what `import` checks against, and must
