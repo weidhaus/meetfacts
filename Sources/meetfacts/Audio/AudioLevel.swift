@@ -6,11 +6,22 @@ import AVFoundation
 final class AudioLevel: @unchecked Sendable {
     private let lock = NSLock()
     private var rms: Float = 0
+    private var heard = false
 
     var value: Float {
         lock.lock()
         defer { lock.unlock() }
         return rms
+    }
+
+    /// Whether any buffer since the last reset held a sample that was not
+    /// exactly zero. A working microphone always has a noise floor; a muted
+    /// headset, a disconnected dongle or a capture macOS has not allowed
+    /// delivers digital zeros, and a meeting recorded that way has no "me".
+    var heardSignal: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return heard
     }
 
     /// Float formats only, which is what both recorders tap; anything else
@@ -22,15 +33,25 @@ final class AudioLevel: @unchecked Sendable {
             * (buffer.format.isInterleaved ? Int(buffer.format.channelCount) : 1)
         guard count > 0 else { return }
         var sum: Float = 0
-        for i in 0..<count { sum += data[i] * data[i] }
-        set((sum / Float(count)).squareRoot())
+        var nonZero = false
+        for i in 0..<count {
+            sum += data[i] * data[i]
+            if data[i] != 0 { nonZero = true }
+        }
+        set((sum / Float(count)).squareRoot(), heard: nonZero)
     }
 
-    func reset() { set(0) }
+    func reset() {
+        lock.lock()
+        rms = 0
+        heard = false
+        lock.unlock()
+    }
 
-    private func set(_ value: Float) {
+    private func set(_ value: Float, heard nonZero: Bool) {
         lock.lock()
         rms = value
+        if nonZero { heard = true }
         lock.unlock()
     }
 }

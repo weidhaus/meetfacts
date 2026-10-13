@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import ArgumentParser
 import Foundation
@@ -492,6 +493,9 @@ final class AppController {
     private let soundCheck = SoundCheck()
     /// The meter opened its own devices, so closing it must close them.
     private var soundCheckOwnsDevices = false
+    /// Set while the recording's microphone has delivered only digital zeros,
+    /// so the menu keeps saying so after the notification is gone.
+    private var silentMicWarning: String?
 
     init(root: URL) {
         self.root = root
@@ -570,7 +574,11 @@ final class AppController {
             return false
         }
         guard let failed, case .fail(let detail) = failed.status else {
-            menuBar.clearProblem()
+            if let silentMicWarning {
+                menuBar.setProblem(silentMicWarning, settingsURL: nil)
+            } else {
+                menuBar.clearProblem()
+            }
             return
         }
         menuBar.setProblem("\(failed.name): \(detail)", settingsURL: failed.settingsURL)
@@ -632,6 +640,30 @@ final class AppController {
         consent.ask { [weak self] record in self?.startSession(consent: record) }
     }
 
+    /// Ask for the microphone before opening it.
+    ///
+    /// Without this the first recording after an install opened the mic
+    /// unasked, and a capture macOS has not allowed is not an error: it
+    /// delivers zeros, and the meeting is recorded without you in it. Asking
+    /// here shows the prompt (once) before anything records, and answers
+    /// straight away when the choice is already made.
+    private func startSession(consent record: Consent.Record?) {
+        starting = true
+        menuBar.updateStarting(true)
+        Task { @MainActor [weak self] in
+            let granted = await AVCaptureDevice.requestAccess(for: .audio)
+            if !granted {
+                // Still recorded: the other side is worth keeping on its own.
+                FileHandle.standardError.write(Data(
+                    "microphone access is off — recording system audio only\n".utf8))
+                notifyUser(
+                    title: "Meetfacts — microphone is off",
+                    body: "Only the other side will be recorded. Turn meetfacts on in Privacy & Security → Microphone.")
+            }
+            self?.openDevices(consent: record)
+        }
+    }
+
     /// Begin a recording without blocking the main thread.
     ///
     /// Opening the microphone and creating the system-audio tap are
@@ -645,9 +677,7 @@ final class AppController {
     /// So the work happens off the main actor and the menu stays alive. It
     /// still cannot make a wedged HAL return, but the app is no longer part of
     /// the casualty.
-    private func startSession(consent record: Consent.Record?) {
-        starting = true
-        menuBar.updateStarting(true)
+    private func openDevices(consent record: Consent.Record?) {
         let root = self.root
         // The meter's devices close before the session's open: a second mic
         // or tap opening beside them is the stall RecordingSession.start
@@ -719,6 +749,7 @@ final class AppController {
             "○ stopped · \(elapsed) · \(session.dir.path)\n".utf8
         ))
         self.session = nil
+        silentMicWarning = nil
         consent.close()
         ticker?.invalidate()
         ticker = nil
@@ -750,10 +781,26 @@ final class AppController {
 
     private func tick() {
         guard let session else { return }
-        menuBar.update(
-            recording: true,
-            elapsed: Self.format(Date().timeIntervalSince(session.startedAt))
-        )
+        let elapsed = Date().timeIntervalSince(session.startedAt)
+        menuBar.update(recording: true, elapsed: Self.format(elapsed))
+        warnIfMicSilent(session, elapsed: elapsed)
+    }
+
+    /// Say so, once, when the microphone has sent nothing but zeros for the
+    /// first seconds of a recording. A muted headset or a dongle with no
+    /// headset paired behaves exactly like that, and so does capture macOS
+    /// has not allowed; none of them is an error anywhere, so without this
+    /// the first anyone learns of it is a transcript with no "me" in it.
+    private func warnIfMicSilent(_ session: RecordingSession, elapsed: TimeInterval) {
+        guard silentMicWarning == nil, elapsed >= 10, !session.micHeardSignal else { return }
+        let name = session.micName
+        let warning = "\(name) is sending no sound — you are not being recorded"
+        silentMicWarning = warning
+        FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
+        menuBar.setProblem(warning, settingsURL: nil)
+        notifyUser(
+            title: "Meetfacts — your microphone is silent",
+            body: "\(name) has sent no sound since recording started. Check it is connected and unmuted.")
     }
 
     private static func format(_ interval: TimeInterval) -> String {

@@ -2929,6 +2929,21 @@ struct SelfTest: ParsableCommand {
         level.reset()
         c.expect(level.value, 0, "and a stopped recorder does not leave the last level showing")
 
+        // A muted headset delivers exact zeros; a live mic never does.
+        let zeros = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480)!
+        zeros.frameLength = 480
+        for i in 0..<480 { zeros.floatChannelData![0][i] = 0 }
+        level.push(zeros)
+        c.expect(level.heardSignal, false, "digital zeros are not signal")
+        zeros.floatChannelData![0][479] = 0.0001
+        level.push(zeros)
+        c.expect(level.heardSignal, true, "one sample of noise floor is")
+        for i in 0..<480 { zeros.floatChannelData![0][i] = 0 }
+        level.push(zeros)
+        c.expect(level.heardSignal, true, "and stays heard when the mic goes quiet again")
+        level.reset()
+        c.expect(level.heardSignal, false, "until the recorder stops")
+
         print("\nSoundCheckView.meterFraction")
         c.expect(SoundCheckView.meterFraction(1), 1, "full scale fills the bar")
         c.expect(SoundCheckView.meterFraction(0), 0, "silence is an empty bar, not a crash on log(0)")
