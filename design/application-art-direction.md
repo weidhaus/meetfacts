@@ -235,7 +235,7 @@ With Reduce Motion, remove movement and width interpolation; update states immed
 
 ### What is already real
 
-The design was checked against Meetfacts `b4bcd9a` and HoldFn `c877a8b`.
+The design was checked against Meetfacts `c38fa8c` and HoldFn `22579f5`.
 
 | Product | Existing capability | Primary evidence |
 |---|---|---|

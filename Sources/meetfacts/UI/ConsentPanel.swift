@@ -12,7 +12,7 @@ import SwiftUI
 /// the owner's tap. Wording from the HoldFn spec, §4.
 enum Consent {
     // Disabled by the owner on 2026-10-10. To bring it back: set to true, restore
-    // README step 2 and the two files-table rows (`git show 60d7365:README.md`),
+    // README step 2 and the two files-table rows (`git show 7fa06a3:README.md`),
     // and drop the "Dormant" line in design/meetfacts-interaction-spec.md.
     static let isEnabled = false
 
