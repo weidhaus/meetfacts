@@ -18,17 +18,17 @@ enum LocalModel: String, CaseIterable, Sendable {
     case parakeetV2 = "parakeet-v2"
     case diarization
 
-    /// The folder name FluidAudio's loaders look for. Also the name of the
-    /// publisher's repository, which is what a download is usually called.
+    /// The folder name FluidAudio's loaders look for: the publisher's
+    /// repository name without its "-coreml" suffix.
     var folder: String {
         switch self {
-        case .parakeetV3: return "parakeet-tdt-0.6b-v3-coreml"
-        case .parakeetV2: return "parakeet-tdt-0.6b-v2-coreml"
-        case .diarization: return "speaker-diarization-coreml"
+        case .parakeetV3: return "parakeet-tdt-0.6b-v3"
+        case .parakeetV2: return "parakeet-tdt-0.6b-v2"
+        case .diarization: return "speaker-diarization"
         }
     }
 
-    var repository: String { "FluidInference/\(folder)" }
+    var repository: String { "FluidInference/\(folder)-coreml" }
 
     var title: String {
         switch self {
