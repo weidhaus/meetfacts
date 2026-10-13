@@ -56,7 +56,7 @@ hf download FluidInference/parakeet-tdt-0.6b-v3-coreml \
   --include "JointDecisionv3.mlmodelc/*" \
   --include parakeet_vocab.json \
   --include README.md \
-  --local-dir ~/Downloads/parakeet-tdt-0.6b-v3-coreml
+  --local-dir ~/Downloads/parakeet-tdt-0.6b-v3
 ```
 
 and, if you want speaker labels:
@@ -72,7 +72,7 @@ hf download FluidInference/speaker-diarization-coreml \
   --include LICENSE \
   --include NOTICE.md \
   --include README.md \
-  --local-dir ~/Downloads/speaker-diarization-coreml
+  --local-dir ~/Downloads/speaker-diarization
 ```
 
 For the English-only v2 model, `meetfacts models guide` does not print a
@@ -129,8 +129,8 @@ they are copied when present. Anything else in the folder is ignored.
 ## Step 3 — Import
 
 ```sh
-meetfacts models import ~/Downloads/parakeet-tdt-0.6b-v3-coreml
-meetfacts models import ~/Downloads/speaker-diarization-coreml
+meetfacts models import ~/Downloads/parakeet-tdt-0.6b-v3
+meetfacts models import ~/Downloads/speaker-diarization
 ```
 
 `import` works out which model a folder holds, then:
@@ -222,7 +222,7 @@ To remove a model, delete its folder in
 If you used an earlier version of Meetfacts, it downloaded models into
 `~/Library/Application Support/FluidAudio/Models`. Meetfacts no longer reads
 that folder. You may import from it — `meetfacts models import
-"~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3-coreml"`
+"~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3"`
 — and it is accepted if the files are the recognised revision. Other apps,
 HoldFn among them, may use that folder; do not delete it on Meetfacts'
 account.
