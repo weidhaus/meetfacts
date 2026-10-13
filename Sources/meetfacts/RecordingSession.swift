@@ -20,6 +20,8 @@ final class RecordingSession: @unchecked Sendable {
     /// What the menu's Sound Check reads while this session records.
     var micLevel: Float { mic.level.value }
     var systemLevel: Float { system.level.value }
+    /// False while the microphone has delivered nothing but digital zeros.
+    var micHeardSignal: Bool { mic.level.heardSignal }
     var micName: String {
         mic.activeDevice?.name ?? AudioDevices.defaultInput()?.name ?? "system default"
     }

@@ -12,5 +12,7 @@ result = subprocess.run(
 entitlements = plistlib.loads(result.stdout) if result.stdout.strip() else {}
 if entitlements.get('com.apple.security.personal-information.calendars') is not True:
     sys.exit('FAIL: signed Meetfacts app lacks the calendar entitlement; macOS will refuse the permission prompt')
+if entitlements.get('com.apple.security.device.audio-input') is not True:
+    sys.exit('FAIL: signed Meetfacts app lacks the audio-input entitlement; the microphone will record silence')
 subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
-print('PASS: valid signed app includes the calendar entitlement')
+print('PASS: valid signed app includes the calendar and audio-input entitlements')
