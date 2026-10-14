@@ -27,7 +27,7 @@
 	<key>SUFeedURL</key>
 	<string>https://raw.githubusercontent.com/weidhaus/downloads/main/quill/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>ZuERCJRtOHNR5I6hBPDQNaJ4yRJeqMMcFw6cTqiZ7qU=</string>
+	<string>Jyjru4miE1iz4V/yMa2e19M/3IpCJRxxeAkrDr4oMnM=</string>
 	<key>SUScheduledCheckInterval</key>
 	<integer>86400</integer>
 </dict>
