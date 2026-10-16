@@ -3,7 +3,7 @@ import FluidAudio
 import Foundation
 
 /// Offline speaker diarization via FluidAudio. The models are loaded from
-/// Meetfacts' own model folder, which only `meetfacts models import` fills
+/// Meetfacts' own model folder, which only an install (`importModel`) fills
 /// (see LocalModels.swift); nothing here fetches them. Returned turns carry
 /// per-speaker embeddings, which SpeakerRegistry matches against named voice
 /// profiles saved from earlier meetings.

@@ -507,7 +507,20 @@ final class AppController {
         // Same shutdown from the window's ⌘Q, so a recording in progress is
         // finalized either way rather than cut off by a terminate.
         SessionsWindowController.shared.onQuit = { [weak self] in self?.shutdown() }
-        menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
+        menuBar.onMenuOpen = { [weak self] in
+            self?.refreshProblem()
+            self?.refreshModels()
+        }
+        // An install in Settings › Models transcribes what was waiting for
+        // it now, rather than at the next launch.
+        ModelInstaller.shared.onInstalled = { [weak self] in
+            guard let self else { return }
+            self.refreshModels()
+            // Only once the speech model is there: speaker models alone would
+            // send every waiting recording round to fail again.
+            guard (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) != nil else { return }
+            Task { [transcription, root] in await transcription.resumePending(root: root) }
+        }
         menuBar.onSoundCheckStart = { [weak self] in self?.startSoundCheck() }
         menuBar.onSoundCheckStop = { [weak self] in self?.stopSoundCheck() }
         menuBar.soundCheckLevels = { [weak self] in self?.soundCheckLevels() ?? (0, 0) }
@@ -521,6 +534,7 @@ final class AppController {
         }
         menuBar.update(recording: false, elapsed: nil)
         refreshProblem()
+        refreshModels()
 
         // The notification's Start Recording button lands here.
         Notifications.onAction { [weak self] identifier in
@@ -585,6 +599,15 @@ final class AppController {
             return
         }
         menuBar.setProblem("\(failed.name): \(detail)", settingsURL: failed.settingsURL)
+    }
+
+    /// Offer Settings › Models while the speech model the config uses is
+    /// not installed. Cheap — the receipt and the file sizes — so it is
+    /// asked again whenever the menu opens.
+    private func refreshModels() {
+        let speech = ModelsCommand.wanted()[0]
+        menuBar.setModelsNeeded(
+            Config.transcriptionEnabled() && (try? LocalModelStore.standard.ready(speech)) == nil)
     }
 
     /// A recording already has both devices open, so the meter reads those
@@ -779,7 +802,8 @@ final class AppController {
             menuBar.updateTranscription("transcription failed · \(name)", transcribing: false)
         case .modelsNeeded:
             menuBar.updateTranscription(
-                "speech models not installed · run `meetfacts models guide`", transcribing: false)
+                "recording kept · speech models needed", transcribing: false)
+            refreshModels()
         }
     }
 

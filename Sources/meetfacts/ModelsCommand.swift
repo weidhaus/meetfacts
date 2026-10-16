@@ -1,14 +1,15 @@
 import ArgumentParser
 import Foundation
 
-/// `meetfacts models` — the only way a speech or speaker model gets into
-/// Meetfacts. Nothing here downloads: `import` copies a folder the person
-/// already has, and the rest report on, re-check or exercise that copy.
+/// `meetfacts models` — Settings › Models, in Terminal. `download` fetches a
+/// model's pinned revision when asked to, `import` copies a folder the
+/// person downloaded themselves, and the rest report on, re-check or
+/// exercise the copy. Nothing downloads unless `download` is run.
 struct ModelsCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "models",
-        abstract: "Install and check the speech and speaker models. Meetfacts never downloads them.",
-        subcommands: [Status.self, Guide.self, Import.self, Verify.self, Check.self],
+        abstract: "Install and check the speech and speaker models. Nothing downloads unless you ask.",
+        subcommands: [Status.self, Guide.self, Download.self, Import.self, Verify.self, Check.self],
         defaultSubcommand: Status.self
     )
 
@@ -40,7 +41,7 @@ struct ModelsCommand: ParsableCommand {
                 }
             }
             print()
-            print("Meetfacts does not download models. `meetfacts models guide` has the steps.")
+            print("Settings › Models in Meetfacts, or `meetfacts models guide`, to install them.")
         }
     }
 
@@ -50,6 +51,38 @@ struct ModelsCommand: ParsableCommand {
 
         func run() throws {
             print(LocalModelGuide.text)
+        }
+    }
+
+    struct Download: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Download a model's pinned revision from Hugging Face, check it and install it.")
+
+        @Argument(help: "parakeet-v3, parakeet-v2 or diarization. The models the config uses when omitted.")
+        var model: String?
+
+        func run() throws {
+            var models = ModelsCommand.wanted()
+            if let model {
+                guard let named = LocalModel(rawValue: model) else {
+                    throw ValidationError(
+                        "takes one of: \(LocalModel.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                models = [named]
+            }
+            let store = LocalModelStore.standard
+            for model in models {
+                let size = ByteCountFormatter.string(
+                    fromByteCount: LocalModelDownload.size(of: model), countStyle: .file)
+                print("downloading \(model.repository) at \(model.pin.revision.prefix(12)) (\(size))…")
+                do {
+                    try runBlocking { try await LocalModelDownload().install(model, into: store) }
+                    print("✓ installed \(model.rawValue): every file matches the pinned revision")
+                } catch {
+                    FileHandle.standardError.write(Data("✗ \(model.rawValue): \(error)\n".utf8))
+                    throw ExitCode(1)
+                }
+            }
         }
     }
 
@@ -139,38 +172,37 @@ struct ModelsCommand: ParsableCommand {
             }
             defer { if audio == nil { try? FileManager.default.removeItem(at: clip) } }
 
-            let wanted = ModelsCommand.wanted()
-            guard let speech = wanted.first else { return }
             print("model fetches forbidden: \(ModelFetch.isForbidden)")
+            do {
+                for line in try runBlocking({ try await Self.exercise(clip) }) {
+                    print(line)
+                }
+            } catch {
+                FileHandle.standardError.write(Data("✗ \(error)\n".utf8))
+                throw ExitCode(1)
+            }
+        }
 
+        /// Load the models the config uses and run them over `clip`: one
+        /// line per model saying what it did, or the first failure, thrown.
+        /// Settings › Models runs the same thing.
+        static func exercise(_ clip: URL) async throws -> [String] {
+            let wanted = ModelsCommand.wanted()
             let version = ParakeetEngine.version(forConfigured: Config.transcriptionEngine()) ?? .v3
-            let text: String
-            do {
-                text = try runBlocking { () async throws -> String in
-                    let engine = ParakeetEngine(version: version)
-                    try await engine.prepare()
-                    let segments = try await engine.transcribe(clip)
-                    await engine.release()
-                    return segments.map(\.text).joined(separator: " ")
-                }
-            } catch {
-                FileHandle.standardError.write(Data("✗ \(speech.rawValue): \(error)\n".utf8))
-                throw ExitCode(1)
-            }
-            print("✓ \(speech.rawValue) loaded from disk and transcribed the clip:")
-            print("    \(text.isEmpty ? "(no speech recognised)" : text)")
-
-            guard wanted.contains(.diarization) else { return }
-            do {
-                let speakers = try runBlocking { () async throws -> Int in
-                    let result = try await SpeakerDiarizer().diarize(clip)
-                    return Set(result.turns.map(\.speakerId)).count
-                }
-                print("✓ diarization loaded from disk and found \(speakers) speaker(s) in the clip")
-            } catch {
-                FileHandle.standardError.write(Data("✗ diarization: \(error)\n".utf8))
-                throw ExitCode(1)
-            }
+            let engine = ParakeetEngine(version: version)
+            try await engine.prepare()
+            let segments = try await engine.transcribe(clip)
+            await engine.release()
+            let text = segments.map(\.text).joined(separator: " ")
+            var lines = [
+                "✓ \(ParakeetEngine.localModel(for: version).rawValue) loaded from disk and transcribed the clip:",
+                "    \(text.isEmpty ? "(no speech recognised)" : text)",
+            ]
+            guard wanted.contains(.diarization) else { return lines }
+            let result = try await SpeakerDiarizer().diarize(clip)
+            lines.append(
+                "✓ diarization loaded from disk and found \(Set(result.turns.map(\.speakerId)).count) speaker(s) in the clip")
+            return lines
         }
 
         /// The test sentence in the macOS system voice — synthetic speech,

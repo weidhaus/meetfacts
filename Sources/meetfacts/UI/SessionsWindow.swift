@@ -39,12 +39,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         onClose?()
     }
 
-    /// Open the window, optionally straight into Settings.
-    func show(settings: Bool = false) {
+    /// Open the window, optionally straight into Settings at `tab`.
+    func show(settings: Bool = false, tab: SettingsSheet.Tab = .general) {
         if let window {
             // Rebuilt on every open: sessions are written by the daemon while
             // this window sits closed, and a stale list is worse than none.
-            window.contentView = NSHostingView(rootView: SessionsView(openSettings: settings))
+            window.contentView = NSHostingView(rootView: SessionsView(openSettings: settings, openOnTab: tab))
             present(window)
             return
         }
@@ -58,7 +58,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         // The sidebar runs under the title bar, as it does in Mail and Notes.
         window.titlebarAppearsTransparent = false
         window.titleVisibility = .visible
-        window.contentView = NSHostingView(rootView: SessionsView(openSettings: settings))
+        window.contentView = NSHostingView(rootView: SessionsView(openSettings: settings, openOnTab: tab))
         window.setFrameAutosaveName("meetfacts.sessions")
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 460)
@@ -172,6 +172,7 @@ private enum Pane: String, CaseIterable, Identifiable {
 private struct SessionsView: View {
     /// Set when the window was opened by "Settings…" rather than by name.
     var openSettings = false
+    var openOnTab: SettingsSheet.Tab = .general
 
     @State private var sessions: [Session] = SessionStore.list()
     /// A set, not one id: the list supports shift- and command-click so a
@@ -343,7 +344,10 @@ private struct SessionsView: View {
         }
         .onAppear {
             if selection.isEmpty, let first = ordered.first?.id { selection = [first] }
-            if openSettings { showingSettings = true }
+            if openSettings {
+                settingsTab = openOnTab
+                showingSettings = true
+            }
         }
     }
 

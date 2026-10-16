@@ -14,6 +14,7 @@ struct SettingsSheet: View {
     enum Tab: String, CaseIterable, Identifiable {
         case general = "General"
         case meetings = "Meetings"
+        case models = "Models"
         case summaries = "Summaries"
         case licence = "Licence"
         case about = "About"
@@ -24,6 +25,7 @@ struct SettingsSheet: View {
             switch self {
             case .general: return "gearshape"
             case .meetings: return "calendar"
+            case .models: return "waveform"
             case .summaries: return "sparkles"
             case .licence: return "key"
             case .about: return "info.circle"
@@ -111,6 +113,7 @@ struct SettingsSheet: View {
                 case .general:
                     GeneralSettings(appearance: $appearance, onThemeChange: onThemeChange)
                 case .meetings: MeetingSettings()
+                case .models: ModelsPane()
                 case .summaries: SummarySettings()
                 case .licence: LicencePane()
                 case .about: AboutPane()

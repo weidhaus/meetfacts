@@ -7,9 +7,10 @@ import Foundation
 /// from GitHub. Apache-2.0 also requires stating whether a component was
 /// modified; none are, and it says so.
 ///
-/// The models are neither redistributed nor fetched by meetfacts: the user
-/// downloads them and imports them (`meetfacts models import`). That removes
-/// most redistribution obligations but not the attribution.
+/// The models are not redistributed by meetfacts: they come from their
+/// publisher, fetched only when the user asks (Settings › Models, or by hand
+/// and `meetfacts models import`). That removes most redistribution
+/// obligations but not the attribution.
 enum Notices {
     static let text = """
         meetfacts
@@ -45,10 +46,10 @@ enum Notices {
 
         Speech and speaker models
 
-        Not included with meetfacts and not downloaded by it. You download
-        them yourself from their publisher and import them with
-        `meetfacts models import`; meetfacts then reads its own copy on this
-        Mac. Run `meetfacts models guide` for the steps.
+        Not included with meetfacts. They are downloaded from their
+        publisher only when you ask — Settings › Models, or by hand and
+        `meetfacts models import` — and meetfacts then reads its own copy
+        on this Mac. Run `meetfacts models guide` for the steps.
 
         Parakeet TDT 0.6B v3 (Core ML) — CC BY 4.0
           NVIDIA, converted to Core ML by Fluid Inference.

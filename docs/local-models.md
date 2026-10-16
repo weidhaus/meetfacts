@@ -1,26 +1,41 @@
-# Setting up the speech models yourself
+# Setting up the speech models
 
 Meetfacts transcribes on your Mac with Core ML models. It **does not include
-them and does not download them**. You download them once, yourself, and import
-them. From then on Meetfacts reads its own copy and transcribes with no network
-at all.
+them, and downloads them only when you ask it to**. You install them once. From
+then on Meetfacts reads its own copy and transcribes with no network at all.
 
-`meetfacts models guide` prints a shorter version of this page, with the same
-commands.
+## The easy way: in the app
+
+Settings › Models lists each model, whether it is installed, and its licence.
+**Download** fetches exactly the files of the revision this version of
+Meetfacts recognises, from Hugging Face, checks every one against the hashes
+built into the app, and installs them — the same checks and copy as `import`
+below. Nothing is downloaded until you press it, and nothing is ever downloaded
+to repair or replace a model on its own. The same pane imports a folder you
+downloaded yourself, verifies what is installed, removes a model, and runs the
+offline test. While the speech model is missing, the menu bar offers *Set Up…*
+to get there.
+
+In Terminal, `meetfacts models download` does the same as the button.
+
+The rest of this page is the manual route, for when you would rather fetch the
+files yourself. `meetfacts models guide` prints a shorter version of it, with
+the same commands.
 
 ## Downloading is not loading
 
-Two different things happen, and only one of them is Meetfacts.
+Two different things happen.
 
-- **Downloading** is the step below where *you* fetch files from Hugging Face.
-  Your Mac makes that request, and Hugging Face sees it as it sees any other
-  download — your IP address, the time, what you asked for — under its own
-  terms and privacy policy. Doing it yourself means Meetfacts is not the one
-  making the request, and you choose when and from where. It does not mean
-  nobody processes anything: that request is still made, by you, to a company
-  based in the United States.
+- **Downloading** fetches the files from Hugging Face — by Meetfacts when you
+  press Download, or by you with the steps below. Either way your Mac makes the
+  request, and Hugging Face sees it as it sees any other download — your IP
+  address, the time, what was asked for — under its own terms and privacy
+  policy. Large files are sent from Hugging Face's download servers on another
+  host. Nothing about you, your recordings or your transcripts is part of the
+  request. Doing it yourself means you choose the tool, when and from where;
+  either way the request is made to a company based in the United States.
 - **Loading** is what Meetfacts does afterwards: it reads the copy it made at
-  import, from your disk. No request is made for it, by Meetfacts or by the
+  install, from your disk. No request is made for it, by Meetfacts or by the
   library it uses to run the models.
 
 ## What you need
@@ -201,14 +216,15 @@ says why, and leaves your recordings where they are.
 
 | Message | What it means | What to do |
 |---|---|---|
-| `… are not installed` | Nothing has been imported for that model. A folder placed in the models directory by hand does not count: only `import` installs. | Steps 1 and 3. |
+| `… are not installed` | Nothing has been installed for that model. A folder placed in the models directory by hand does not count: only Download or `import` installs. | Settings › Models › Download, or steps 1 and 3. |
 | `… are incomplete. Missing: …` | The download stopped early; the files named are not there. | Run the download again, then import again. |
 | `… is a link or not a plain file` | Downloaded without `--local-dir`, or the folder contains symlinks. | Download again with `--local-dir`. |
 | `… is empty — an interrupted download` | A file of zero bytes. | Download again. |
 | `… cannot be used: it is not JSON` | Something else was saved under that name — usually an error page. | Download again. |
 | `… it is the v2 vocabulary, so this is not parakeet-v3` | The folder mixes v2 and v3 files. | Download one repository into an empty folder. |
 | `these are not the files of … at revision …` | A damaged download, or a different revision. | Delete the folder and download again with `--revision`. |
-| `… have changed since they were imported` | The installed copy was altered, truncated or partly deleted. | `meetfacts models verify`, then import again. |
+| `… have changed since they were imported` | The installed copy was altered, truncated or partly deleted. | Verify in Settings › Models (or `meetfacts models verify`), then download or import again. |
+| `could not download … from Hugging Face` | The connection failed, Hugging Face refused a file, or a file arrived different from the pinned revision. | Try Download again. A model you already had is still in place. |
 | `… were imported as revision …, and this version of Meetfacts loads revision …` | The app was updated to a newer model revision. | Download the revision `meetfacts models guide` names, then import it. |
 | `… is a link to a folder` | The folder given to `import` is a symlink. | Give `import` the real folder. |
 | `could not copy … Nothing was installed or replaced` | The copy or the final move failed. A model you already had is still in place. | Fix what the message names (disk space, permissions), then import again. |

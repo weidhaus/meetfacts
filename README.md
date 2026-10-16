@@ -72,25 +72,28 @@ Built in and on-device. The default engine is **Parakeet TDT 0.6B v3**
 Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Set
 `"engine": "parakeet-v2"` in config for the English-only v2 model.
 
-**Meetfacts does not include the models and does not download them.** You
-download them once yourself and import them:
+**Meetfacts does not include the models, and downloads them only when you ask.**
+Settings › Models in the app downloads each one at the revision Meetfacts
+recognises, checks it and installs it. The same from Terminal:
 
 ```sh
-meetfacts models guide                 # the steps, with the exact download commands
-meetfacts models import <folder>       # check a downloaded folder and copy it in
+meetfacts models download              # what Download in Settings › Models does
+meetfacts models guide                 # the steps for downloading them yourself instead
+meetfacts models import <folder>       # check a folder you downloaded and copy it in
 meetfacts models status                # what is installed
 meetfacts models check                 # transcribe a spoken test sentence, network off
 ```
 
 [docs/local-models.md](docs/local-models.md) is the same guide at more length.
-Until the speech model is imported, recordings are still made and kept; they
-are transcribed the next time meetfacts starts after the import. A missing,
+Until the speech model is installed, recordings are still made and kept; they
+are transcribed as soon as it is installed from Settings › Models, or the next
+time meetfacts starts after an import in Terminal. A missing,
 incomplete or altered model is reported with what to do about it — meetfacts
 never fetches a replacement. `meetfacts doctor` says whether the models are
 installed, so you find out before an important meeting rather than after.
 
 The system track is also speaker-diarized (FluidAudio's offline pipeline; its
-models are imported the same way and are optional), so multi-party calls come
+models are installed the same way and are optional), so multi-party calls come
 out as `them 1`,
 `them 2`, … instead of one undifferentiated `them`. Name a voice once —
 `meetfacts speakers name "them 2" "Andres"` — and the transcript is rewritten
@@ -184,8 +187,8 @@ meetfacts install --uninstall
 
 ## Credits
 
-Models are not redistributed here and are not downloaded by meetfacts; the user
-downloads and imports them ([docs/local-models.md](docs/local-models.md)). Parakeet TDT 0.6B (v2/v3) is by **NVIDIA**, used under
+Models are not redistributed here; they are downloaded from their publisher
+only when the user asks ([docs/local-models.md](docs/local-models.md)). Parakeet TDT 0.6B (v2/v3) is by **NVIDIA**, used under
 [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). Speaker diarization
 derives from **pyannote** `speaker-diarization-community-1` (segmentation by
 Plaquet & Bredin; WeSpeaker embeddings by Wang et al.), also CC-BY-4.0. Both

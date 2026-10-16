@@ -86,8 +86,8 @@ enum DoctorReport {
     }
 
     /// Never discover a missing model after an important meeting: report
-    /// whether the speech model has been imported. Meetfacts does not
-    /// download it, so "missing" here stays missing until somebody acts.
+    /// whether the speech model has been installed. Meetfacts downloads it
+    /// only when asked, so "missing" here stays missing until somebody acts.
     static func checkTranscription(store: LocalModelStore = .standard) -> Check {
         guard Config.transcriptionEnabled() else {
             return Check(
@@ -116,8 +116,7 @@ enum DoctorReport {
             return Check(
                 name: name,
                 status: .warn("\(model.title) not installed (\(model.approximateSize))"),
-                remediation: "Meetfacts does not download models — run `meetfacts models guide`, "
-                    + "then `meetfacts models import <folder>`"
+                remediation: "Settings › Models in Meetfacts, or `meetfacts models download`"
             )
         } catch {
             return Check(

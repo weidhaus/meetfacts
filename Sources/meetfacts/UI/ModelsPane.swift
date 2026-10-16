@@ -1,0 +1,337 @@
+import AppKit
+import SwiftUI
+
+/// What Settings › Models starts: downloads, imports, checks and removals.
+///
+/// Owned by the app rather than by the sheet, so a download keeps going —
+/// and keeps its progress bar — when Settings is closed and opened again,
+/// and a second press cannot start a second copy of the same download.
+@MainActor
+@Observable
+final class ModelInstaller {
+    static let shared = ModelInstaller()
+
+    struct Message {
+        let text: String
+        let isProblem: Bool
+    }
+
+    /// Told after a model is installed, so recordings that were waiting for
+    /// it are transcribed now rather than at the next launch.
+    @ObservationIgnored var onInstalled: () -> Void = {}
+
+    private(set) var received: [LocalModel: Int64] = [:]
+    private(set) var busy: Set<LocalModel> = []
+    private(set) var messages: [LocalModel: Message] = [:]
+    private(set) var testLines: [String] = []
+    private(set) var testing = false
+    /// Bumped whenever the files on disk may have changed, so rows re-read them.
+    private(set) var generation = 0
+    @ObservationIgnored private var downloads: [LocalModel: Task<Result<String?, Error>, Never>] = [:]
+
+    private let store = LocalModelStore.standard
+
+    func isDownloading(_ model: LocalModel) -> Bool { received[model] != nil }
+
+    func download(_ model: LocalModel) {
+        guard downloads[model] == nil else { return }
+        messages[model] = nil
+        received[model] = 0
+        let store = store
+        // Detached, and kept: cancelling a task does not reach a detached
+        // one started inside it, so this is the one Cancel has to cancel.
+        let work = Task.detached { () -> Result<String?, Error> in
+            do {
+                try await LocalModelDownload().install(model, into: store) { got, _ in
+                    Task { @MainActor in ModelInstaller.shared.advance(model, to: got) }
+                }
+                return .success(nil)
+            } catch {
+                return .failure(error)
+            }
+        }
+        downloads[model] = work
+        Task {
+            let outcome = await work.value
+            downloads[model] = nil
+            received[model] = nil
+            finish(model, outcome, cancelled: "Download cancelled. Nothing was installed.")
+        }
+    }
+
+    func cancel(_ model: LocalModel) {
+        downloads[model]?.cancel()
+    }
+
+    /// Progress arrives far more often than a bar can show; a megabyte at a
+    /// time is plenty.
+    private func advance(_ model: LocalModel, to got: Int64) {
+        guard let shown = received[model], got - shown >= 1 << 20 else { return }
+        received[model] = got
+    }
+
+    func importFolder(_ folder: URL, as model: LocalModel) {
+        let store = store
+        run(model) {
+            try store.importModel(from: folder, as: model)
+            return nil
+        }
+    }
+
+    func verify(_ model: LocalModel) {
+        let store = store
+        run(model) {
+            let receipt = try store.verify(model)
+            return "Checked: all \(receipt.files.count) files are unchanged since they were installed."
+        }
+    }
+
+    func remove(_ model: LocalModel) {
+        let store = store
+        run(model) {
+            try store.remove(model)
+            return "Removed."
+        }
+    }
+
+    /// The same check as `meetfacts models check`: the macOS voice reads a
+    /// sentence, and the installed models transcribe it.
+    func runTest() {
+        guard !testing else { return }
+        testing = true
+        testLines = []
+        Task {
+            let outcome: Result<[String], Error> = await Task.detached {
+                do {
+                    let clip = try ModelsCommand.Check.spoken()
+                    defer { try? FileManager.default.removeItem(at: clip) }
+                    return .success(try await ModelsCommand.Check.exercise(clip))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            testing = false
+            switch outcome {
+            case .success(let lines): testLines = lines
+            case .failure(let error): testLines = ["✗ " + Self.sentence(error)]
+            }
+        }
+    }
+
+    /// `work` answers what to say, or nil for "installed".
+    private func run(_ model: LocalModel, _ work: @escaping @Sendable () throws -> String?) {
+        guard !busy.contains(model), downloads[model] == nil else { return }
+        busy.insert(model)
+        messages[model] = nil
+        Task {
+            let outcome: Result<String?, Error> = await Task.detached {
+                Result { try work() }
+            }.value
+            busy.remove(model)
+            finish(model, outcome, cancelled: nil)
+        }
+    }
+
+    private func finish(_ model: LocalModel, _ outcome: Result<String?, Error>, cancelled: String?) {
+        generation += 1
+        switch outcome {
+        case .success(let said?):
+            messages[model] = Message(text: said, isProblem: false)
+        case .success(nil):
+            messages[model] = Message(text: "Installed. Every file matches the pinned revision.", isProblem: false)
+            onInstalled()
+        case .failure(let error) where error is CancellationError:
+            messages[model] = cancelled.map { Message(text: $0, isProblem: false) }
+        case .failure(let error):
+            messages[model] = Message(text: Self.sentence(error), isProblem: true)
+        }
+    }
+
+    /// The store's messages start in lower case, to follow "✗ name:" in Terminal.
+    static func sentence(_ error: Error) -> String {
+        let text = "\(error)"
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+}
+
+/// Settings › Models: which speech and speaker models are installed, and
+/// the buttons that install, check and remove them — what `meetfacts models`
+/// does in Terminal.
+struct ModelsPane: View {
+    private var installer: ModelInstaller { .shared }
+    @State private var engine = Config.transcriptionEngine()
+    @State private var diarization = Config.diarizationEnabled()
+    @State private var removing: LocalModel?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xl) {
+            Text("Meetfacts transcribes on this Mac with these models. They are not included with it, and nothing is downloaded until you press Download. Download fetches the exact files this version of Meetfacts checks against from Hugging Face; after that, transcribing needs no network at all.")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            SettingsSection(title: "Speech") {
+                Picker("Speech model", selection: $engine) {
+                    Text("Parakeet v3 — 25 European languages").tag("parakeet")
+                    Text("Parakeet v2 — English only").tag("parakeet-v2")
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                .onChange(of: engine) {
+                    try? Config.setTranscription("engine", to: engine)
+                }
+                note("Only the one chosen here is needed.")
+                Divider().overlay(Studio.lineSubtle)
+                row(.parakeetV3)
+                Divider().overlay(Studio.lineSubtle)
+                row(.parakeetV2)
+            }
+
+            SettingsSection(title: "Speakers") {
+                Toggle("Tell the voices on the other side of a call apart", isOn: $diarization)
+                    .onChange(of: diarization) {
+                        try? Config.setTranscription("diarization", to: diarization)
+                    }
+                note("Optional. They are labelled them 1, them 2, … Without these models every remote voice is “them”.")
+                Divider().overlay(Studio.lineSubtle)
+                row(.diarization)
+            }
+
+            SettingsSection(
+                title: "Offline test",
+                note: "Speaks a sentence with the macOS voice, transcribes it, and runs the speaker models over it. Turn Wi-Fi off first to see that nothing needs the network. No recording of yours is used."
+            ) {
+                HStack(spacing: Studio.Space.s) {
+                    Button("Run Test") { installer.runTest() }
+                        .disabled(installer.testing)
+                    if installer.testing { ProgressView().controlSize(.small) }
+                }
+                ForEach(installer.testLines, id: \.self) { line in
+                    Text(line)
+                        .font(.system(size: 12))
+                        .foregroundStyle(line.hasPrefix("✗") ? Studio.errorInk : Studio.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+
+            Text("When you press Download, your Mac asks Hugging Face for the files, and Hugging Face sees that request — your IP address and which files — under its own terms and privacy policy. Nothing about you, your recordings or your transcripts is sent. Each model’s licence is on its page; attribution is under About › Acknowledgements.")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .confirmationDialog(
+            "Remove the \(removing?.title ?? "models")?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
+        ) {
+            Button("Remove", role: .destructive) {
+                if let removing { installer.remove(removing) }
+            }
+        } message: {
+            Text("Transcription needs them; you can download them again.")
+        }
+    }
+
+    private static func name(_ model: LocalModel) -> String {
+        switch model {
+        case .parakeetV3: return "Parakeet TDT 0.6B v3"
+        case .parakeetV2: return "Parakeet TDT 0.6B v2"
+        case .diarization: return "Speaker diarization"
+        }
+    }
+
+    /// Installed or not, and in what words — from the receipt and the file
+    /// sizes, which is cheap enough to read on every draw.
+    private static func state(_ model: LocalModel) -> (installed: Bool, text: String) {
+        do {
+            let receipt = try LocalModelStore.standard.ready(model)
+            return (true, receipt.revision.map { "Installed · revision \($0.prefix(12))" } ?? "Installed · unpinned files")
+        } catch LocalModelProblem.notInstalled {
+            return (false, "Not installed")
+        } catch LocalModelProblem.missing {
+            return (false, "Incomplete")
+        } catch LocalModelProblem.changedSinceImport {
+            return (false, "Changed since it was installed")
+        } catch {
+            return (false, "Damaged")
+        }
+    }
+
+    private static func megabytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    @ViewBuilder
+    private func row(_ model: LocalModel) -> some View {
+        let _ = installer.generation
+        let state = Self.state(model)
+        let total = LocalModelDownload.size(of: model)
+        HStack(alignment: .top, spacing: Studio.Space.m) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(Self.name(model))
+                    .font(.system(size: 13))
+                    .foregroundStyle(Studio.textPrimary)
+                HStack(spacing: 4) {
+                    Text("\(state.text) ·")
+                    Link("CC BY 4.0", destination: URL(string: "https://huggingface.co/\(model.repository)")!)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+                if let got = installer.received[model] {
+                    ProgressView(value: Double(got), total: Double(total))
+                    Text("\(Self.megabytes(got)) of \(Self.megabytes(total))")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Studio.textSecondary)
+                }
+                if let message = installer.messages[model] {
+                    Text(message.text)
+                        .font(.system(size: 12))
+                        .foregroundStyle(message.isProblem ? Studio.errorInk : Studio.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: Studio.Space.s)
+            if installer.isDownloading(model) {
+                Button("Cancel") { installer.cancel(model) }
+            } else if installer.busy.contains(model) {
+                ProgressView().controlSize(.small)
+            } else {
+                if state.installed {
+                    Button("Verify") { installer.verify(model) }
+                } else {
+                    Button("Download (\(model.approximateSize.replacingOccurrences(of: "~", with: "")))") {
+                        installer.download(model)
+                    }
+                }
+                Menu {
+                    Button("Import Folder…") { chooseFolder(for: model) }
+                    if state.installed {
+                        Button("Download Again") { installer.download(model) }
+                    }
+                    Button("Remove…") { removing = model }
+                        .disabled(state.text == "Not installed")
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("More for \(Self.name(model))")
+            }
+        }
+    }
+
+    /// For a folder downloaded some other way, as `meetfacts models import` takes it.
+    private func chooseFolder(for model: LocalModel) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the folder the \(Self.name(model)) files were downloaded to (\(model.folder))."
+        panel.prompt = "Import"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        installer.importFolder(url, as: model)
+    }
+}

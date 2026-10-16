@@ -29,17 +29,27 @@ enum LocalModelGuide {
 
     static var text: String {
         """
-        Meetfacts speech models — setting them up yourself
+        Meetfacts speech models — setting them up
 
         Meetfacts transcribes on this Mac with Core ML models. It does not
-        include them and it does not download them. You download them once,
-        yourself, and import them; from then on Meetfacts reads its own copy
-        and transcribes with no network at all.
+        include them, and it downloads them only when you ask it to. You
+        install them once; from then on Meetfacts reads its own copy and
+        transcribes with no network at all.
 
-        Downloading and loading are two different things. The download below
-        is yours: your Mac asks Hugging Face for the files, and Hugging Face
-        sees that request as it sees any other, under its own terms and
-        privacy policy. Loading is what Meetfacts does afterwards, from disk.
+        The easy way is in the app: Settings › Models, then Download. In
+        Terminal the same thing is
+
+            meetfacts models download
+
+        Either fetches exactly the files of the revision this version of
+        Meetfacts recognises, checks every one, and installs them. The steps
+        below do it by hand instead, with the Hugging Face CLI.
+
+        Downloading and loading are two different things. A download, by
+        Meetfacts or by you, is your Mac asking Hugging Face for the files.
+        Hugging Face sees that request as it sees any other, and handles it
+        under its own terms and privacy policy. Loading is what Meetfacts
+        does afterwards, from disk.
 
         1. Decide what you need
 
@@ -47,7 +57,7 @@ enum LocalModelGuide {
              \(LocalModel.parakeetV3.repository)   CC BY 4.0, \(LocalModel.parakeetV3.approximateSize)
                25 European languages. The default.
              \(LocalModel.parakeetV2.repository)   CC BY 4.0, \(LocalModel.parakeetV2.approximateSize)
-               English only. Used when the config says "engine": "parakeet-v2".
+               English only. Chosen in Settings › Models, or "engine": "parakeet-v2".
            Speakers, optional:
              \(LocalModel.diarization.repository)   CC BY 4.0 for the files used, \(LocalModel.diarization.approximateSize)
                Labels the other side of a call as them 1, them 2, … Without
@@ -57,7 +67,7 @@ enum LocalModelGuide {
            before you download. Attribution is under Settings › Acknowledgements
            in Meetfacts.
 
-        2. Download and import the speech model
+        2. Download and import the speech model by hand
 
            With the Hugging Face CLI (https://huggingface.co/docs/huggingface_hub/guides/cli):
 
@@ -67,7 +77,7 @@ enum LocalModelGuide {
            recognises. `--local-dir` matters: without it the folder holds
            links into a cache, and Meetfacts copies real files only.
 
-        3. Download and import the speaker models (optional)
+        3. Download and import the speaker models by hand (optional)
 
         \(block(for: .diarization))
 
@@ -108,9 +118,10 @@ enum LocalModelGuide {
 
         If something is refused
 
-           "not installed"        Nothing has been imported. Steps 2 and 3.
-           "incomplete"           The download stopped early. Run it
-                                  again, then import again.
+           "not installed"        Nothing has been installed. Settings ›
+                                  Models, or steps 2 and 3.
+           "incomplete"           The download stopped early. Download
+                                  again.
            "a link or not a plain file"
                                   Downloaded without --local-dir. Step 2.
            "not the files of … at revision …"
@@ -118,11 +129,12 @@ enum LocalModelGuide {
                                   Delete the folder and download again.
            "changed since they were imported" / "would not load"
                                   The installed copy was altered or damaged.
-                                  `meetfacts models verify`, then import again.
+                                  `meetfacts models verify`, then download
+                                  again.
 
-           Meetfacts never repairs any of these by downloading. To remove a
-           model, delete its folder in
-           ~/Library/Application Support/Meetfacts/Models.
+           Meetfacts never repairs any of these by downloading on its own.
+           To remove a model, use Remove in Settings › Models, or delete its
+           folder in ~/Library/Application Support/Meetfacts/Models.
 
         Summaries are a separate thing
 
