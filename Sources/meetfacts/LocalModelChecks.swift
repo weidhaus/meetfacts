@@ -95,9 +95,9 @@ enum LocalModelChecks {
                      "\(model.rawValue): an empty store is 'not installed'")
         }
         let said = "\(LocalModelProblem.notInstalled(.parakeetV3))"
-        c.expect(said.contains("does not download") && said.contains("meetfacts models import")
+        c.expect(said.contains("only downloads models when you ask") && said.contains("Settings › Models")
                      && said.contains("recording is kept"), true,
-                 "'not installed' says nothing is downloaded, what to run, and that the recording is kept")
+                 "'not installed' says nothing downloads unasked, where to install, and that the recording is kept")
 
         // Files that look complete but that `import` did not put there: an
         // old cache, or something dropped in by hand.
@@ -471,6 +471,64 @@ enum LocalModelChecks {
         c.expect(contents(plain.root), [folder], "and the file is gone, with nothing set aside")
     }
 
+    /// Settings › Models' Download and Remove, against a listener on
+    /// loopback instead of Hugging Face: what is asked for, and that every
+    /// way a download can go wrong installs nothing and leaves nothing.
+    /// The real download is not run here — `selftest` needs no network.
+    static func download(_ c: Checks) {
+        print("\nLocalModelDownload")
+        let model = LocalModel.diarization
+        let first = model.pin.files[0]
+        c.expect(
+            LocalModelDownload().url(of: model, first.path).absoluteString,
+            "https://huggingface.co/\(model.repository)/resolve/\(model.pin.revision)/\(first.path)",
+            "a file is asked for at the pinned revision, by path, over https")
+        c.expect(LocalModelDownload.size(of: .parakeetV3) > 450_000_000, true,
+                 "the size shown for the speech model is its pinned files' total")
+
+        guard let server = LoopbackHTTP.start(answering: LoopbackHTTP.Reply(status: 404)) else {
+            c.expect(false, true, "a loopback listener could be opened")
+            return
+        }
+        defer { server.stop() }
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("meetfacts-download-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        let store = LocalModelStore(root: tmp)
+        let loopback = LocalModelDownload(base: URL(string: server.base)!)
+        func attempt() -> Error? {
+            do {
+                try runBlocking { try await loopback.install(model, into: store) }
+                return nil
+            } catch {
+                return error
+            }
+        }
+        func refused(_ said: String, _ label: String) {
+            let error = attempt()
+            c.expect(error.map { "\($0)".contains(said) } ?? false, true, label)
+            c.expect(problem { try store.ready(model) }, .notInstalled(model), "\(label): nothing is installed")
+            c.expect(contents(tmp), [], "\(label): no download folder is left behind")
+        }
+
+        refused("HTTP 404", "a file the server does not have stops the download")
+        c.expect(server.taken().first?.path, "/\(model.repository)/resolve/\(model.pin.revision)/\(first.path)",
+                 "the listener was asked for the first pinned file")
+        server.plan(LoopbackHTTP.Reply(status: 200, body: String(repeating: "x", count: Int(first.size) + 1)))
+        refused("sent more than", "a file larger than the pinned one is refused")
+        server.plan(LoopbackHTTP.Reply(status: 200, body: "{}"))
+        refused("cannot be used", "files that are not the model's are checked by the import, and refused")
+
+        // Remove: put a model in, take it out.
+        let folder = synthetic(model, in: tmp.deletingLastPathComponent())
+        defer { try? fm.removeItem(at: folder) }
+        c.expect(problem { try store.importModel(from: folder, allowUnpinned: true) }, nil, "a model to remove")
+        c.expect(problem { try store.remove(model) }, nil, "remove succeeds")
+        c.expect(problem { try store.ready(model) }, .notInstalled(model), "and the model is not installed")
+        c.expect(contents(tmp), [], "with nothing set aside")
+        c.expect(problem { try store.remove(model) }, nil, "removing what is not there is not an error")
+    }
+
     /// The instructions have to name what `import` checks against, and must
     /// not promise what the app no longer does.
     static func guide(_ c: Checks) {
@@ -489,7 +547,8 @@ enum LocalModelChecks {
             c.expect(text.contains("meetfacts models import ~/Downloads/\(model.folder)"), true,
                      "\(model.rawValue): the guide says how to import it")
         }
-        c.expect(text.contains("does not download them"), true, "the guide says Meetfacts does not download models")
+        c.expect(text.contains("downloads them only when you ask it to") && text.contains("meetfacts models download"),
+                 true, "the guide says Meetfacts downloads models only when asked, and how")
         c.expect(text.contains("Hugging Face") && text.contains("under its own terms and"), true,
                  "the guide says the download is the person's own request to Hugging Face")
         c.expect(text.contains("meetfacts models check") && text.contains("Turn Wi-Fi off"), true,

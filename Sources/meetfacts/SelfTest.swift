@@ -100,6 +100,7 @@ struct SelfTest: ParsableCommand {
             ("omlxPermissionLifetime", omlxPermissionLifetime),
             ("localModels", LocalModelChecks.store),
             ("localModelGuide", LocalModelChecks.guide),
+            ("localModelDownload", LocalModelChecks.download),
             ("modelFetch", ModelFetchChecks.noFetch),
         ]
     }

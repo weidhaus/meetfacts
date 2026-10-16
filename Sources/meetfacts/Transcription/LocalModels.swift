@@ -2,13 +2,14 @@ import CryptoKit
 import Foundation
 
 /// The speech and speaker models Meetfacts loads, and where it loads them
-/// from: a folder of its own that only `meetfacts models import` writes to.
+/// from: a folder of its own that only `importModel` writes to.
 ///
 /// Meetfacts used to let FluidAudio fetch these from Hugging Face the first
-/// time they were needed. It no longer fetches them at all (WEI-410). The
-/// person downloads the files themselves, points `meetfacts models import` at
-/// the folder, and from then on the app reads its own copy and nothing else.
-/// A model that is missing, half-copied or altered is an error with
+/// time they were needed. It no longer does (WEI-410). The person either
+/// presses Download in Settings › Models (`LocalModelDownload`), or
+/// downloads the files themselves and imports the folder; both end in
+/// `importModel`, and from then on the app reads its own copy and nothing
+/// else. A model that is missing, half-copied or altered is an error with
 /// instructions attached, never a reason to go and get another one.
 ///
 /// Nothing in this file touches the network, FluidAudio or Core ML, which is
@@ -132,15 +133,16 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
     case copyFailed(LocalModel, String)
     case setAside(LocalModel, String, String)
     case loadFailed(LocalModel, String)
+    case downloadFailed(LocalModel, String)
 
-    static let guide = "Run `meetfacts models guide` for the steps."
+    /// Where the person goes next, in the app or in Terminal.
+    static let guide = "Download them in Meetfacts under Settings › Models, or run `meetfacts models guide` for the steps."
 
     var description: String {
         switch self {
         case .notInstalled(let model):
-            return "the \(model.title) are not installed. Meetfacts does not download models; "
-                + "you download them and run `meetfacts models import <folder>`. \(Self.guide) "
-                + "Your recording is kept and is transcribed once the models are there."
+            return "the \(model.title) are not installed. Meetfacts only downloads models when you ask it to. "
+                + "\(Self.guide) Your recording is kept and is transcribed once the models are there."
         case .notAFolder(let path):
             return "\(path) is not a folder. Give `meetfacts models import` the folder the model files are in."
         case .linkedFolder(let path):
@@ -169,20 +171,24 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
                 + "files Meetfacts cannot vouch for."
         case .changedSinceImport(let model, let paths):
             return "the installed \(model.title) have changed since they were imported "
-                + "(\(paths.joined(separator: ", "))). Import them again: `meetfacts models import <folder>`."
+                + "(\(paths.joined(separator: ", "))). Download or import them again. \(Self.guide)"
         case .anotherRevision(let model, let revision):
             return "the installed \(model.title) were imported as revision \(revision.prefix(12)), and this "
                 + "version of Meetfacts loads revision \(model.pin.revision.prefix(12)). Download that "
-                + "revision and import it. \(Self.guide)"
+                + "revision again. \(Self.guide)"
         case .copyFailed(let model, let why):
             return "could not copy the \(model.title): \(why). Nothing was installed or replaced."
         case .setAside(let model, let path, let why):
             return "could not replace the \(model.title): \(why). The copy that was installed could not be "
-                + "put back and is now in \(path), so the models count as not installed. Import them again; "
+                + "put back and is now in \(path), so the models count as not installed. Install them again; "
                 + "after that the set-aside folder can be deleted."
         case .loadFailed(let model, let why):
             return "the installed \(model.title) would not load: \(why). Meetfacts will not fetch "
-                + "replacements. Run `meetfacts models verify`, and import the models again if it reports damage."
+                + "replacements on its own. Verify them under Settings › Models (or `meetfacts models verify`), "
+                + "and download them again if it reports damage."
+        case .downloadFailed(let model, let why):
+            return "could not download the \(model.title) from Hugging Face: \(why). "
+                + "Nothing was installed or replaced."
         }
     }
 }
@@ -531,6 +537,22 @@ struct LocalModelStore: Sendable {
             throw LocalModelProblem.copyFailed(model, Self.reason(moved))
         }
         try? FileManager.default.removeItem(at: aside)
+    }
+
+    /// Delete an installed model, under the import lock so it cannot land
+    /// in the middle of an import's swap. Moved aside in one step first, so
+    /// a delete that stops halfway leaves "not installed", not a model with
+    /// some of its files gone.
+    func remove(_ model: LocalModel) throws {
+        guard let lock = HeldFolder(root), lock.lock() else { return }
+        defer { lock.unlock() }
+        let aside = root.appendingPathComponent(".removed-\(UUID().uuidString)", isDirectory: true)
+        guard Foundation.rename(directory(for: model).path, aside.path) == 0 else {
+            let code = errno
+            if code == ENOENT { return }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        try FileManager.default.removeItem(at: aside)
     }
 
     // MARK: - Is it still what was imported

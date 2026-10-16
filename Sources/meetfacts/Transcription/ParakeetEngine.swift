@@ -4,7 +4,7 @@ import Foundation
 
 /// Parakeet TDT 0.6B via FluidAudio's Core ML port — v3 (multilingual) by
 /// default, v2 (English-only) via config. The models are loaded from
-/// Meetfacts' own model folder, which only `meetfacts models import` fills
+/// Meetfacts' own model folder, which only an install (`importModel`) fills
 /// (see LocalModels.swift); this engine never fetches them, and a model that
 /// is absent or damaged is an error for the person to act on. Transcription
 /// runs entirely on-device at roughly 20 seconds per hour of audio on Apple

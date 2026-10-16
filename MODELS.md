@@ -1,11 +1,13 @@
 # Model weights
 
-Meetfacts **does not redistribute model weights and does not download them**.
-The user downloads them from the publisher, under their own control, and
-imports them with `meetfacts models import` (WEI-410; steps in
-[docs/local-models.md](docs/local-models.md)). This file records what those
-weights are licensed under, because "the user downloads it" shrinks the
-question to *"is commercial use permitted"* — it does not remove it.
+Meetfacts **does not redistribute model weights**. They come from the
+publisher, at the user's request: Download in Settings › Models (or
+`meetfacts models download`) fetches the pinned revision from Hugging Face, or
+the user fetches it themselves and runs `meetfacts models import` (WEI-410;
+steps in [docs/local-models.md](docs/local-models.md)). Nothing is downloaded
+without that request. This file records what those weights are licensed under,
+because "fetched from the publisher at the user's request" shrinks the question
+to *"is commercial use permitted"* — it does not remove it.
 
 Licences verified 2026-09-04; revisions and the diarization licence scope
 re-read 2026-10-13. Re-check before any release that changes the model set.

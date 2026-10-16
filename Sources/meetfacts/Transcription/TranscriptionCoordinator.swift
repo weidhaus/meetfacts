@@ -11,18 +11,20 @@ import Foundation
 actor TranscriptionCoordinator {
     enum Status: Sendable {
         case idle
-        /// The speech model is being loaded from the imported copy. Nothing
-        /// is fetched: Meetfacts does not download models (WEI-410).
+        /// The speech model is being loaded from the installed copy. Nothing
+        /// is fetched: a load never downloads (WEI-410).
         case preparingModel
         case transcribing(session: String, queued: Int)
         case failed(session: String)
         /// Transcription stopped because the models are not installed, or
         /// are damaged. Its own case because the remedy is the person's —
-        /// import the models — and "failed, see the log" would hide that.
+        /// install the models — and "failed, see the log" would hide that.
         case modelsNeeded(session: String)
     }
 
     private var queue: [URL] = []
+    /// The session being transcribed right now, which is no longer in `queue`.
+    private var current: URL?
     private var draining = false
     private var engine: TranscriptionEngine?
     private var diarizer: SpeakerDiarizer?
@@ -72,7 +74,7 @@ actor TranscriptionCoordinator {
                     && !fm.fileExists(atPath: $0.appendingPathComponent("transcript.json").path)
             }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        for dir in pending where !queue.contains(dir) {
+        for dir in pending where !queue.contains(dir) && dir != current {
             queue.append(dir)
         }
         if !pending.isEmpty {
@@ -158,6 +160,8 @@ actor TranscriptionCoordinator {
     private func drain() async {
         while !queue.isEmpty {
             let dir = queue.removeFirst()
+            current = dir
+            defer { current = nil }
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 try await transcribe(dir)
@@ -169,7 +173,8 @@ actor TranscriptionCoordinator {
             } catch let problem as LocalModelProblem {
                 // The recording stays exactly where it is. With no
                 // transcript beside it, `resumePending` picks it up again the
-                // next time Meetfacts starts — after the models are imported.
+                // next time Meetfacts starts, or as soon as Settings › Models
+                // installs them.
                 log(dir, "not transcribed: \(problem)")
                 lastFailure = dir.lastPathComponent
                 // Once per batch: every recording waiting behind this one
@@ -177,8 +182,8 @@ actor TranscriptionCoordinator {
                 if !lastFailureWasModels {
                     notifyUser(
                         title: "Meetfacts — speech models needed",
-                        body: "Recording kept, not transcribed. Meetfacts does not download models: "
-                            + "run `meetfacts models guide` in Terminal."
+                        body: "Recording kept, not transcribed. Install the models under "
+                            + "Settings › Models; it is transcribed once they are there."
                     )
                 }
                 lastFailureWasModels = true

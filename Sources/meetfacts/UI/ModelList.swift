@@ -65,8 +65,8 @@ struct ModelList: View {
                     .foregroundStyle(Studio.errorInk)
             }
             Text(onThisMac
-                ? "Nothing downloads on its own, and nothing is uploaded at all. This is for summaries only: transcription uses the speech models you import with `meetfacts models import`."
-                : "Nothing downloads on its own. The transcript text is sent to the server you named. This is for summaries only: transcription uses the speech models you import with `meetfacts models import`.")
+                ? "Nothing downloads on its own, and nothing is uploaded at all. This is for summaries only: transcription uses the speech models under Settings › Models."
+                : "Nothing downloads on its own. The transcript text is sent to the server you named. This is for summaries only: transcription uses the speech models under Settings › Models.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
         }

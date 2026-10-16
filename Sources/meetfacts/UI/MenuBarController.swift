@@ -33,6 +33,9 @@ final class MenuBarController: NSObject {
     private let notificationsItem: NSMenuItem
     private let problemItem: NSMenuItem
     private let updateItem: NSMenuItem
+    /// Shown while the speech model the config uses is not installed, so the
+    /// way to install it is one click from where you start a recording.
+    private let modelsItem: NSMenuItem
 
     var onToggle: (() -> Void)?
     private var problemSettingsURL: String?
@@ -104,6 +107,13 @@ final class MenuBarController: NSObject {
         )
         problemItem.isHidden = true
 
+        modelsItem = NSMenuItem(
+            title: "⚠ Speech models not installed — Set Up…",
+            action: #selector(modelsClicked),
+            keyEquivalent: ""
+        )
+        modelsItem.isHidden = true
+
         updateItem = NSMenuItem(
             title: "",
             action: #selector(checkForUpdatesClicked),
@@ -139,6 +149,7 @@ final class MenuBarController: NSObject {
         menu.addItem(calendarItem)
         menu.addItem(notificationsItem)
         menu.addItem(problemItem)
+        menu.addItem(modelsItem)
 
         menu.addItem(.separator())
 
@@ -172,7 +183,9 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, calendarItem, notificationsItem, problemItem, updateItem, sessions, settings, quit] {
+        for item in [
+            toggleItem, calendarItem, notificationsItem, problemItem, modelsItem, updateItem, sessions, settings, quit,
+        ] {
             item.target = self
         }
 
@@ -324,6 +337,14 @@ final class MenuBarController: NSObject {
 
     @objc private func settingsClicked() {
         SessionsWindowController.shared.show(settings: true)
+    }
+
+    func setModelsNeeded(_ needed: Bool) {
+        modelsItem.isHidden = !needed
+    }
+
+    @objc private func modelsClicked() {
+        SessionsWindowController.shared.show(settings: true, tab: .models)
     }
 
     @objc private func quitClicked() { onQuit?() }

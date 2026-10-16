@@ -58,7 +58,7 @@ enum Config {
 
     /// Whether the system track is speaker-diarized after transcription so
     /// "them" becomes per-voice labels (or known names). Default on; needs
-    /// the diarization models imported with `meetfacts models import`, and
+    /// the diarization models installed (Settings › Models), and
     /// falls back to the plain "them" label without them.
     static func diarizationEnabled() -> Bool {
         transcription()?["diarization"] as? Bool ?? true
@@ -245,6 +245,13 @@ enum Config {
         let data = try JSONSerialization.data(
             withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: path, options: .atomic)
+    }
+
+    /// Write one key inside "transcription", keeping the rest of it.
+    static func setTranscription(_ key: String, to value: Any) throws {
+        var section = transcription() ?? [:]
+        section[key] = value
+        try set("transcription", to: section)
     }
 
     private static func transcription() -> [String: Any]? {
