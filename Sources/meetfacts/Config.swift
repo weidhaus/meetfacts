@@ -122,6 +122,9 @@ enum Config {
     /// UI, so a choice made during a trial is still there afterwards.
     static func calendarEnabled() -> Bool { load()?["calendar_enabled"] as? Bool ?? false }
 
+    /// Whether the welcome window has been shown (`OnboardingWindow`).
+    static func onboarded() -> Bool { load()?["onboarded"] as? Bool ?? false }
+
     /// Whether calendar lookup actually runs. Pro, and gated in one place so
     /// no caller has to remember to ask.
     static func calendarActive() -> Bool { calendarEnabled() && LicenceStore.allowsPro }
