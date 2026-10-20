@@ -535,6 +535,7 @@ final class AppController {
         menuBar.update(recording: false, elapsed: nil)
         refreshProblem()
         refreshModels()
+        OnboardingWindow.shared.showIfNeeded()
 
         // The notification's Start Recording button lands here.
         Notifications.onAction { [weak self] identifier in
