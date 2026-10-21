@@ -56,3 +56,26 @@ jobs:
           fi
           grep -q "meetfacts up" smoke.log || { echo "::error::daemon never reached its run loop"; exit 1; }
           echo "startup ok (exit $CODE)"
+
+      # WEI-352: `make test` exercises BundleCommand.releaseBlocker directly,
+      # but nothing permanent proved the `bundle` subcommand still calls it —
+      # a passing self-test beside unproven runtime wiring is how WEI-88
+      # shipped with its own bug live. Same shape as the daemon smoke above.
+      # The blocker is behind `#if !DEBUG`, so only a release build reaches it,
+      # and `--identity -` can never be notarized — so a correctly wired
+      # `bundle` must refuse with exit 1 regardless of what PolarConfig holds.
+      - name: smoke — bundle must refuse a non-shippable release build
+        run: |
+          set -u
+          swift build -c release --arch arm64
+          BIN="$(swift build -c release --arch arm64 --show-bin-path)/meetfacts"
+          set +e
+          "$BIN" bundle --identity - --output /tmp/rel
+          code=$?
+          set -e
+          echo "exit code: $code"
+          if [ "$code" -ne 1 ]; then
+            echo "::error::expected exit code 1 from bundle, got $code"
+            exit 1
+          fi
+          echo "bundle refused as expected (exit 1)"
