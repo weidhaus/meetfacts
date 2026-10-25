@@ -112,15 +112,24 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         // not exist would just fail quietly.
         guard Self.isLaunchdManaged else { return }
 
-        // Detached on purpose. Sparkle is about to replace the bundle and kill
-        // this process, so whatever restarts it has to outlive us — and has to
-        // wait until the replacement is actually on disk.
+        // Its own launchd job, on purpose. Sparkle is about to replace the
+        // bundle and kill this process, so whatever restarts it has to outlive
+        // us — and has to wait until the replacement is actually on disk. A
+        // plain child does not outlive us: when the agent's process exits,
+        // launchd kills everything it spawned, setsid or not, so the restart
+        // never ran and the app stayed gone after "Install and Relaunch". The
+        // job removes itself once the kickstart has gone out.
+        let job = "com.meetfacts.Meetfacts.relaunch"
+        let restart = "sleep 8; /bin/launchctl kickstart -k gui/\(getuid())/com.meetfacts.Meetfacts; /bin/launchctl remove \(job)"
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         task.arguments = [
             "-c",
-            "sleep 8; /bin/launchctl kickstart -k gui/\(getuid())/com.meetfacts.Meetfacts",
+            "/bin/launchctl remove \(job) 2>/dev/null; /bin/launchctl submit -l \(job) -- /bin/sh -c '\(restart)'",
         ]
-        try? task.run()
+        // Wait for the submit, which is quick: the job has to exist before
+        // Sparkle takes this process down.
+        guard (try? task.run()) != nil else { return }
+        task.waitUntilExit()
     }
 }
