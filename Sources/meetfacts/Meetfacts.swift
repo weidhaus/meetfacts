@@ -412,7 +412,14 @@ struct ConfigCommand: ParsableCommand {
     @Option(name: .long, help: "Set the recordings directory and save it to the config file.")
     var recordingsDir: String?
 
+    @Option(name: .long, help: "Transcribe audio dropped into ~/Transcribe/Inbox: on or off.")
+    var voiceNotes: String?
+
     func run() throws {
+        if let voiceNotes {
+            try setVoiceNotes(voiceNotes)
+            return
+        }
         if let dir = recordingsDir {
             let expanded = (dir as NSString).expandingTildeInPath
             let url = URL(fileURLWithPath: expanded, isDirectory: true)
@@ -457,8 +464,32 @@ struct ConfigCommand: ParsableCommand {
             print("  system audio       everything except \(apps.joined(separator: ", "))")
         }
         print("  on_stop            \(Config.onStop() ?? "—")")
+        print("  voice notes        \(Config.voiceNotesEnabled() ? "on · \(Config.voiceNotesFolder().path)" : "off")")
         print()
         print("`--out` on `meetfacts run` overrides recordings_dir for that run.")
+    }
+
+    private func setVoiceNotes(_ value: String) throws {
+        switch value.lowercased() {
+        case "on":
+            let folders = VoiceNoteFolders(root: Config.voiceNotesFolder())
+            // Now rather than at launch, so a folder that cannot be made is
+            // reported here and not in a log nobody reads.
+            try folders.create()
+            try Config.setVoiceNotes("enabled", to: true)
+            print("voice_notes = on")
+            print("  drop audio into:  \(folders.inbox.path)")
+            print("  transcripts in:   \(folders.output.path)")
+        case "off":
+            try Config.setVoiceNotes("enabled", to: false)
+            print("voice_notes = off (the folders are left as they are)")
+        default:
+            FileHandle.standardError.write(Data("--voice-notes takes on or off\n".utf8))
+            throw ExitCode(1)
+        }
+        print()
+        print("Restart the daemon to pick it up:")
+        print("  launchctl kickstart -k gui/$UID/com.meetfacts.Meetfacts")
     }
 }
 
@@ -499,6 +530,8 @@ final class AppController {
     /// Set while the recording's microphone has delivered only digital zeros,
     /// so the menu keeps saying so after the notification is gone.
     private var silentMicWarning: String?
+    /// The Transcribe drop folder, while `voice_notes.enabled` is on.
+    private var voiceNotes: VoiceNoteWatcher?
 
     init(root: URL) {
         self.root = root
@@ -544,6 +577,7 @@ final class AppController {
             self.askThenStart()
         }
         watchForMeetings()
+        menuBar.onVoiceNotesChanged = { [weak self] in self?.applyVoiceNotes() }
 
         // `weak self` belongs on the outer Task. Without it the Task captures
         // self strongly, the status handler stored on the coordinator captures
@@ -558,6 +592,33 @@ final class AppController {
             }
             await transcription.resumePending(root: root)
         }
+        applyVoiceNotes()
+    }
+
+    /// Start, stop or move the voice-note inbox to match the config, handing
+    /// what settles there to the queue recordings use (VoiceNotes.swift). At
+    /// launch, and whenever the Voice notes menu changes something. A note
+    /// already queued finishes in the folder it came from.
+    private func applyVoiceNotes() {
+        voiceNotes?.stop()
+        voiceNotes = nil
+        menuBar.acceptVoiceNoteDrops(into: nil)
+        guard Config.voiceNotesEnabled() else { return }
+        let folders = VoiceNoteFolders(root: Config.voiceNotesFolder())
+        do {
+            try folders.create()
+        } catch {
+            FileHandle.standardError.write(Data(
+                "voice notes off: cannot create \(folders.root.path): \(error)\n".utf8))
+            return
+        }
+        let watcher = VoiceNoteWatcher(folders: folders) { [transcription] file in
+            Task { await transcription.enqueueVoiceNote(file) }
+        }
+        watcher.start()
+        voiceNotes = watcher
+        menuBar.acceptVoiceNoteDrops(into: folders)
+        FileHandle.standardError.write(Data("voice notes · watching \(folders.inbox.path)\n".utf8))
     }
 
     /// Watch for a meeting starting and offer to record it.

@@ -102,6 +102,9 @@ struct SelfTest: ParsableCommand {
             ("localModelGuide", LocalModelChecks.guide),
             ("localModelDownload", LocalModelChecks.download),
             ("modelFetch", ModelFetchChecks.noFetch),
+            ("voiceNoteInbox", VoiceNoteChecks.inbox),
+            ("voiceNoteOgg", VoiceNoteOggChecks.systemReadsOgg),
+            ("voiceNoteOverlay", VoiceNoteOverlayChecks.render),
         ]
     }
 
