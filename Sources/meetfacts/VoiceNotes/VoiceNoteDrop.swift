@@ -6,23 +6,23 @@ import AppKit
 /// not a move: the original stays where you dragged it from. While the drag
 /// is over the icon, `VoiceNoteDropOverlay` says what letting go will do.
 ///
-/// The status item's button cannot be subclassed, so the drop is taken by the
-/// delegate of the window the button sits in. AppKit's drag-and-drop guide:
-/// "Either a window object or its delegate may implement these methods." The
-/// overlay's panel has this as its delegate too, so it takes drops as well.
+/// The status item's button cannot be subclassed, so a `VoiceNoteDropView`
+/// laid over it takes the drop, and another over the overlay's card. Not the
+/// menu-bar window's delegate: on the first live try that took nothing, and it
+/// depended on AppKit handing a window's drags to its delegate and on nothing
+/// else owning that delegate.
 @MainActor
-final class VoiceNoteDropTarget: NSObject, NSWindowDelegate, NSDraggingDestination {
+final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
     private weak var button: NSStatusBarButton?
     private let folders: VoiceNoteFolders
     private let overlay = VoiceNoteDropOverlay()
-    private var detached = false
     /// The summary of the drag in progress, worked out once per drag: the
     /// overlay and the icon each send their own enter.
     private var current: (drag: Int, summary: VoiceNoteDropSummary)?
     /// Set by a drop, so the end of that drag leaves the "added" card up.
     private var dropped = false
 
-    private static let types: [NSPasteboard.PasteboardType] =
+    static let types: [NSPasteboard.PasteboardType] =
         [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
 
     /// One copy at a time, off the main thread so a large file cannot stall
@@ -38,44 +38,18 @@ final class VoiceNoteDropTarget: NSObject, NSWindowDelegate, NSDraggingDestinati
         self.button = button
         self.folders = folders
         super.init()
-        overlay.panel.delegate = self
-        overlay.panel.registerForDraggedTypes(Self.types)
-        attach(retry: true)
-    }
-
-    /// The button may not be in its window yet while the app is starting, so
-    /// one more try on the next turn of the run loop.
-    private func attach(retry: Bool) {
-        guard !detached else { return }
-        guard let window = button?.window else {
-            if retry {
-                DispatchQueue.main.async { [weak self] in
-                    MainActor.assumeIsolated { self?.attach(retry: false) }
-                }
-            } else {
-                Self.log("no menu-bar window to take drops")
-            }
-            return
+        if let card = overlay.panel.contentView {
+            VoiceNoteDropView.cover(card, for: self)
         }
-        // Someone else's delegate is not ours to replace: no drops, said once.
-        if let other = window.delegate {
-            Self.log("the menu-bar window already has a delegate (\(type(of: other))) — not taking drops")
-            return
-        }
-        window.delegate = self
-        window.registerForDraggedTypes(Self.types)
-        Self.log("taking drops on the menu-bar icon (\(type(of: window)))")
+        VoiceNoteDropView.cover(button, for: self)
+        Self.log("taking drops on the menu-bar icon (window: \(button.window.map { "\(type(of: $0))" } ?? "none yet"))")
     }
 
     /// Stop taking drops: voice notes were switched off, or moved.
     func detach() {
-        detached = true
-        overlay.panel.unregisterDraggedTypes()
-        overlay.panel.delegate = nil
+        if let card = overlay.panel.contentView { VoiceNoteDropView.uncover(card) }
+        if let button { VoiceNoteDropView.uncover(button) }
         overlay.hide()
-        guard let window = button?.window, window.delegate === self else { return }
-        window.unregisterDraggedTypes()
-        window.delegate = nil
     }
 
     func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -179,7 +153,62 @@ final class VoiceNoteDropTarget: NSObject, NSWindowDelegate, NSDraggingDestinati
         VoiceNotes.accepted.contains(url.pathExtension.lowercased())
     }
 
-    private nonisolated static func log(_ message: String) {
+    nonisolated static func log(_ message: String) {
         FileHandle.standardError.write(Data("voice notes · \(message)\n".utf8))
+    }
+}
+
+/// A clear view over the status item's button (or the overlay's card) that
+/// takes drags and hands them to its `VoiceNoteDropTarget`. Clicks are not
+/// its business: they go up the responder chain to the button underneath,
+/// which opens the menu as before.
+@MainActor
+final class VoiceNoteDropView: NSView {
+    private weak var target: VoiceNoteDropTarget?
+
+    /// Lay a drop view over `host`, filling it as it resizes (the button
+    /// grows while a recording shows its time).
+    static func cover(_ host: NSView, for target: VoiceNoteDropTarget) {
+        uncover(host)
+        let view = VoiceNoteDropView(frame: host.bounds)
+        view.target = target
+        view.autoresizingMask = [.width, .height]
+        view.registerForDraggedTypes(VoiceNoteDropTarget.types)
+        host.addSubview(view, positioned: .above, relativeTo: nil)
+    }
+
+    static func uncover(_ host: NSView) {
+        for view in host.subviews where view is VoiceNoteDropView {
+            view.unregisterDraggedTypes()
+            view.removeFromSuperview()
+        }
+    }
+
+    // The menu-bar window is never key; a click on it must not be spent
+    // making it so.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        target?.draggingEntered(sender) ?? []
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        target?.draggingUpdated(sender) ?? []
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        target?.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        target?.draggingEnded(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { target != nil }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        target?.performDragOperation(sender) ?? false
     }
 }
