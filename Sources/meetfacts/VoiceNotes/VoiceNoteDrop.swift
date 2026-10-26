@@ -58,12 +58,13 @@ final class VoiceNoteDropTarget: NSObject, NSWindowDelegate, NSDraggingDestinati
             return
         }
         // Someone else's delegate is not ours to replace: no drops, said once.
-        guard window.delegate == nil else {
-            Self.log("the menu-bar window already has a delegate — not taking drops")
+        if let other = window.delegate {
+            Self.log("the menu-bar window already has a delegate (\(type(of: other))) — not taking drops")
             return
         }
         window.delegate = self
         window.registerForDraggedTypes(Self.types)
+        Self.log("taking drops on the menu-bar icon (\(type(of: window)))")
     }
 
     /// Stop taking drops: voice notes were switched off, or moved.
@@ -80,6 +81,7 @@ final class VoiceNoteDropTarget: NSObject, NSWindowDelegate, NSDraggingDestinati
     func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         dropped = false
         let summary = summary(of: sender)
+        Self.log("drag over the icon: \(summary.count) to transcribe, \(summary.skipped) skipped")
         button?.highlight(summary.count > 0)
         overlay.show(summary, below: button?.window)
         return summary.count > 0 ? .copy : []
