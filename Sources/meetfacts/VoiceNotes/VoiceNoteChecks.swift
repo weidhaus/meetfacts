@@ -1,54 +1,56 @@
-import AVFoundation
 import Foundation
 
 /// The voice-note inbox, without models: when a dropped file counts as
 /// arrived, what its transcript is called and says, where the audio ends up,
-/// and that the system still reads a WhatsApp note's Ogg Opus by itself.
+/// and what the drop overlay promises. Foundation only; the parts that need
+/// the system's audio and drawing are VoiceNoteOggChecks and
+/// VoiceNoteOverlayChecks.
 enum VoiceNoteChecks {
     static func inbox(_ c: Checks) throws {
         print("\nVoice-note inbox")
         settling(c)
         naming(c)
         text(c)
+        dropSummary(c)
         try filing(c)
     }
 
-    /// Nothing in Meetfacts reads Ogg: AVAudioFile does, since some macOS
-    /// release (first seen on 26.7.1; which release added it is not known).
-    /// A Mac that cannot is told here, rather than by every .opus note
-    /// landing in Done/failed.
-    static func systemReadsOgg(_ c: Checks) throws {
-        print("\nOgg Opus, read by the system")
-        let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("meetfacts-ogg-\(UUID().uuidString)")
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: dir) }
+    /// The overlay says what the drop will do; these are its words.
+    private static func dropSummary(_ c: Checks) {
+        let one = VoiceNoteDropSummary(
+            audio: ["WhatsApp Audio 2026-10-26 at 13.16.42.opus"], seconds: 192)
+        c.expect(one.title, "Transcribe 1 voice note", "one note: counted in the title")
+        c.expect(
+            one.details,
+            [
+                "WhatsApp Audio 2026-10-26 at 13.16.42.opus",
+                "3 min 12 s of audio · transcribed on this Mac",
+                "Text to ~/Transcribe/Output as .txt · originals stay put",
+            ],
+            "…named, timed, and where the text goes")
 
-        for ext in ["opus", "ogg"] {
-            let note = dir.appendingPathComponent("WhatsApp Audio 2026-10-26 at 13.16.42.\(ext)")
-            try tone.write(to: note)
-            guard
-                let file = try? AVAudioFile(forReading: note),
-                let buffer = AVAudioPCMBuffer(
-                    pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
-                (try? file.read(into: buffer)) != nil,
-                let channel = buffer.floatChannelData?[0]
-            else {
-                c.expect("unreadable", "readable", ".\(ext): AVAudioFile opens Ogg Opus")
-                continue
-            }
-            let seconds = Double(file.length) / file.processingFormat.sampleRate
-            c.expect(abs(seconds - 1) < 0.05, true, ".\(ext): one second of audio (\(String(format: "%.3f", seconds)) s)")
-            // 440 Hz crosses zero 880 times a second; count the middle half.
-            let rate = Int(file.processingFormat.sampleRate)
-            guard Int(buffer.frameLength) >= rate * 3 / 4 else { continue }
-            let middle = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))[rate / 4..<rate * 3 / 4]
-            var crossings = 0
-            for (a, b) in zip(middle, middle.dropFirst()) where (a < 0) != (b < 0) {
-                crossings += 1
-            }
-            c.expect(abs(crossings - 440) <= 20, true, ".\(ext): decodes to the 440 Hz tone (\(crossings) zero crossings)")
-        }
+        let mixed = VoiceNoteDropSummary(
+            audio: ["a.m4a", "b.opus"], promised: 1, skipped: 2, seconds: nil, markdown: true)
+        c.expect(mixed.title, "Transcribe 3 voice notes", "promised files count too")
+        c.expect(
+            mixed.details,
+            [
+                "Transcribed on this Mac",
+                "Text to ~/Transcribe/Output as .md · originals stay put",
+                "2 files skipped — not audio",
+            ],
+            "several: no single name, no length when one is unknown, Markdown, skips said")
+
+        let none = VoiceNoteDropSummary(skipped: 1)
+        c.expect(none.title, "Nothing to transcribe", "nothing accepted: said plainly")
+        c.expect(none.details, ["Drop .m4a, .mp3, .ogg, .opus or .wav files"], "…with what would be")
+
+        c.expect(VoiceNoteDropSummary.duration(0.4), "1 s", "under a second rounds up to one")
+        c.expect(VoiceNoteDropSummary.duration(42), "42 s", "seconds")
+        c.expect(VoiceNoteDropSummary.duration(180), "3 min", "whole minutes")
+        c.expect(VoiceNoteDropSummary.duration(3_870), "1 h 4 min", "hours")
+        c.expect(VoiceNoteDropSummary.added(1).title, "Added to the queue", "after the drop: one")
+        c.expect(VoiceNoteDropSummary.added(3).title, "3 added to the queue", "after the drop: several")
     }
 
     /// A file is handed on once it has stopped changing, and only once.

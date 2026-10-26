@@ -230,11 +230,11 @@ final class MenuBarController: NSObject {
 
     /// Copy audio dropped on the icon into the voice-note Inbox
     /// (VoiceNoteDrop.swift); nil stops taking drops.
-    func acceptVoiceNoteDrops(into inbox: URL?) {
+    func acceptVoiceNoteDrops(into folders: VoiceNoteFolders?) {
         dropTarget?.detach()
         dropTarget = nil
-        guard let inbox, let button = statusItem.button else { return }
-        dropTarget = VoiceNoteDropTarget(button: button, inbox: inbox)
+        guard let folders, let button = statusItem.button else { return }
+        dropTarget = VoiceNoteDropTarget(button: button, folders: folders)
     }
 
     /// Read back from the config each time the menu opens, so a change made
