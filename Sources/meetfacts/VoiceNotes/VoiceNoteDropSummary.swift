@@ -31,9 +31,9 @@ struct VoiceNoteDropSummary: Equatable, Sendable {
         guard count > 0 else { return ["Drop \(Self.acceptedList) files"] }
         var lines: [String] = []
         if count == 1, let name = audio.first { lines.append(name) }
-        lines.append(seconds.map { "\(Self.duration($0)) of audio · transcribed on this Mac" }
-            ?? "Transcribed on this Mac")
-        lines.append("Text to \(output) as .\(markdown ? "md" : "txt") · originals stay put")
+        // Short enough not to truncate at the card's width (VoiceNoteDropCard).
+        lines.append(seconds.map { "\(Self.duration($0)) · stays on this Mac" } ?? "Stays on this Mac")
+        lines.append("Text to \(output) as .\(markdown ? "md" : "txt")")
         if skipped > 0 {
             lines.append("\(skipped) \(skipped == 1 ? "file" : "files") skipped — not audio")
         }
@@ -42,8 +42,11 @@ struct VoiceNoteDropSummary: Equatable, Sendable {
 
     /// After the drop: the files are queued, and that is all that is known.
     static func added(_ count: Int) -> (title: String, details: [String]) {
-        (count == 1 ? "Added to the queue" : "\(count) added to the queue",
-         ["A notification says when the text is ready"])
+        count == 1
+            ? ("Added to the queue",
+               ["Your original stays where it was", "A notification says when the text is ready"])
+            : ("\(count) added to the queue",
+               ["Your originals stay where they were", "A notification says when each text is ready"])
     }
 
     /// `42 s`, `3 min 12 s`, `1 h 4 min`.

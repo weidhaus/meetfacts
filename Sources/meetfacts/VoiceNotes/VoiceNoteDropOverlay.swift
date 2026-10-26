@@ -96,7 +96,7 @@ final class VoiceNoteDropOverlay {
 
     private func makePanel() -> NSPanel {
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 340, height: 96),
+            contentRect: NSRect(x: 0, y: 0, width: VoiceNoteDropCard.width, height: 96),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -131,6 +131,10 @@ struct VoiceNoteDropOverlayView: View {
 /// The card: the animated tile, then what will happen in words. Apart from
 /// the showing and hiding so a still of it can be rendered (selftest).
 struct VoiceNoteDropCard: View {
+    /// Wide enough that every line but a long file name fits untruncated;
+    /// a file name truncates in the middle, keeping its date and type.
+    static let width: CGFloat = 360
+
     let mode: VoiceNoteDropOverlayModel.Mode
     let title: String
     let details: [String]
@@ -155,7 +159,7 @@ struct VoiceNoteDropCard: View {
             Spacer(minLength: 0)
         }
         .padding(Studio.Space.m)
-        .frame(width: 340)
+        .frame(width: Self.width)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Studio.surface))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)

@@ -24,8 +24,8 @@ enum VoiceNoteChecks {
             one.details,
             [
                 "WhatsApp Audio 2026-10-26 at 13.16.42.opus",
-                "3 min 12 s of audio · transcribed on this Mac",
-                "Text to ~/Transcribe/Output as .txt · originals stay put",
+                "3 min 12 s · stays on this Mac",
+                "Text to ~/Transcribe/Output as .txt",
             ],
             "…named, timed, and where the text goes")
 
@@ -35,8 +35,8 @@ enum VoiceNoteChecks {
         c.expect(
             mixed.details,
             [
-                "Transcribed on this Mac",
-                "Text to ~/Transcribe/Output as .md · originals stay put",
+                "Stays on this Mac",
+                "Text to ~/Transcribe/Output as .md",
                 "2 files skipped — not audio",
             ],
             "several: no single name, no length when one is unknown, Markdown, skips said")
@@ -50,6 +50,9 @@ enum VoiceNoteChecks {
         c.expect(VoiceNoteDropSummary.duration(180), "3 min", "whole minutes")
         c.expect(VoiceNoteDropSummary.duration(3_870), "1 h 4 min", "hours")
         c.expect(VoiceNoteDropSummary.added(1).title, "Added to the queue", "after the drop: one")
+        c.expect(
+            VoiceNoteDropSummary.added(1).details.first, "Your original stays where it was",
+            "…and the original was copied, not moved")
         c.expect(VoiceNoteDropSummary.added(3).title, "3 added to the queue", "after the drop: several")
     }
 

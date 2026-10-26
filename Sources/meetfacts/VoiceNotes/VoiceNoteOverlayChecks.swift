@@ -49,7 +49,7 @@ enum VoiceNoteOverlayChecks {
         }
 
         for card in rendered where !card.name.hasPrefix("frame-") {
-            c.expect(card.width, 340, "\(card.name): draws, 340 points wide")
+            c.expect(card.width, 360, "\(card.name): draws, 360 points wide")
         }
         guard let previews else { return }
         for card in rendered {
