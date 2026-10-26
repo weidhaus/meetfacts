@@ -321,7 +321,7 @@ actor TranscriptionCoordinator {
             file, in: VoiceNoteFolders(inboxFile: file), markdown: Config.voiceNotesMarkdown()
         ) { [self] audio in
             let engine = try await self.preparedEngine()
-            return try await VoiceNoteAudio.transcribe(audio, with: engine)
+            return try await engine.transcribe(audio)
         }
         switch outcome {
         case .transcribed(let output, _):

@@ -1,10 +1,9 @@
+import AVFoundation
 import Foundation
 
-/// The voice-note inbox, without audio hardware or models: when a dropped
-/// file counts as arrived, what its transcript is called and says, where the
-/// audio ends up, and how the Ogg container of a WhatsApp note is taken apart.
-/// The decoding itself needs the system's Opus decoder and is checked in
-/// VoiceNoteDecodeChecks.
+/// The voice-note inbox, without models: when a dropped file counts as
+/// arrived, what its transcript is called and says, where the audio ends up,
+/// and that the system still reads a WhatsApp note's Ogg Opus by itself.
 enum VoiceNoteChecks {
     static func inbox(_ c: Checks) throws {
         print("\nVoice-note inbox")
@@ -14,44 +13,41 @@ enum VoiceNoteChecks {
         try filing(c)
     }
 
-    static func ogg(_ c: Checks) throws {
-        print("\nOgg Opus demuxing")
-        for (fixture, packets, frames) in [(tone20ms, 51, 960), (tone60ms, 17, 2880)] {
-            let stream = try OggOpus.parse(fixture)
-            c.expect(stream.channels, 1, "mono (\(frames / 48) ms packets)")
-            c.expect(stream.preSkip, 312, "pre-skip read from OpusHead (\(frames / 48) ms)")
-            c.expect(stream.packets.count, packets, "audio packets, header and tags left out (\(frames / 48) ms)")
-            c.expect(stream.playableFrames, 48_000, "one second at 48 kHz, end granule less pre-skip (\(frames / 48) ms)")
-            c.expect(
-                Set(stream.packets.compactMap(OggOpus.samplesPerPacket)), [frames],
-                "TOC byte gives \(frames) samples per packet")
-        }
+    /// Nothing in Meetfacts reads Ogg: AVAudioFile does, since some macOS
+    /// release (first seen on 26.7.1; which release added it is not known).
+    /// A Mac that cannot is told here, rather than by every .opus note
+    /// landing in Done/failed.
+    static func systemReadsOgg(_ c: Checks) throws {
+        print("\nOgg Opus, read by the system")
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("meetfacts-ogg-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
 
-        let cut = try OggOpus.parse(tone20ms.prefix(1_500))
-        c.expect(cut.packets.count < 51 && !cut.packets.isEmpty, true, "a file cut off mid-page keeps the packets before the cut")
-        c.expect(cut.playableFrames, nil, "…and does not trust an end position for packets it does not have")
-
-        var notOpus = tone20ms
-        if let range = notOpus.range(of: Data("OpusHead".utf8)) {
-            notOpus.replaceSubrange(range, with: Data("OpusHeax".utf8))
-        }
-        c.expect(parseError(notOpus), .notOpus, "Ogg that is not Opus is refused")
-        c.expect(parseError(Data("RIFF\0\0\0\0WAVE".utf8)), .notOgg, "a WAV is not taken for Ogg")
-        c.expect(OggOpus.isOgg(tone20ms), true, "the Ogg magic is recognised")
-
-        // Code-3 packets carry their frame count in the second byte.
-        c.expect(OggOpus.samplesPerPacket(Data([0xFB, 0x03])), 2_880, "code 3: three 20 ms CELT frames")
-        c.expect(OggOpus.samplesPerPacket(Data([0xFB])), nil, "code 3 without its count byte says nothing")
-        c.expect(OggOpus.samplesPerPacket(Data([0x08])), 960, "SILK 20 ms, one frame")
-        c.expect(OggOpus.samplesPerPacket(Data([0x0D])), 1_920, "SILK 40 ms… as two 20 ms frames (code 1)")
-    }
-
-    private static func parseError(_ data: Data) -> OggOpus.ParseError? {
-        do {
-            _ = try OggOpus.parse(data)
-            return nil
-        } catch {
-            return error as? OggOpus.ParseError
+        for ext in ["opus", "ogg"] {
+            let note = dir.appendingPathComponent("WhatsApp Audio 2026-10-26 at 13.16.42.\(ext)")
+            try tone.write(to: note)
+            guard
+                let file = try? AVAudioFile(forReading: note),
+                let buffer = AVAudioPCMBuffer(
+                    pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+                (try? file.read(into: buffer)) != nil,
+                let channel = buffer.floatChannelData?[0]
+            else {
+                c.expect("unreadable", "readable", ".\(ext): AVAudioFile opens Ogg Opus")
+                continue
+            }
+            let seconds = Double(file.length) / file.processingFormat.sampleRate
+            c.expect(abs(seconds - 1) < 0.05, true, ".\(ext): one second of audio (\(String(format: "%.3f", seconds)) s)")
+            // 440 Hz crosses zero 880 times a second; count the middle half.
+            let rate = Int(file.processingFormat.sampleRate)
+            guard Int(buffer.frameLength) >= rate * 3 / 4 else { continue }
+            let middle = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))[rate / 4..<rate * 3 / 4]
+            var crossings = 0
+            for (a, b) in zip(middle, middle.dropFirst()) where (a < 0) != (b < 0) {
+                crossings += 1
+            }
+            c.expect(abs(crossings - 440) <= 20, true, ".\(ext): decodes to the 440 Hz tone (\(crossings) zero crossings)")
         }
     }
 
@@ -191,7 +187,7 @@ enum VoiceNoteChecks {
     /// One second of a 440 Hz tone, mono, 16 kb/s, 20 ms packets
     /// (`ffmpeg -f lavfi -i sine=frequency=440:duration=1:sample_rate=48000
     /// -ac 1 -c:a libopus -b:a 16k -frame_duration 20`).
-    static let tone20ms = Data(base64Encoded: """
+    static let tone = Data(base64Encoded: """
         T2dnUwACAAAAAAAAAADTZJGCAAAAAHeOuTYBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAANNkkYIBAAAA
         bkUtZgE+T3B1c1RhZ3MNAAAATGF2ZjYwLjE2LjEwMAEAAAAdAAAAZW5jb2Rlcj1MYXZjNjAuMzEuMTAyIGxpYm9wdXNP
         Z2dTAACAuwAAAAAAANNkkYICAAAAyqyJUDJFOzI3MjIvMjApLS40MS4rLi8rOSMiISIjIiMkJCYmJycoKCcnJygoJyco
@@ -228,44 +224,5 @@ enum VoiceNoteChecks {
         TNHd9+HOfbePTw6xYGkE9hdGSRnMNs9D9DV1rpiv6nRPmt4HpDtzJb77wZWoV4GXAup8lExxs5EZExiY+mAH3g7HO65P
         Z2dTAAS4vAAAAAAAANNkkYIDAAAAVOPIRQFJ2LU3muTV1uuMETkV1ew6Avx1XFtL2wacdNweCdZfgSv8elXJAUE04G7m
         OmOt1F18PFWkbwb3GHmLpKXTpbQY/guqNLxKJ/kQrA==
-        """, options: .ignoreUnknownCharacters)!
-
-    /// The same tone in 60 ms packets (`-frame_duration 60`).
-    static let tone60ms = Data(base64Encoded: """
-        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
-        E/yIrA==
         """, options: .ignoreUnknownCharacters)!
 }

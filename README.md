@@ -139,9 +139,9 @@ transcription waits its turn. A file is picked up once two looks two seconds
 apart see the same size, so a note still being copied in is not transcribed
 with its end missing. A notification says when each one is done.
 
-Ogg Opus, which is what a WhatsApp voice note is, is taken apart in Swift
-(`VoiceNotes/OggOpus.swift`) and decoded by the system's Opus decoder; no
-ffmpeg. `~/Transcribe` rather than a folder in `~/Documents` on purpose:
+Ogg Opus, which is what a WhatsApp voice note is, is read by macOS itself
+(seen on 26.7.1; `meetfacts selftest --only voiceNoteOgg` says whether this
+Mac can). No ffmpeg. `~/Transcribe` rather than a folder in `~/Documents` on purpose:
 Documents, Desktop and Downloads ask for permission per app, and a folder
 outside them never does.
 
