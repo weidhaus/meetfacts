@@ -183,7 +183,10 @@ struct VoiceNoteDropCard: View {
 
 /// Sound becomes text at the meeting point: rings close in on the mark's
 /// amber dot, and lines of text write themselves out beneath it, on a
-/// 2.4-second loop.
+/// 2.4-second loop. The rings pass over the mark rather than behind it: the
+/// M fades back a little as each one crosses it, each ring takes on the
+/// dot's colour as it closes, and the dot swells slightly as it arrives, so
+/// what reads is sound landing on the dot rather than ripples behind a logo.
 ///
 /// An illustration of what the drop will do, not a measurement: the rings do
 /// not follow the audio and the lines do not follow transcription, which has
@@ -199,8 +202,10 @@ struct VoiceNoteDropTile: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let mark = BrandMark.master
-    private static let scale: CGFloat = 0.95
-    private static let top: CGFloat = 8
+    /// Small enough to leave the rings room to be seen closing in.
+    private static let scale: CGFloat = 0.72
+    private static let top: CGFloat = 10
+    private static let lineTop: CGFloat = 48
     private static let lineWidths: [CGFloat] = [44, 32, 38]
 
     var body: some View {
@@ -210,38 +215,54 @@ struct VoiceNoteDropTile: View {
             .accessibilityHidden(true)
     }
 
+    /// 1 at `centre`, falling to 0 at `width` either side.
+    private static func bump(_ p: Double, at centre: Double, width: Double) -> Double {
+        let d = abs(p - centre) / width
+        return d >= 1 ? 0 : (1 + cos(.pi * d)) / 2
+    }
+
     private func draw(_ context: inout GraphicsContext, _ size: CGSize) {
         let mark = Self.mark, s = Self.scale
         let still = reduceMotion || mode != .incoming
         let t = phase - phase.rounded(.down)
-        // The 64-unit grid, y up, onto the tile: centred, 8 points from the top.
+        // The 64-unit grid, y up, onto the tile: centred, 10 points from the top.
         let place = CGAffineTransform(
             a: s, b: 0, c: 0, d: -s, tx: size.width / 2 - mark.axis * s, ty: Self.top + 50 * s)
         let dot = CGPoint(x: size.width / 2, y: Self.top + (50 - mark.vertex) * s)
 
-        if mode == .incoming {
-            // Three rings a third of a loop apart, accelerating into the dot
-            // and fading as they arrive. A still keeps one, half way in.
-            let outer: CGFloat = 34, inner = mark.dot * s / 2
-            let rings: [Double] = still ? [0.45] : (0..<3).map { k in
+        // Three rings a third of a loop apart, accelerating into the dot. A
+        // still keeps one, part way in.
+        let rings: [Double] =
+            mode != .incoming ? [] : still ? [0.6] : (0..<3).map { k in
                 let p = t + Double(k) / 3
                 return p - p.rounded(.down)
             }
-            for p in rings {
-                let r = outer - (outer - inner) * CGFloat(p * p)
-                let circle = Path(ellipseIn: CGRect(x: dot.x - r, y: dot.y - r, width: 2 * r, height: 2 * r))
-                context.stroke(
-                    circle, with: .color(Studio.textSecondary.opacity(0.5 * sin(.pi * p))), lineWidth: 1.2)
-            }
-        }
+        // A ring is over the M at about p 0.87 and reaches the dot at 1.
+        let crossing = still ? 0 : rings.map { Self.bump($0, at: 0.87, width: 0.12) }.max() ?? 0
+        // Arrival straddles the wrap from 1 back to 0.
+        let arriving = still ? 0 : rings.map {
+            max(Self.bump($0, at: 1, width: 0.08), Self.bump($0, at: 0, width: 0.08))
+        }.max() ?? 0
 
         let refused = mode == .refused
         context.fill(
             Path(mark.lines).applying(place),
-            with: .color(Studio.textPrimary.opacity(refused ? 0.35 : 1)))
+            with: .color(Studio.textPrimary.opacity(refused ? 0.35 : 1 - 0.35 * crossing)))
+        let swell = 1 + 0.2 * CGFloat(arriving)
+        let aroundDot = CGAffineTransform(translationX: -dot.x, y: -dot.y)
+            .concatenating(CGAffineTransform(scaleX: swell, y: swell))
+            .concatenating(CGAffineTransform(translationX: dot.x, y: dot.y))
         context.fill(
-            Path(mark.dotPath).applying(place),
+            Path(mark.dotPath).applying(place).applying(aroundDot),
             with: .color(refused ? Studio.textSecondary.opacity(0.5) : Studio.accentFill))
+
+        let outer: CGFloat = 36, inner = mark.dot * s / 2
+        for p in rings {
+            let r = outer - (outer - inner) * CGFloat(p * p)
+            let circle = Path(ellipseIn: CGRect(x: dot.x - r, y: dot.y - r, width: 2 * r, height: 2 * r))
+            let ink = Studio.textSecondary.mix(with: Studio.accentFill, by: p * p)
+            context.stroke(circle, with: .color(ink.opacity(0.6 * sin(.pi * p))), lineWidth: 1.2)
+        }
         guard !refused else { return }
 
         // Lines write out one after another, hold, and clear for the next loop.
@@ -252,7 +273,8 @@ struct VoiceNoteDropTile: View {
             let eased = 1 - pow(1 - grow, 3)
             let width = full * CGFloat(eased)
             guard width > 0.5 else { continue }
-            let rect = CGRect(x: size.width / 2 - 22, y: 50 + CGFloat(i) * 6, width: width, height: 3)
+            let rect = CGRect(
+                x: size.width / 2 - 22, y: Self.lineTop + CGFloat(i) * 6, width: width, height: 3)
             context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(ink.opacity(fade)))
         }
     }
