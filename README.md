@@ -123,7 +123,8 @@ launchctl kickstart -k gui/$UID/com.meetfacts.Meetfacts
 ```
 
 Then drop `.opus`, `.ogg`, `.m4a`, `.mp3` or `.wav` files into
-`~/Transcribe/Inbox`:
+`~/Transcribe/Inbox` — or onto the M in the menu bar, which copies them there
+and leaves the originals where they were:
 
 | Folder | What lands there |
 |---|---|

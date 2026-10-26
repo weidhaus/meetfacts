@@ -56,6 +56,8 @@ final class MenuBarController: NSObject {
     private let soundCheckMenu = NSMenu()
     private let soundCheckView = SoundCheckView(rows: 2)
     private var soundCheckTimer: Timer?
+    /// Takes audio dropped on the icon, while voice notes are on.
+    private var dropTarget: VoiceNoteDropTarget?
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -197,6 +199,12 @@ final class MenuBarController: NSObject {
             button.image = Self.glyphs[.idle]
             button.imagePosition = .imageLeft
         }
+    }
+
+    /// Copy audio dropped on the icon into the voice-note Inbox (VoiceNoteDrop.swift).
+    func acceptVoiceNoteDrops(into inbox: URL) {
+        guard dropTarget == nil, let button = statusItem.button else { return }
+        dropTarget = VoiceNoteDropTarget(button: button, inbox: inbox)
     }
 
     /// Opening the devices can take a moment, and a menu that still says

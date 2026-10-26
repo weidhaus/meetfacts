@@ -611,6 +611,7 @@ final class AppController {
         }
         watcher.start()
         voiceNotes = watcher
+        menuBar.acceptVoiceNoteDrops(into: folders.inbox)
         FileHandle.standardError.write(Data("voice notes · watching \(folders.inbox.path)\n".utf8))
     }
 
