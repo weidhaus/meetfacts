@@ -22,9 +22,16 @@ actor TranscriptionCoordinator {
         case modelsNeeded(session: String)
     }
 
-    private var queue: [URL] = []
-    /// The session being transcribed right now, which is no longer in `queue`.
-    private var current: URL?
+    /// One unit of work. Recordings and dropped voice notes share one queue,
+    /// so they share the loaded model and never transcribe at the same time.
+    private enum Job: Equatable {
+        case session(URL)
+        case voiceNote(URL)
+    }
+
+    private var queue: [Job] = []
+    /// The job being transcribed right now, which is no longer in `queue`.
+    private var current: Job?
     private var draining = false
     private var engine: TranscriptionEngine?
     private var diarizer: SpeakerDiarizer?
@@ -43,7 +50,16 @@ actor TranscriptionCoordinator {
             runHook(for: sessionDir)
             return
         }
-        queue.append(sessionDir)
+        queue.append(.session(sessionDir))
+        drainIfIdle()
+    }
+
+    /// Queue a voice note that settled in the Transcribe inbox (VoiceNotes.swift).
+    /// Not gated on `transcription.enabled`: that switch is about recordings,
+    /// and the inbox has its own.
+    func enqueueVoiceNote(_ file: URL) {
+        guard !queue.contains(.voiceNote(file)), current != .voiceNote(file) else { return }
+        queue.append(.voiceNote(file))
         drainIfIdle()
     }
 
@@ -74,8 +90,8 @@ actor TranscriptionCoordinator {
                     && !fm.fileExists(atPath: $0.appendingPathComponent("transcript.json").path)
             }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        for dir in pending where !queue.contains(dir) && dir != current {
-            queue.append(dir)
+        for dir in pending where !queue.contains(.session(dir)) && current != .session(dir) {
+            queue.append(.session(dir))
         }
         if !pending.isEmpty {
             FileHandle.standardError.write(Data(
@@ -159,9 +175,17 @@ actor TranscriptionCoordinator {
 
     private func drain() async {
         while !queue.isEmpty {
-            let dir = queue.removeFirst()
-            current = dir
+            let job = queue.removeFirst()
+            current = job
             defer { current = nil }
+            let dir: URL
+            switch job {
+            case .session(let session):
+                dir = session
+            case .voiceNote(let file):
+                await transcribeVoiceNote(file)
+                continue
+            }
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 try await transcribe(dir)
@@ -284,6 +308,31 @@ actor TranscriptionCoordinator {
         )
         try transcript.write(to: dir)
         log(dir, "done — \(merged.count) segments")
+    }
+
+    /// A dropped voice note: Output/<name>.txt and the audio into Done, or an
+    /// .error.txt and the audio into Done/failed. A missing speech model is a
+    /// failure like any other here, and the report says to install it: a note
+    /// left in the Inbox is not looked at again until Meetfacts restarts, so
+    /// it would sit there with nothing saying why.
+    private func transcribeVoiceNote(_ file: URL) async {
+        publish(.transcribing(session: file.lastPathComponent, queued: queue.count))
+        let outcome = await VoiceNotes.process(
+            file, in: VoiceNoteFolders(inboxFile: file), markdown: Config.voiceNotesMarkdown()
+        ) { [self] audio in
+            let engine = try await self.preparedEngine()
+            return try await VoiceNoteAudio.transcribe(audio, with: engine)
+        }
+        switch outcome {
+        case .transcribed(let output, _):
+            notifyUser(title: "Meetfacts — voice note transcribed", body: output.lastPathComponent)
+        case .failed(let report, _):
+            lastFailure = file.lastPathComponent
+            lastFailureWasModels = false
+            notifyUser(
+                title: "Meetfacts — voice note not transcribed",
+                body: "\(file.lastPathComponent) — see \(report.lastPathComponent)")
+        }
     }
 
     private func preparedEngine() async throws -> TranscriptionEngine {

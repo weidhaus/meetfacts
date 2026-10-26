@@ -70,6 +70,39 @@ enum Config {
         transcription()?["diarization_threshold"] as? Double
     }
 
+    /// The voice-note drop folder (VoiceNotes.swift):
+    ///
+    ///     "voice_notes": { "enabled": true, "folder": "~/Transcribe", "markdown": false }
+    ///
+    /// Off by default, because switching it on creates folders in your home.
+    /// Read at launch; `meetfacts config --voice-notes on` sets it.
+    static func voiceNotesEnabled() -> Bool { voiceNotes()?["enabled"] as? Bool ?? false }
+
+    static let defaultVoiceNotesFolder = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Transcribe", isDirectory: true)
+
+    /// The folder holding Inbox, Output and Done.
+    static func voiceNotesFolder() -> URL {
+        guard let dir = voiceNotes()?["folder"] as? String, !dir.isEmpty else {
+            return defaultVoiceNotesFolder
+        }
+        return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    /// Write <name>.md with a date header instead of plain <name>.txt.
+    static func voiceNotesMarkdown() -> Bool { voiceNotes()?["markdown"] as? Bool ?? false }
+
+    /// Write one key inside "voice_notes", keeping the rest of it.
+    static func setVoiceNotes(_ key: String, to value: Any) throws {
+        var section = voiceNotes() ?? [:]
+        section[key] = value
+        try set("voice_notes", to: section)
+    }
+
+    private static func voiceNotes() -> [String: Any]? {
+        load()?["voice_notes"] as? [String: Any]
+    }
+
     /// Preferred microphone uid, or nil to follow the system default.
     static func inputDeviceUID() -> String? {
         guard let uid = load()?["input_device"] as? String, !uid.isEmpty else { return nil }

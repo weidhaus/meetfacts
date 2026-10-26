@@ -112,6 +112,47 @@ on next launch (the filesystem is the queue: a session with `meta.json` but no
 The engine sits behind a small protocol; a Whisper engine (WhisperKit
 large-v3-turbo) is planned as the fallback / re-transcription option.
 
+## Voice notes
+
+A drop folder for audio that was not recorded by Meetfacts — WhatsApp voice
+notes, mostly. Off until you switch it on:
+
+```sh
+meetfacts config --voice-notes on
+launchctl kickstart -k gui/$UID/com.meetfacts.Meetfacts
+```
+
+Then drop `.opus`, `.ogg`, `.m4a`, `.mp3` or `.wav` files into
+`~/Transcribe/Inbox`:
+
+| Folder | What lands there |
+|---|---|
+| `Inbox` | where you drop audio |
+| `Output` | `<name>.txt`, named like the audio — or `<name>.error.txt` when it failed |
+| `Done` | audio that was transcribed |
+| `Done/failed` | audio that was not; move it back into `Inbox` to retry |
+
+Same engine as meetings (Parakeet v3, on-device, language detected
+automatically), same serial queue — a note dropped during a meeting's
+transcription waits its turn. A file is picked up once two looks two seconds
+apart see the same size, so a note still being copied in is not transcribed
+with its end missing. A notification says when each one is done.
+
+Ogg Opus, which is what a WhatsApp voice note is, is taken apart in Swift
+(`VoiceNotes/OggOpus.swift`) and decoded by the system's Opus decoder; no
+ffmpeg. `~/Transcribe` rather than a folder in `~/Documents` on purpose:
+Documents, Desktop and Downloads ask for permission per app, and a folder
+outside them never does.
+
+```json
+"voice_notes": { "enabled": true, "folder": "~/Transcribe", "markdown": false }
+```
+
+`markdown: true` writes `<name>.md` with a date header instead of `.txt`; the
+date comes from the file name when it carries one
+(`WhatsApp Audio 2026-10-26 at 13.16.42`, `PTT-20261026-WA0001`), otherwise
+from the file.
+
 ## Config
 
 Optional, at `~/.config/meetfacts/config.json`:
