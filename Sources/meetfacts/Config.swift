@@ -75,7 +75,8 @@ enum Config {
     ///     "voice_notes": { "enabled": true, "folder": "~/Transcribe", "markdown": false }
     ///
     /// Off by default, because switching it on creates folders in your home.
-    /// Read at launch; `meetfacts config --voice-notes on` sets it.
+    /// Set from the menu bar (Voice notes), which applies it at once, or with
+    /// `meetfacts config --voice-notes on`, which needs a restart.
     static func voiceNotesEnabled() -> Bool { voiceNotes()?["enabled"] as? Bool ?? false }
 
     static let defaultVoiceNotesFolder = FileManager.default.homeDirectoryForCurrentUser

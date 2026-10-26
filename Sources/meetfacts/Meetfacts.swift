@@ -577,6 +577,7 @@ final class AppController {
             self.askThenStart()
         }
         watchForMeetings()
+        menuBar.onVoiceNotesChanged = { [weak self] in self?.applyVoiceNotes() }
 
         // `weak self` belongs on the outer Task. Without it the Task captures
         // self strongly, the status handler stored on the coordinator captures
@@ -591,12 +592,17 @@ final class AppController {
             }
             await transcription.resumePending(root: root)
         }
-        watchVoiceNotes()
+        applyVoiceNotes()
     }
 
-    /// Hand audio dropped into the Transcribe inbox to the same transcription
-    /// queue recordings use (VoiceNotes.swift).
-    private func watchVoiceNotes() {
+    /// Start, stop or move the voice-note inbox to match the config, handing
+    /// what settles there to the queue recordings use (VoiceNotes.swift). At
+    /// launch, and whenever the Voice notes menu changes something. A note
+    /// already queued finishes in the folder it came from.
+    private func applyVoiceNotes() {
+        voiceNotes?.stop()
+        voiceNotes = nil
+        menuBar.acceptVoiceNoteDrops(into: nil)
         guard Config.voiceNotesEnabled() else { return }
         let folders = VoiceNoteFolders(root: Config.voiceNotesFolder())
         do {

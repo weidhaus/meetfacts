@@ -115,7 +115,9 @@ large-v3-turbo) is planned as the fallback / re-transcription option.
 ## Voice notes
 
 A drop folder for audio that was not recorded by Meetfacts — WhatsApp voice
-notes, mostly. Off until you switch it on:
+notes, mostly. Off until you switch it on, from the menu bar under
+**Voice notes › Transcribe dropped audio** — the same submenu sets Markdown
+output, shows the folder and moves it — or from Terminal:
 
 ```sh
 meetfacts config --voice-notes on

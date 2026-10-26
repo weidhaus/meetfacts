@@ -11,6 +11,7 @@ import AppKit
 final class VoiceNoteDropTarget: NSObject, NSWindowDelegate, NSDraggingDestination {
     private weak var button: NSStatusBarButton?
     private let inbox: URL
+    private var detached = false
 
     /// One copy at a time, off the main thread so a large file cannot stall
     /// the menu bar.
@@ -31,6 +32,7 @@ final class VoiceNoteDropTarget: NSObject, NSWindowDelegate, NSDraggingDestinati
     /// The button may not be in its window yet while the app is starting, so
     /// one more try on the next turn of the run loop.
     private func attach(retry: Bool) {
+        guard !detached else { return }
         guard let window = button?.window else {
             if retry {
                 DispatchQueue.main.async { [weak self] in
@@ -49,6 +51,14 @@ final class VoiceNoteDropTarget: NSObject, NSWindowDelegate, NSDraggingDestinati
         window.delegate = self
         window.registerForDraggedTypes(
             [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+    }
+
+    /// Stop taking drops: voice notes were switched off, or moved.
+    func detach() {
+        detached = true
+        guard let window = button?.window, window.delegate === self else { return }
+        window.unregisterDraggedTypes()
+        window.delegate = nil
     }
 
     func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {

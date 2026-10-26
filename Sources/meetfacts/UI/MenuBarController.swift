@@ -58,6 +58,20 @@ final class MenuBarController: NSObject {
     private var soundCheckTimer: Timer?
     /// Takes audio dropped on the icon, while voice notes are on.
     private var dropTarget: VoiceNoteDropTarget?
+    /// Voice notes: the drop folder's settings, applied as soon as they change.
+    private let voiceNotesMenu = NSMenu()
+    private let voiceNotesFolderLabel = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let voiceNotesToggle = NSMenuItem(
+        title: "Transcribe dropped audio", action: #selector(MenuBarController.voiceNotesToggled), keyEquivalent: "")
+    private let voiceNotesMarkdown = NSMenuItem(
+        title: "Write Markdown with a date header", action: #selector(MenuBarController.voiceNotesMarkdownToggled),
+        keyEquivalent: "")
+    private let voiceNotesShow = NSMenuItem(
+        title: "Show folder in Finder", action: #selector(MenuBarController.showVoiceNotesFolder), keyEquivalent: "")
+    private let voiceNotesMove = NSMenuItem(
+        title: "Change folder…", action: #selector(MenuBarController.changeVoiceNotesFolder), keyEquivalent: "")
+    /// Voice notes were switched on or off, or their folder moved.
+    var onVoiceNotesChanged: (() -> Void)?
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -169,6 +183,18 @@ final class MenuBarController: NSObject {
         // news, and news belongs where it will be seen.
         menu.addItem(updateItem)
 
+        voiceNotesFolderLabel.isEnabled = false
+        for item in [voiceNotesFolderLabel, voiceNotesToggle, voiceNotesMarkdown] {
+            voiceNotesMenu.addItem(item)
+        }
+        voiceNotesMenu.addItem(.separator())
+        voiceNotesMenu.addItem(voiceNotesShow)
+        voiceNotesMenu.addItem(voiceNotesMove)
+        voiceNotesMenu.autoenablesItems = false
+        let voiceNotesItem = NSMenuItem(title: "Voice notes", action: nil, keyEquivalent: "")
+        voiceNotesItem.submenu = voiceNotesMenu
+        menu.addItem(voiceNotesItem)
+
         let settings = NSMenuItem(
             title: "Settings…",
             action: #selector(settingsClicked),
@@ -187,6 +213,7 @@ final class MenuBarController: NSObject {
 
         for item in [
             toggleItem, calendarItem, notificationsItem, problemItem, modelsItem, updateItem, sessions, settings, quit,
+            voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove,
         ] {
             item.target = self
         }
@@ -201,10 +228,71 @@ final class MenuBarController: NSObject {
         }
     }
 
-    /// Copy audio dropped on the icon into the voice-note Inbox (VoiceNoteDrop.swift).
-    func acceptVoiceNoteDrops(into inbox: URL) {
-        guard dropTarget == nil, let button = statusItem.button else { return }
+    /// Copy audio dropped on the icon into the voice-note Inbox
+    /// (VoiceNoteDrop.swift); nil stops taking drops.
+    func acceptVoiceNoteDrops(into inbox: URL?) {
+        dropTarget?.detach()
+        dropTarget = nil
+        guard let inbox, let button = statusItem.button else { return }
         dropTarget = VoiceNoteDropTarget(button: button, inbox: inbox)
+    }
+
+    /// Read back from the config each time the menu opens, so a change made
+    /// with `meetfacts config` shows too.
+    private func refreshVoiceNotes() {
+        let on = Config.voiceNotesEnabled()
+        voiceNotesFolderLabel.title = (Config.voiceNotesFolder().path as NSString).abbreviatingWithTildeInPath
+        voiceNotesToggle.state = on ? .on : .off
+        voiceNotesMarkdown.state = Config.voiceNotesMarkdown() ? .on : .off
+    }
+
+    @objc private func voiceNotesToggled() {
+        let on = !Config.voiceNotesEnabled()
+        do {
+            if on { try VoiceNoteFolders(root: Config.voiceNotesFolder()).create() }
+            try Config.setVoiceNotes("enabled", to: on)
+        } catch {
+            notifyUser(
+                title: "Meetfacts — voice notes not switched \(on ? "on" : "off")",
+                body: error.localizedDescription)
+            return
+        }
+        onVoiceNotesChanged?()
+    }
+
+    /// Read when each note is written, so nothing needs restarting.
+    @objc private func voiceNotesMarkdownToggled() {
+        try? Config.setVoiceNotes("markdown", to: !Config.voiceNotesMarkdown())
+    }
+
+    @objc private func showVoiceNotesFolder() {
+        let folders = VoiceNoteFolders(root: Config.voiceNotesFolder())
+        try? folders.create()
+        NSWorkspace.shared.open(folders.root)
+    }
+
+    @objc private func changeVoiceNotesFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use This Folder"
+        panel.message = "Inbox, Output and Done are made inside the folder you choose."
+        panel.directoryURL = Config.voiceNotesFolder()
+        // A menu-bar app is not frontmost; without this the panel opens behind
+        // whatever is.
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try VoiceNoteFolders(root: url).create()
+            // With a tilde, like recordings_dir, so it survives a moved home.
+            try Config.setVoiceNotes("folder", to: (url.path as NSString).abbreviatingWithTildeInPath)
+        } catch {
+            notifyUser(title: "Meetfacts — folder not changed", body: error.localizedDescription)
+            return
+        }
+        onVoiceNotesChanged?()
     }
 
     /// Opening the devices can take a moment, and a menu that still says
@@ -411,6 +499,7 @@ extension MenuBarController: NSMenuDelegate {
         }
         onMenuOpen?()
         rebuildAudioMenus()
+        refreshVoiceNotes()
         // Access can be granted or revoked in System Settings while meetfacts is
         // running, so this is only true at the moment the menu opens.
         calendarItem.isHidden = CalendarLookup.authorization == .fullAccess
