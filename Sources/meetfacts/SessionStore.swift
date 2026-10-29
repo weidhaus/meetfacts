@@ -229,6 +229,17 @@ enum SessionStore {
         try? Transcript.read(from: dir)
     }
 
+    /// The session's transcript in its Markdown rendering (`transcript.md`),
+    /// headed with the session's current title. Falls back to `transcript.md`
+    /// on disk if `transcript.json` cannot be read.
+    static func transcriptMarkdown(for session: Session) -> String? {
+        if let transcript = transcript(in: session.dir) {
+            return transcript.rendered(title: session.title)
+        }
+        return try? String(
+            contentsOf: session.dir.appendingPathComponent("transcript.md"), encoding: .utf8)
+    }
+
     /// Speaker labels present in this session, each with a sample line — the
     /// only way to tell "them 2" from "them 3" is to read something they said.
     static func speakers(in dir: URL) -> [(label: String, sample: String)] {

@@ -467,6 +467,11 @@ private struct SessionsView: View {
                     selection = [one.id]
                     renameRequest = true
                 }
+                if one.hasTranscript {
+                    Button("Copy Transcript Markdown") {
+                        SessionDetail.copyTranscript(of: one)
+                    }
+                }
                 Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([one.dir])
                 }
@@ -628,6 +633,7 @@ private struct SessionDetail: View {
     /// Owned here rather than by the transcript pane: the audio belongs to
     /// the session, and it should not stop because you switched to Summary.
     @StateObject private var player = SessionPlayer()
+    @State private var copiedTranscript = false
 
     /// Document identity, once, in the content area. Date, duration and
     /// organizer sit beneath it as one readable metadata line — not uppercase
@@ -759,6 +765,15 @@ private struct SessionDetail: View {
                 .help("Every voice Meetfacts recognises")
             }
             ToolbarItem {
+                Button(action: copyTranscript) {
+                    Label(
+                        copiedTranscript ? "Copied" : "Copy Transcript Markdown",
+                        systemImage: copiedTranscript ? "checkmark" : "doc.on.doc")
+                }
+                .disabled(!session.hasTranscript)
+                .help(copiedTranscript ? "Copied to clipboard" : "Copy transcript Markdown")
+            }
+            ToolbarItem {
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([session.dir])
                 } label: {
@@ -766,6 +781,25 @@ private struct SessionDetail: View {
                 }
                 .help("Show this recording in Finder")
             }
+        }
+    }
+
+    @discardableResult
+    static func copyTranscript(of session: Session) -> Bool {
+        guard let markdown = SessionStore.transcriptMarkdown(for: session), !markdown.isEmpty else {
+            return false
+        }
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(markdown, forType: .string)
+        return true
+    }
+
+    private func copyTranscript() {
+        guard Self.copyTranscript(of: session) else { return }
+        copiedTranscript = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            copiedTranscript = false
         }
     }
 
