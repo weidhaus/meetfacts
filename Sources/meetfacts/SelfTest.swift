@@ -3456,5 +3456,15 @@ struct SelfTest: ParsableCommand {
         c.expect(
             md.contains("**[1:02:05] Andres:** still here"), true,
             "markdown renders an hour-plus timestamp")
+
+        try SessionStore.rename(SessionStore.load(dir: dir), to: "Weekly Check-in")
+        let loaded = SessionStore.load(dir: dir)
+        let copied = SessionStore.transcriptMarkdown(for: loaded) ?? ""
+        c.expect(
+            copied.hasPrefix("# Weekly Check-in\n"), true,
+            "copied transcript markdown uses the session's current title")
+        c.expect(
+            copied.contains("**[0:01] me:** hello"), true,
+            "copied transcript markdown carries the speaker-labelled turns")
     }
 }
