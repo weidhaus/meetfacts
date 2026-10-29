@@ -321,14 +321,18 @@ extension Install {
         let destination = frameworks.appendingPathComponent("Sparkle.framework", isDirectory: true)
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
         // Sparkle ships universal; ditto keeps the framework's symlinks and
-        // drops the Intel slices, before anything below signs it.
+        // drops the Intel slices, before anything below signs it. Resolve a
+        // top-level SwiftPM symlink first so ditto copies the framework rather
+        // than the link, then thin any remaining universal Mach-O via lipo.
         let copied = run(
-            "/usr/bin/ditto", ["--arch", "arm64", source.path, destination.path])
+            "/usr/bin/ditto",
+            ["--arch", "arm64", source.resolvingSymlinksInPath().path, destination.path])
         guard copied.status == 0 else {
             FileHandle.standardError.write(Data(
                 "ditto could not copy Sparkle.framework:\n\(copied.stderr)\n".utf8))
             throw ExitCode(1)
         }
+        try thinToArm64(in: destination)
 
         // @executable_path rather than @loader_path: the executable is what
         // moves into Contents/MacOS, and Frameworks is its sibling.
@@ -369,6 +373,20 @@ extension Install {
             ]
         for item in nested where fm.fileExists(atPath: item.path) {
             try sign(item, identity: identity, label: item.lastPathComponent)
+        }
+    }
+
+    /// Strip non-arm64 slices from any universal Mach-O inside `directory`.
+    private func thinToArm64(in directory: URL) throws {
+        for entry in Self.nonArm64Binaries(in: directory) {
+            guard let colon = entry.range(of: ": ") else { continue }
+            let path = String(entry[..<colon.lowerBound])
+            let thinned = run("/usr/bin/lipo", [path, "-thin", "arm64", "-output", path])
+            guard thinned.status == 0 else {
+                FileHandle.standardError.write(Data(
+                    "lipo -thin arm64 failed for \(path):\n\(thinned.stderr)\n".utf8))
+                throw ExitCode(1)
+            }
         }
     }
 
