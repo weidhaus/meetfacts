@@ -81,6 +81,16 @@ struct Run: ParsableCommand {
             throw ExitCode(0)
         }
 
+        // Sparkle relaunches the app through Launch Services after an update,
+        // and Finder opens it the same way; neither copy is the one launchd
+        // supervises. Give way to the LaunchAgent when there is one.
+        if Updater.shouldHandOff(
+            agent: Updater.agentDescription(), pid: getpid(), executable: Bundle.main.executablePath) {
+            FileHandle.standardError.write(Data("handing over to the LaunchAgent \(LoginItem.label)\n".utf8))
+            Updater.handOffToAgent()
+            throw ExitCode(0)
+        }
+
         // Report and carry on — this comment used to say "not fatal" directly
         // above a `throw`. meetfacts is LSUIElement, so exiting here means no
         // window, no icon and no message: a denied microphone made the app

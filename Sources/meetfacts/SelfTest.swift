@@ -723,25 +723,45 @@ struct SelfTest: ParsableCommand {
     }
 
     private func updaterRelaunchOwnership(_ c: Checks) {
-        print("\nUpdater.ownsPID")
-        // Whether launchd owns this process decides who relaunches it after an
-        // update. Getting it wrong is silent: the app installs, quits, and
-        // never returns.
-        let loaded = """
-            com.meetfacts.Meetfacts = {
-                    active count = 1
-                    path = /Users/x/Library/LaunchAgents/com.meetfacts.Meetfacts.plist
-                    state = running
-                    pid = 4242
-                    program = /Applications/meetfacts.app/Contents/MacOS/meetfacts
+        print("\nUpdater.shouldHandOff")
+        // Sparkle 2 cancels the whole installation when this delegate method
+        // returns false, so "Install and Relaunch" did nothing while launchd ran
+        // the app. Sparkle relaunches; the relaunched copy hands over instead.
+        c.expect(
+            Updater.instancesRespond(to: NSSelectorFromString("updaterShouldRelaunchApplication:")), false,
+            "Updater never implements updaterShouldRelaunchApplication")
+
+        // Whether a copy hands over to launchd decides who supervises it after
+        // an update. Getting it wrong is silent: two copies, or none.
+        let exe = "/Applications/meetfacts.app/Contents/MacOS/meetfacts"
+        let running = """
+            gui/501/com.meetfacts.Meetfacts = {
+            \tactive count = 1
+            \tpath = /Users/x/Library/LaunchAgents/com.meetfacts.Meetfacts.plist
+            \tstate = running
+            \tprogram = \(exe)
+            \tpid = 4242
+            \tpid-local endpoints = {
+            \t\t"com.apple.tsm.portname" = {
+            \t\t\tstate = active
+            \t\t}
+            \t}
             }
             """
-        c.expect(Updater.ownsPID(loaded, pid: 4242), true, "our pid — launchd owns us")
-        c.expect(Updater.ownsPID(loaded, pid: 99), false,
-                 "job loaded but a different pid — a second copy is not the managed one")
-        c.expect(Updater.ownsPID("Could not find service", pid: 4242), false,
-                 "no job at all — a drag install, Sparkle must relaunch it")
-        c.expect(Updater.ownsPID("", pid: 4242), false, "empty output")
+        let stopped = running.replacingOccurrences(of: "\tpid = 4242\n", with: "")
+            .replacingOccurrences(of: "state = running", with: "state = not running")
+        c.expect(Updater.value(of: "program", in: running), exe, "reads the agent's program")
+        c.expect(Updater.value(of: "pid", in: running), "4242", "and its pid, not pid-local endpoints")
+        c.expect(Updater.shouldHandOff(agent: running, pid: 4242, executable: exe), false,
+                 "launchd's own copy stays")
+        c.expect(Updater.shouldHandOff(agent: stopped, pid: 99, executable: exe), true,
+                 "agent loaded but not running — Sparkle's relaunch or a Finder open hands over")
+        c.expect(Updater.shouldHandOff(agent: stopped, pid: 99, executable: "/x/.build/release/meetfacts"), false,
+                 "a build from a checkout keeps running")
+        c.expect(Updater.shouldHandOff(agent: nil, pid: 99, executable: exe), false,
+                 "no agent loaded — a drag install keeps running")
+        c.expect(Updater.shouldHandOff(agent: stopped, pid: 99, executable: nil), false,
+                 "no executable path")
     }
 
     private func brandMark(_ c: Checks) {

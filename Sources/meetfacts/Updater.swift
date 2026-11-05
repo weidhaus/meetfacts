@@ -4,11 +4,16 @@ import Sparkle
 
 /// Self-updating, for an app launchd owns.
 ///
-/// Sparkle's default is to replace the bundle and relaunch the app itself.
-/// That is right for an ordinary app and wrong here: the relaunched copy
-/// would not be the job launchd manages, so the next login would start a
-/// second one beside it. Instead the update installs, this process quits, and
-/// launchd brings the new binary back under its own supervision.
+/// Sparkle does the ordinary thing: replaces the bundle, quits this process
+/// and relaunches the app through Launch Services. That relaunched copy is not
+/// the job launchd supervises, so at startup it hands itself back to the
+/// LaunchAgent (`shouldHandOff` / `handOffToAgent`, called from `Run`).
+///
+/// Do not implement `updaterShouldRelaunchApplication` to return false. Sparkle
+/// 2 does not read that as "install, and leave the relaunch to me": it cancels
+/// the installation (SPUInstallerDriver `mayUpdateAndRestart`), so "Install and
+/// Relaunch" did nothing at all while launchd ran the app. The selftest checks
+/// the method stays unimplemented.
 @MainActor
 final class Updater: NSObject, SPUUpdaterDelegate {
     static let shared = Updater()
@@ -66,69 +71,59 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         Task { @MainActor in Updater.shared.announce(version) }
     }
 
-    /// True when launchd started this process from our LaunchAgent.
-    ///
-    /// Computed once, before Sparkle replaces the bundle, and thread-safe by
-    /// virtue of being a `static let`.
-    nonisolated static let isLaunchdManaged: Bool = {
+    // MARK: - Handing over to launchd
+
+    /// `launchctl print` for our LaunchAgent, or nil when it is not loaded.
+    nonisolated static func agentDescription() -> String? {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        task.arguments = ["print", "gui/\(getuid())/com.meetfacts.Meetfacts"]
+        task.arguments = ["print", "gui/\(getuid())/\(LoginItem.label)"]
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
-        guard (try? task.run()) != nil else { return false }
+        guard (try? task.run()) != nil else { return nil }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
-        return ownsPID(String(decoding: data, as: UTF8.self), pid: getpid())
-    }()
+        return task.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
+    }
 
-    /// Does this `launchctl print` output describe *us*?
-    ///
-    /// The job existing is not enough: a second copy launched from Finder
-    /// while the agent runs is not the managed one, and must be relaunched by
-    /// Sparkle like any ordinary app.
-    nonisolated static func ownsPID(_ output: String, pid: Int32) -> Bool {
+    /// The first `key = value` line of `launchctl print` output.
+    nonisolated static func value(of key: String, in output: String) -> String? {
         for line in output.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("pid = ") else { continue }
-            return Int32(trimmed.dropFirst(6).trimmingCharacters(in: .whitespaces)) == pid
+            if trimmed.hasPrefix("\(key) = ") { return String(trimmed.dropFirst(key.count + 3)) }
         }
-        return false
+        return nil
     }
 
-    nonisolated func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
-        // Only launchd's copy is handed over to launchd. Returning false
-        // unconditionally meant an app installed by dragging it out of a disk
-        // image — which has no LaunchAgent at all — installed its update,
-        // quit, and never came back: Sparkle had been told not to relaunch it
-        // and the kickstart below had no job to start.
-        !Self.isLaunchdManaged
+    /// Should this process give way to the LaunchAgent?
+    ///
+    /// Yes when the agent is loaded, is not this process, and runs this very
+    /// executable: that is Sparkle's relaunch after an update, or the app
+    /// opened from Finder. No agent (a drag install), a build run from a
+    /// checkout, or a copy somewhere else keeps running as it is.
+    nonisolated static func shouldHandOff(agent: String?, pid: Int32, executable: String?) -> Bool {
+        guard let agent, let executable else { return false }
+        return value(of: "pid", in: agent) != String(pid)
+            && value(of: "program", in: agent) == executable
     }
 
-    nonisolated func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
-        // Nothing to hand over when launchd is not running us — Sparkle was
-        // told it may relaunch us itself, and kickstarting a job that does
-        // not exist would just fail quietly.
-        guard Self.isLaunchdManaged else { return }
-
-        // Its own launchd job, on purpose. Sparkle is about to replace the
-        // bundle and kill this process, so whatever restarts it has to outlive
-        // us — and has to wait until the replacement is actually on disk. A
-        // plain child does not outlive us: when the agent's process exits,
-        // launchd kills everything it spawned, setsid or not, so the restart
-        // never ran and the app stayed gone after "Install and Relaunch". The
-        // job removes itself once the kickstart has gone out.
-        let job = "com.meetfacts.Meetfacts.relaunch"
-        let restart = "sleep 8; /bin/launchctl kickstart -k gui/\(getuid())/com.meetfacts.Meetfacts; /bin/launchctl remove \(job)"
+    /// Start the LaunchAgent in this process's place. The caller exits next.
+    ///
+    /// The kickstart runs from a launchd job of its own, two seconds later:
+    /// started at once, the agent's copy could still find this one in
+    /// `otherRunningInstance` and quit, leaving nothing running; and a plain
+    /// child would not outlive us. The job removes itself once the kickstart
+    /// has gone out (submitted jobs are kept alive until removed).
+    static func handOffToAgent() {
+        let job = "\(LoginItem.label).relaunch"
+        let start = "sleep 2; /bin/launchctl kickstart gui/\(getuid())/\(LoginItem.label); /bin/launchctl remove \(job)"
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         task.arguments = [
             "-c",
-            "/bin/launchctl remove \(job) 2>/dev/null; /bin/launchctl submit -l \(job) -- /bin/sh -c '\(restart)'",
+            "/bin/launchctl remove \(job) 2>/dev/null; /bin/launchctl submit -l \(job) -- /bin/sh -c '\(start)'",
         ]
-        // Wait for the submit, which is quick: the job has to exist before
-        // Sparkle takes this process down.
         guard (try? task.run()) != nil else { return }
         task.waitUntilExit()
     }
