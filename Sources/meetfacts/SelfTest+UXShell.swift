@@ -162,6 +162,17 @@ extension SelfTest {
                 .map { AppController.toggling(recording: $0.0, starting: $0.1).map { "\($0)" } ?? "-" },
                  ["start", "stop", "-", "-"],
                  "toggle: start when idle, stop when recording, nothing while a start is in flight")
+            // An intent presses only through `toggling`, so Start never opens
+            // a second recording and Stop during a start does nothing.
+            note([(true, false), (true, true), (false, true), (false, false)]
+                .map { RecordingIntents.presses(start: $0.0, recordingOrStarting: $0.1) },
+                 [true, false, true, false],
+                 "intents: Start presses only while idle, Stop only while recording or starting")
+            note([IntentsMetadata.objects(beside: "/Users/someone/meetfacts/.build/out/Products/Release/meetfacts")?.path,
+                  IntentsMetadata.objects(beside: "/Applications/meetfacts.app/Contents/MacOS/meetfacts")?.path],
+                 ["/Users/someone/meetfacts/.build/out/Intermediates.noindex/meetfacts.build/Release/meetfacts-p.build/"
+                    + "Objects-normal/arm64", nil],
+                 "intents: their metadata is built from the objects beside a checkout's binary, and only there")
             return out
         }
         for (actual, expected, label) in steps { c.expect(actual, expected, label) }

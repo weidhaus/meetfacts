@@ -447,6 +447,9 @@ extension Install {
         // Assets.car comes too.
         info.merge(AppIcon.bundle(into: resources, binary: binary,
                                   minimumSystem: info["LSMinimumSystemVersion"] as? String ?? "26.0")) { $1 }
+        // Start/Stop Recording for Shortcuts and Siri; before signing, so it is sealed.
+        IntentsMetadata.write(into: resources, binary: binary,
+                              minimumSystem: info["LSMinimumSystemVersion"] as? String ?? "26.0")
 
         let plist = try PropertyListSerialization.data(
             fromPropertyList: info, format: .xml, options: 0)
