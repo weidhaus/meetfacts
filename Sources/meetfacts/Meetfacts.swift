@@ -618,6 +618,7 @@ final class AppController {
         // Same shutdown from the window's ⌘Q, so a recording in progress is
         // finalized either way rather than cut off by a terminate.
         SessionsWindowController.shared.onQuit = { [weak self] in self?.shutdown() }
+        SessionsWindowController.shared.onRetryTranscription = { [weak self] in self?.retryTranscription($0) }
         menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
         // An install in Settings › Models transcribes what was waiting for
         // it now, rather than at the next launch.
