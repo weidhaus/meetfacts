@@ -111,13 +111,21 @@ enum Notifications {
         return current == .authorized || current == .provisional
     }
 
+    /// When `prepare()` asked, in uptime seconds.
+    nonisolated(unsafe) private static var askedAt: TimeInterval?
+    /// How long an unanswered question holds alerts back. Someone who never
+    /// answers it must still hear of a dead microphone, by push if nothing else.
+    static let undecidedLimit: TimeInterval = 120
+
     /// macOS has not asked yet, or the question is still on screen. A post now
-    /// is silently dropped, so problems wait for the answer (`Health`). The
-    /// bare binary never gets asked; it posts through AppleScript instead.
+    /// is silently dropped, so problems wait for the answer (`Health`) — for
+    /// `undecidedLimit` at most. The bare binary never gets asked; it posts
+    /// through AppleScript instead.
     static var isUndecided: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return isBundled && current == .notDetermined
+        guard isBundled, current == .notDetermined else { return false }
+        return askedAt.map { ProcessInfo.processInfo.systemUptime - $0 < undecidedLimit } ?? true
     }
 
     private static func setStatus(_ value: UNAuthorizationStatus) {
@@ -148,6 +156,9 @@ enum Notifications {
         // it did here, because this used to be called on the line above
         // NSApplication.run().
         DispatchQueue.main.async {
+            lock.lock()
+            askedAt = ProcessInfo.processInfo.systemUptime
+            lock.unlock()
             let center = UNUserNotificationCenter.current()
             center.delegate = presenter
             registerCategories(on: center)
