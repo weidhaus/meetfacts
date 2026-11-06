@@ -1169,5 +1169,20 @@ extension SelfTest {
             .needsModel, "not downloading: still Needs speech model")
         c.expect(session().mark(activity: .idle, modelsReady: true, modelDownloading: true, transcriptionOn: true),
             .notTranscribed, "installed already: the download changes nothing")
+
+        // The library re-reads readiness when told the model is in, so that
+        // has to come while the model still counts as downloading.
+        let (during, after, failed): (Bool?, Bool, Bool?) = MainActor.assumeIsolated {
+            let installer = ModelInstaller(downloading: [.parakeetV3: 0, .parakeetV2: 0])
+            var during: Bool?, failed: Bool?
+            installer.onInstalled = { [unowned installer] in during = installer.isDownloading(.parakeetV3) }
+            installer.downloadEnded(.parakeetV3, .success(nil))
+            installer.onInstalled = { failed = true }
+            installer.downloadEnded(.parakeetV2, .failure(CancellationError()))
+            return (during, installer.isDownloading(.parakeetV3) || installer.isDownloading(.parakeetV2), failed)
+        }
+        c.expect(during, true, "download done: installed while still downloading, so no Needs speech model between")
+        c.expect(after, false, "and then not downloading")
+        c.expect(failed, nil, "a cancelled one tells nobody it is in")
     }
 }

@@ -699,6 +699,11 @@ final class AppController {
         ModelInstaller.shared.onInstalled = { [weak self] in
             guard let self else { return }
             self.refreshProblem()
+            // The library's rows that waited for it, from "Waiting for speech
+            // model" straight to transcribing: re-read before the download
+            // stops counting as one (`ModelInstaller.downloadEnded`).
+            let library = SessionsWindowController.shared
+            if library.isOnScreen { library.model.reload() }
             // Only once the speech model is there: speaker models alone would
             // send every waiting recording round to fail again.
             guard (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) != nil else { return }
