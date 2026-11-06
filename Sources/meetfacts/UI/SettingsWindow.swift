@@ -24,8 +24,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     /// The pane that was open last, which ⌘, reopens.
-    var lastTab: SettingsSheet.Tab {
-        SettingsSheet.Tab(rawValue: UserDefaults.standard.string(forKey: Self.lastTabKey) ?? "")
+    var lastTab: SettingsSheet.Tab { Self.reopening(nil) }
+
+    /// The pane asked for; with none — ⌘, or the library's gear — the one
+    /// that was open last.
+    static func reopening(_ requested: SettingsSheet.Tab?) -> SettingsSheet.Tab {
+        requested
+            ?? SettingsSheet.Tab(rawValue: UserDefaults.standard.string(forKey: lastTabKey) ?? "")
             ?? .general
     }
 
