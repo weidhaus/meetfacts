@@ -143,10 +143,8 @@ final class MenuBarController: NSObject {
         retryItem.isHidden = true
         menu.addItem(retryItem)
 
-        licenceHint = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        licenceHint.isEnabled = false
+        licenceHint = NSMenuItem(title: "", action: #selector(licenceHintClicked), keyEquivalent: "")
         licenceHint.isHidden = true
-        licenceHint.image = Self.warningImage(.warning)
         menu.addItem(licenceHint)
 
         menu.addItem(.separator())
@@ -247,7 +245,7 @@ final class MenuBarController: NSObject {
 
         for item in [
             toggleItem, calendarItem, notificationsItem, retryItem, keepRecordingItem, updateItem, sessions, settings,
-            quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove,
+            quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove, licenceHint,
         ] {
             item.target = self
         }
@@ -523,6 +521,7 @@ final class MenuBarController: NSObject {
         switch link {
         case nil: SessionsWindowController.shared.show()
         case AppLink.models?: SessionsWindowController.shared.show(settings: true, tab: .models)
+        case AppLink.licence?: SessionsWindowController.shared.show(settings: true, tab: .licence)
         case AppLink.update?: Updater.shared.checkForUpdates()
         case AppLink.menu?, AppLink.microphone?, AppLink.soundCheck?: statusItem.button?.performClick(nil)
         case let string?: if let url = URL(string: string) { NSWorkspace.shared.open(url) }
@@ -546,6 +545,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func keepRecordingClicked() { onKeepRecording?() }
+    @objc private func licenceHintClicked() { open(link: AppLink.licence) }
     @objc private func retryClicked() { onRetryTranscription?() }
 
     /// Show that an update is waiting. The menu is where it stays visible —
@@ -691,15 +691,29 @@ extension MenuBarController: NSMenuDelegate {
         }
     }
 
-    /// Say the grace window is nearly up, or say nothing. Read from the cached
-    /// record on every open, which is exactly when it can have gone stale.
+    /// Say the grace window is nearly up, or that the trial is, or say
+    /// nothing. Read from the cached record on every open, which is exactly
+    /// when it can have gone stale. Either opens Settings › Licence.
     private func refreshLicenceHint() {
-        guard let warning = LicenceStore.offlineWarning() else {
+        let record = LicenceStore.keychain.read()
+        let trial = Self.trialHint(Entitlement.resolve(record: record, trialStarted: Trial.started(), now: Date()))
+        guard let text = LicenceStore.offlineWarning(for: record) ?? trial else {
             licenceHint.isHidden = true
             return
         }
         licenceHint.isHidden = false
-        licenceHint.title = warning
+        licenceHint.title = text
+        // A trial running out is news, not a fault: no warning sign.
+        let isTrial = text == trial
+        licenceHint.image = isTrial ? nil : Self.warningImage(.warning)
+        licenceHint.subtitle = isTrial ? "Then summaries, meeting alerts and calendar titles stop. Recording and transcripts stay free." : nil
+    }
+
+    /// The menu's line in the trial's last three days, nil before them; a
+    /// trial that has ended, or a licence, says nothing here.
+    nonisolated static func trialHint(_ entitlement: Entitlement) -> String? {
+        guard case .trial(let left) = entitlement, left <= 3 else { return nil }
+        return left == 1 ? "Trial ends within a day" : "Trial ends in \(left) days"
     }
 
     func rebuildAudioMenus() {

@@ -58,8 +58,11 @@ final class Health {
     static let cooldown: TimeInterval = 600
 
     /// The problems that mean the meeting is going, or will go, unrecorded.
+    /// "No sound from the other side yet" is a recording's, but a lobby
+    /// says it too (`OneSideMissing.words`), so it only warns.
     nonisolated static func severity(of id: String) -> Severity {
-        id.hasPrefix("rec.") || id == "doctor.microphone" || id == "doctor.recordings folder" ? .critical : .warning
+        (id.hasPrefix("rec.") && id != "rec.system.quiet") || id == "doctor.microphone" || id == "doctor.recordings folder"
+            ? .critical : .warning
     }
 
     /// Active problems, most severe first and oldest first within that; the
@@ -171,6 +174,7 @@ enum AppLink {
     static let microphone = "meetfacts:microphone"
     static let soundCheck = "meetfacts:sound-check"
     static let models = "meetfacts:settings/models"
+    static let licence = "meetfacts:settings/licence"
     static let update = "meetfacts:update"
     /// This menu, where every problem is listed with its fix.
     static let menu = "meetfacts:menu"

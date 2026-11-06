@@ -36,6 +36,7 @@ enum SummaryPrompt {
             }
 
             Rules:
+            - \(language)
             - Use only what the transcript says. Invent nothing.
             - A decision is something settled, not merely raised.
             - An action item is a commitment someone made, not a suggestion.
@@ -46,12 +47,22 @@ enum SummaryPrompt {
             """
     }
 
+    /// The summary is for the people in the meeting, so it is in their
+    /// language, however English the instructions around it are: a German
+    /// meeting gets a German summary, title and action items included.
+    static let language = "Write the title, overview, key points, decisions and action items in the "
+        + "language the transcript is spoken in, even though these instructions are in English: a German "
+        + "meeting gets a German summary. Only the JSON keys stay in English."
+
     /// First pass for a transcript too long to summarize in one request.
+    /// Notes in the meeting's own language, so the summary written from
+    /// them is too.
     static func condense(chunk: String) -> String {
         """
         Condense this section of a meeting transcript into terse notes. Keep
         every decision, commitment, name and number. Drop small talk and
         repetition. Write notes, not prose, and invent nothing.
+        Write them in the language the transcript is spoken in.
 
         \"\"\"
         \(chunk)

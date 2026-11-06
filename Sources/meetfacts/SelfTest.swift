@@ -2689,8 +2689,8 @@ struct SelfTest: ParsableCommand {
         }
         c.expect(
             ProFeature.allCases.map(\.rawValue).sorted(),
-            ["autoName", "autoSummary", "calendar", "meetingAlerts"],
-            "the Pro list names the four things gated, as the app names them")
+            ["autoName", "autoSummary", "calendar", "meetingAlerts", "summaries"],
+            "the Pro list names the five things gated, as the app names them")
         c.expect(
             ProFeature.allCases.allSatisfy { !$0.label.isEmpty && !$0.blurb.isEmpty }, true,
             "and each can say what it is, since the licence pane lists them")

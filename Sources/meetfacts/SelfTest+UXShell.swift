@@ -31,6 +31,15 @@ extension SelfTest {
         badgeTint(c)
         try proGates(c)
         summaryWords(c)
+        print("\nUX · shell, round 3")
+        try quitAndStop(c)
+        try resumeSkips(c)
+        try nothingTranscribed(c)
+        sleepSpan(c)
+        channelMix(c)
+        alarmWords(c)
+        trialEnd(c)
+        try summaryRecord(c)
     }
 
     /// The policy holdfn shares: alert when raised unless deferred, then once
@@ -481,5 +490,319 @@ extension SelfTest {
         c.expect(["meetfacts summarize", "sessions window", "`"].filter(none.contains), [],
                  "summary plan: no command line, no “sessions window”")
         c.expect(none.contains("Settings › Summaries"), true, "summary plan: it names where to fix it")
+    }
+
+    // MARK: - Round 3
+
+    /// A temporary folder, removed after `body`.
+    private func scratch(_ name: String, _ body: (URL) throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-\(name)-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try body(dir)
+    }
+
+    /// Half a second of tone (or `frames` of it) as a recording writes it:
+    /// 16-bit LPCM in CAF, at 16 kHz.
+    private func writeLPCM(_ url: URL, frames: AVAudioFrameCount = 8_000) throws {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000.0, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+        buffer.frameLength = frames
+        for i in 0..<Int(frames) { buffer.floatChannelData![0][i] = 0.2 * sin(Float(i) * 0.1) }
+        try file.write(from: buffer)
+    }
+
+    private func isAAC(_ url: URL) -> Bool {
+        ((try? AVAudioFile(forReading: url))?.fileFormat.settings[AVFormatIDKey] as? NSNumber)?.uint32Value
+            == kAudioFormatMPEG4AAC
+    }
+
+    private func meta(_ dir: URL) -> [String: Any]? {
+        (try? Data(contentsOf: dir.appendingPathComponent("meta.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    /// Every quit stops and saves the recording first, and stopping is the
+    /// quick half only: tracks closed and meta.json written, compression left
+    /// to the queue. An update's relaunch waits for the recording to stop.
+    private func quitAndStop(_ c: Checks) throws {
+        try scratch("stop") { root in
+            // Never started, so no device is opened.
+            let session = try RecordingSession(root: root, consent: nil)
+            let track = session.dir.appendingPathComponent("mic.caf")
+            try writeLPCM(track)
+            session.sleptSeconds = 600
+            session.stop(endedAt: session.startedAt.addingTimeInterval(1_000))
+            let written = meta(session.dir)
+            c.expect(written?["compressed"] as? Bool, false,
+                     "stop: meta.json is written at once, and says the tracks still want compressing")
+            c.expect(isAAC(track), false, "stop: the tracks are not compressed on the way out — the app never freezes")
+            c.expect(written?["duration_seconds"] as? Int, 400, "stop: the length leaves out the time asleep")
+            c.expect(written?["slept_seconds"] as? Int, 600, "stop: and records the sleep")
+            c.expect(TranscriptionCoordinator.uncompressed(in: root, skipping: []).map(\.lastPathComponent),
+                     [session.dir.lastPathComponent], "stop: with transcription off, the next launch finds it to compress")
+            TranscriptionCoordinator.compressIfPending(in: session.dir)
+            c.expect([isAAC(track), meta(session.dir)?["compressed"] as? Bool == true], [true, true],
+                     "stop: the queue compresses before transcribing, then says so")
+            let encoded = try Data(contentsOf: track)
+            RecordingSession.compressTracks(in: session.dir)
+            c.expect(try Data(contentsOf: track) == encoded, true,
+                     "stop: a track already AAC (a quit before meta.json said so) is not encoded twice")
+        }
+        // Made on the main actor, checked off it, as in the health section.
+        let update: [String] = MainActor.assumeIsolated {
+            let updater = Updater()
+            var recording = true, installs = 0
+            updater.isRecording = { recording }
+            let held = updater.postpone { installs += 1 }
+            updater.recordingStopped()
+            let whileRecording = installs
+            recording = false
+            updater.recordingStopped()
+            updater.recordingStopped()
+            return ["\(held)", "\(whileRecording)", "\(installs)", "\(updater.postpone {})"]
+        }
+        c.expect(update, ["true", "0", "1", "false"],
+                 "update: a relaunch waits while recording, even past a stop a back-to-back recording followed; "
+                    + "installs once it stops, once; and goes at once with nothing recording")
+    }
+
+    /// Mid-run, a folder without meta.json is a recording, not a crash: it
+    /// is neither rebuilt nor queued. At launch, crashed ones are rebuilt and
+    /// compressed; a summary a crash cut short is queued again.
+    private func resumeSkips(_ c: Checks) throws {
+        try scratch("resume") { root in
+            let fm = FileManager.default
+            func folder(_ name: String, _ files: [String], meta: Bool = false) throws -> URL {
+                let dir = root.appendingPathComponent(name, isDirectory: true)
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try writeLPCM(dir.appendingPathComponent("mic.caf"))
+                if meta {
+                    try JSONSerialization.data(withJSONObject: ["files": ["mic": "mic.caf"], "compressed": false])
+                        .write(to: dir.appendingPathComponent("meta.json"))
+                }
+                for file in files { try Data("{}".utf8).write(to: dir.appendingPathComponent(file)) }
+                return dir
+            }
+            let crashed = try folder("2026.11.06-0900", [])
+            let stopped = try folder("2026.11.06-1000", [], meta: true)
+            _ = try folder("2026.11.06-1100", ["transcript.json"], meta: true)
+            _ = try folder("2026.11.06-1200", ["transcript.json", TranscriptionCoordinator.summaryPending], meta: true)
+            _ = try folder("2026.11.06-1300", ["transcript.json", "summary.json", TranscriptionCoordinator.summaryPending],
+                           meta: true)
+            let live = try folder("2026.11.06-1400", [])
+            func names(_ dirs: [URL]) -> [String] { dirs.map(\.lastPathComponent) }
+
+            let midRun = TranscriptionCoordinator.pending(in: root, recover: false, skipping: [live])
+            c.expect(names(midRun.transcribe), ["2026.11.06-1000"],
+                     "resume after a model install: only stopped sessions, never the one recording")
+            c.expect([crashed, live].map { fm.fileExists(atPath: $0.appendingPathComponent("meta.json").path) },
+                     [false, false], "resume after a model install: no meta.json is rebuilt for a live folder")
+            c.expect(names(midRun.summarize), ["2026.11.06-1200"],
+                     "resume: a transcript whose summary was cut short is summarized again, a finished one is not")
+            c.expect(names(TranscriptionCoordinator.pending(in: root, recover: false, skipping: [stopped]).transcribe), [],
+                     "resume: a skipped folder is never queued, meta.json or not")
+
+            let launch = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [live])
+            c.expect(names(launch.transcribe), ["2026.11.06-0900", "2026.11.06-1000"],
+                     "resume at launch: a crashed session is rebuilt and queued, oldest first")
+            c.expect([isAAC(crashed.appendingPathComponent("mic.caf")), meta(crashed)?["compressed"] as? Bool == true],
+                     [true, true], "resume at launch: and its tracks compressed, not left at a gigabyte an hour")
+            c.expect(isAAC(live.appendingPathComponent("mic.caf")) || meta(live) != nil, false,
+                     "resume at launch: a skipped folder is left exactly as it was")
+            let cut = root.appendingPathComponent("2026.11.06-1200")
+            c.expect(TranscriptionCoordinator.summaryCutShort(cut), true, "resume: the cut-short summary is still owed")
+            try Data("{}".utf8).write(to: cut.appendingPathComponent("summary.json"))
+            c.expect(TranscriptionCoordinator.summaryCutShort(cut), false,
+                     "resume: and not once one was written meanwhile — queued twice, it runs once")
+            try fm.removeItem(at: stopped)
+            c.expect(TranscriptionCoordinator.exists(stopped), false,
+                     "a queued folder that was trashed is skipped, with no failure and no Retry")
+        }
+    }
+
+    /// No track transcribed is a failure to retry; tracks that transcribed
+    /// and held no speech are a transcript with nothing said.
+    private func nothingTranscribed(_ c: Checks) throws {
+        struct Stub: TranscriptionEngine {
+            let fails: Bool
+            var name: String { "stub" }
+            var model: String { "stub" }
+            func prepare() async throws {}
+            func transcribe(_ audio: URL) async throws -> [TranscriptSegment] {
+                if fails { throw CocoaError(.fileReadCorruptFile) }
+                return []
+            }
+            func release() async {}
+        }
+        try scratch("tracks") { dir in
+            for name in ["mic.caf", "system.caf"] { try Data(repeating: 7, count: 64).write(to: dir.appendingPathComponent(name)) }
+            let both = SessionMeta(tracks: [.init(file: "mic.caf", speaker: "me", offsetMs: 0),
+                                            .init(file: "system.caf", speaker: "them", offsetMs: 0)])
+            func outcome(_ meta: SessionMeta, fails: Bool) -> String {
+                do {
+                    let segments = try runBlocking {
+                        try await TranscriptionCoordinator.segments(of: meta, in: dir, engine: Stub(fails: fails), labeler: nil)
+                    }
+                    return "\(segments.count) segments"
+                } catch is TranscriptionCoordinator.NothingTranscribed {
+                    return "nothing transcribed"
+                } catch {
+                    return "\(error)"
+                }
+            }
+            c.expect(outcome(both, fails: true), "nothing transcribed",
+                     "transcribe: every track failing is a failure, not an empty transcript saved as done")
+            let missing = SessionMeta(tracks: [.init(file: "gone.caf", speaker: "me", offsetMs: 0)])
+            c.expect(outcome(missing, fails: false), "nothing transcribed", "transcribe: and so is no track there at all")
+            c.expect(outcome(both, fails: false), "0 segments",
+                     "transcribe: tracks that transcribed with nobody speaking are a transcript (“Nothing was said”)")
+            try writeLPCM(dir.appendingPathComponent("short.caf"), frames: 1_600)
+            let short = SessionMeta(tracks: [.init(file: "short.caf", speaker: "me", offsetMs: 0)])
+            c.expect(outcome(short, fails: true), "0 segments",
+                     "transcribe: a track too short for a word (0.1 s) is nobody speaking, not a failure every launch")
+        }
+    }
+
+    /// Sleep while recording is counted, said, and after 15 minutes ends it.
+    private func sleepSpan(_ c: Checks) {
+        c.expect([59, 60, 14 * 60 + 59, 15 * 60, 9 * 3600].map(AppController.afterSleep),
+                 [.carryOn, .paused(minutes: 1), .paused(minutes: 15), .stopped(minutes: 15), .stopped(minutes: 540)],
+                 "sleep: under a minute counted, then “paused (N min)”, from 15 min the recording stops at the sleep")
+        let lines = RecordingSession.shortfalls(
+            duration: 1_800, micHeard: true, micMissing: 0, systemHeard: true, writeError: nil, slept: 420)
+        c.expect(lines, ["Nothing was recorded for about 7 min while your Mac was asleep."],
+                 "sleep: the end-of-meeting shortfalls count it")
+        c.expect(RecordingSession.shortfalls(
+            duration: 1_800, micHeard: true, micMissing: 0, systemHeard: true, writeError: nil, slept: 30), [],
+                 "sleep: a moment's sleep is not worth saying afterwards")
+    }
+
+    /// Every input channel reaches the mono track: a voice on any one at its
+    /// level, the same signal on all of them without clipping.
+    private func channelMix(_ c: Checks) {
+        func tone(_ amplitude: Float, _ step: Float = 0.06) -> [Float] { (0..<4_800).map { amplitude * sin(Float($0) * step) } }
+        func peak(_ samples: [Float]) -> Float { samples.map(abs).max() ?? 0 }
+        let silent = [Float](repeating: 0, count: 4_800), hiss = tone(0.001, 1.7)
+        c.expect(abs(peak(MicRecorder.mono([silent, tone(0.5)])) - 0.5) < 0.01, true,
+                 "mix: a voice on input 2 of 2 arrives at its own level (it used to be dropped)")
+        let nine = (0..<9).map { $0 == 4 ? tone(0.5) : hiss }
+        c.expect(peak(MicRecorder.mono(nine)) > 0.48, true,
+                 "mix: on input 5 of 9, beside eight noise floors, still at its level — not 19 dB down")
+        let same = MicRecorder.mono([tone(0.9), tone(0.9)])
+        c.expect(peak(same) <= 0.9001 && peak(same) > 0.89, true, "mix: the same voice on both channels is not doubled into clipping")
+        c.expect(MicRecorder.mono([silent, silent]), silent, "mix: silence stays silence, never NaN")
+        c.expect(MicRecorder.mono([tone(0.3)]), tone(0.3), "mix: a mono input passes through untouched")
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let mono = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: stereo, frameCapacity: 4_800)!
+        buffer.frameLength = 4_800
+        for (i, sample) in tone(0.5).enumerated() {
+            buffer.floatChannelData![0][i] = 0
+            buffer.floatChannelData![1][i] = sample
+        }
+        let mixed = MicRecorder.downmix(buffer, to: mono)
+        let samples = mixed.map { Array(UnsafeBufferPointer(start: $0.floatChannelData![0], count: Int($0.frameLength))) } ?? []
+        c.expect(samples.count == 4_800 && abs(peak(samples) - 0.5) < 0.01, true,
+                 "mix: the tap's buffer, channel 2 only, comes out at its level")
+    }
+
+    /// Alarms that do not cry wolf: no "isn't installed" while it downloads,
+    /// no permission blamed for a lobby, a scope that leaves the call out named.
+    private func alarmWords(_ c: Checks) {
+        c.expect(AppController.speechModelRow("Parakeet v3 not installed (600 MB)", downloading: true) == nil, true,
+                 "download: no row, badge or notification while the speech model downloads")
+        c.expect(AppController.speechModelRow("Parakeet v3 damaged", downloading: true) == nil, true,
+                 "download: nor while a damaged one is downloaded again")
+        c.expect(AppController.speechModelRow("Parakeet v3 not installed (600 MB)", downloading: false)?.text,
+                 "The speech model isn’t installed", "download: and the row once nothing is downloading")
+
+        let firstTime = OneSideMissing.words(heardThisRecording: false, workedOnThisMac: false, leftOut: nil)
+        c.expect(firstTime.id == "rec.system.silent" && firstTime.detail.contains("Screen & System Audio Recording"), true,
+                 "one side: a Mac that never recorded system audio is pointed at the permission")
+        let lobby = OneSideMissing.words(heardThisRecording: false, workedOnThisMac: true, leftOut: nil)
+        c.expect([lobby.id, lobby.text], ["rec.system.quiet", "No sound from the other side yet"],
+                 "one side: once system audio has worked here, a silent call is “not yet”")
+        c.expect(lobby.detail.contains("Allow") || lobby.detail.contains("Privacy"), false,
+                 "one side: and the permission is not blamed for a lobby")
+        c.expect([Health.severity(of: lobby.id), Health.severity(of: firstTime.id)], [.warning, .critical],
+                 "one side: “not yet” warns; the permission, which loses the call, stays critical")
+        let excluded = OneSideMissing.words(heardThisRecording: false, workedOnThisMac: false, leftOut: "Zoom")
+        c.expect(excluded.text == "Zoom isn’t being recorded" && excluded.detail.contains("Record System Audio From leaves out Zoom")
+                    && !excluded.detail.contains("Allow"), true,
+                 "one side: a scope that leaves the call app out is named before the permission is blamed")
+        let zoom = "us.zoom.xos", teams = "com.microsoft.teams2"
+        c.expect([
+            OneSideMissing.leftOut(by: .only([zoom]), callApps: [teams]),
+            OneSideMissing.leftOut(by: .only([zoom, teams]), callApps: [teams]),
+            OneSideMissing.leftOut(by: .excluding([zoom]), callApps: [zoom]),
+            OneSideMissing.leftOut(by: .excluding([zoom]), callApps: [zoom, teams]),
+            OneSideMissing.leftOut(by: .everything, callApps: [zoom]),
+            OneSideMissing.leftOut(by: .only([zoom]), callApps: []),
+        ], [teams, nil, zoom, nil, nil, nil],
+                 "one side: left out — not on “only these”, or on “everything except”, unless another call app is let in")
+        let folder = MainActor.assumeIsolated {
+            AppController.sentence("recordings folder", "not writable", root: URL(fileURLWithPath: "/Volumes/Gone/Recordings"))
+        }
+        c.expect(folder.detail?.hasSuffix("choose another folder in Settings › General.") == true, true,
+                 "folder: a folder that can't be written names where to choose another")
+    }
+
+    /// The trial's last days are said in the menu, and its end once.
+    private func trialEnd(_ c: Checks) {
+        c.expect([.trial(daysLeft: 4), .trial(daysLeft: 3), .trial(daysLeft: 2), .trial(daysLeft: 1), .free, .pro]
+            .map(MenuBarController.trialHint),
+                 [nil, "Trial ends in 3 days", "Trial ends in 2 days", "Trial ends within a day", nil, nil],
+                 "trial: the menu says so for the last three days, and not before or after")
+        let end = Date(timeIntervalSince1970: 1_800_000_000)
+        func says(_ now: TimeInterval, licensed: Bool = false, said: Bool = false) -> Bool {
+            AppController.saysTrialEnded(endsAt: end, licensed: licensed, alreadySaid: said, now: end.addingTimeInterval(now))
+        }
+        c.expect([says(-60), says(3_600), says(3_600, licensed: true), says(3_600, said: true), says(8 * 86_400)],
+                 [false, true, false, false, false],
+                 "trial: its end is said once, never with a licence, and not as news a week later")
+        c.expect(AppController.trialEndedBody(ProFeature.allCases),
+                 "Summaries, calendar titles and meeting alerts have stopped. Recording and transcripts carry on, free; "
+                    + "Pro turns the rest back on.", "trial: the notification names what stopped")
+        c.expect(AppController.trialEndedBody([.summaries]).hasPrefix("Summaries have stopped."), true,
+                 "trial: only what was switched on")
+        c.expect([ProFeature.summaries.isActive(allowsPro: false), ProFeature.summaries.isActive(allowsPro: true)],
+                 [false, true], "pro: summaries and action items are Pro however they are asked for, and need no switch")
+        c.expect(ProFeature.allCases.first, .summaries, "pro: and lead the licence pane's list")
+    }
+
+    /// A summary says where it was written, in the meeting's language, and a
+    /// failed one leaves its reason for the window.
+    private func summaryRecord(_ c: Checks) throws {
+        let prompt = SummaryPrompt.build(transcript: "me: Hallo zusammen.", context: nil)
+        c.expect(prompt.contains(SummaryPrompt.language) && SummaryPrompt.language.contains("German meeting gets a German summary"),
+                 true, "language: the summary, title and action items are asked for in the transcript's language")
+        c.expect(SummaryPrompt.condense(chunk: "me: Hallo.").contains("Write them in the language the transcript is spoken in."),
+                 true, "language: and so are the notes a long meeting is condensed into")
+
+        let remote = URL(string: "https://mac-studio.local:8000")!
+        c.expect([OMLXEngine.ranOn(URL(string: "http://127.0.0.1:8000")!), OMLXEngine.ranOn(URL(string: "http://localhost:8000")!),
+                  OMLXEngine.ranOn(remote)], [nil, nil, "mac-studio.local"],
+                 "ranOn: nil on this Mac, the host when oMLX is elsewhere")
+        c.expect(Summarizer.plan(for: .engine(OMLXEngine(host: remote, model: "qwen"), skipped: [])),
+                 "oMLX (qwen) on mac-studio.local will write it — the transcript is sent there.",
+                 "ranOn: the plan never says “on this Mac, offline” for a server elsewhere")
+        c.expect(Summarizer.plan(for: .engine(AppleSummaryEngine(), skipped: [])),
+                 "Apple on-device model will write it — on this Mac, offline.", "ranOn: and still does for this Mac")
+
+        try scratch("summary") { dir in
+            let failed = try? runBlocking {
+                try await Summarizer.keepingOutcome(in: dir) { throw SummaryError.badResponse("no JSON object") }
+            }
+            c.expect(failed == nil && SummaryFailure.load(in: dir) == SessionStore.summaryFailure(SummaryError.badResponse("")),
+                     true, "summary failure: kept beside the session in the window's words")
+            _ = try runBlocking { try await Summarizer.keepingOutcome(in: dir) { MeetingSummary(overview: "Agreed.") } }
+            c.expect(SummaryFailure.load(in: dir), nil, "summary failure: cleared when a summary lands")
+        }
     }
 }

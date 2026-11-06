@@ -309,6 +309,43 @@ final class MicRecorder: @unchecked Sendable {
         return out
     }
 
+    /// `buffer`'s channels mixed into one buffer of `format` (`mono(_:)`).
+    static func downmix(_ buffer: AVAudioPCMBuffer, to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let frames = Int(buffer.frameLength)
+        guard let data = buffer.floatChannelData,
+            let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
+            let target = out.floatChannelData?[0]
+        else { return nil }
+        let channels = (0..<Int(buffer.format.channelCount)).map { Array(UnsafeBufferPointer(start: data[$0], count: frames)) }
+        for (i, sample) in mono(channels).enumerated() { target[i] = sample }
+        out.frameLength = buffer.frameLength
+        return out
+    }
+
+    /// One channel from several, each weighted by its share of the buffer's
+    /// power. The weights sum to one, so the mix never peaks above the
+    /// loudest channel: the same voice on every channel comes out as it went
+    /// in, never doubled into clipping. A voice on one channel of nine, the
+    /// rest carrying only their noise floor, keeps nearly all its level —
+    /// where averaging would cost it 19 dB.
+    ///
+    /// ponytail: weights per buffer (~85 ms), unsmoothed; two people talking
+    /// at once on two inputs favour the louder. Smooth across buffers if a
+    /// multi-mic setup ever needs both voices at once.
+    static func mono(_ channels: [[Float]]) -> [Float] {
+        guard let frames = channels.first?.count else { return [] }
+        guard channels.count > 1 else { return channels[0] }
+        let power = channels.map { $0.reduce(0) { $0 + $1 * $1 } }
+        let total = power.reduce(0, +)
+        guard total > 0 else { return [Float](repeating: 0, count: frames) }
+        var out = [Float](repeating: 0, count: frames)
+        for (channel, p) in zip(channels, power) where p > 0 {
+            let weight = p / total
+            for i in 0..<min(frames, channel.count) { out[i] += weight * channel[i] }
+        }
+        return out
+    }
+
     // MARK: -
 
     /// Build the engine graph, create the AAC file, and start capture. Called
@@ -503,12 +540,22 @@ final class MicRecorder: @unchecked Sendable {
 
     /// Raw path: tap at the device's native format and downmix to mono —
     /// resampled too, after a restart onto a device at another rate.
+    ///
+    /// Every channel is mixed (`mono(_:)`), not handed to the converter:
+    /// AVAudioConverter keeps channel 1 and drops the rest, so a USB
+    /// interface with the mic on input 2, or an aggregate device, recorded
+    /// silence and raised "no signal". Its `downmix` halves a stereo voice
+    /// and still drops a 4-channel one.
     private func installRawTap(
         on input: AVAudioInputNode,
         inputFormat: AVAudioFormat,
         monoFormat: AVAudioFormat
     ) throws {
-        guard let converter = AVAudioConverter(from: inputFormat, to: monoFormat) else {
+        // Mixed at the device's rate, so the converter only resamples.
+        let mixFormat = inputFormat.channelCount > 1 && inputFormat.commonFormat == .pcmFormatFloat32
+            ? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: inputFormat.sampleRate, channels: 1, interleaved: false)
+            : nil
+        guard let converter = AVAudioConverter(from: mixFormat ?? inputFormat, to: monoFormat) else {
             throw RecorderError.formatUnsupported(inputFormat)
         }
         input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
@@ -517,7 +564,8 @@ final class MicRecorder: @unchecked Sendable {
             let file = self.file
             if file != nil { self.markBuffer() }
             do {
-                guard let mono = try Self.convert(buffer, with: converter) else { return }
+                let source = mixFormat.map { Self.downmix(buffer, to: $0) } ?? buffer
+                guard let source, let mono = try Self.convert(source, with: converter) else { return }
                 self.level.push(mono)
                 if let file { self.padIfPending(file) }
                 try file?.write(from: mono)
