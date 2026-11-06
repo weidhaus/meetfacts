@@ -61,4 +61,77 @@ enum OneSideMissing {
     }
 
     static func zerosLimit(heardBefore: Bool) -> TimeInterval { heardBefore ? 30 : 10 }
+
+    // MARK: - What the alarm says
+
+    /// The ids `words` can raise: `rec.system.quiet` is a warning, the other critical (`Health.severity`).
+    static let ids = ["rec.system.silent", "rec.system.quiet"]
+
+    struct Words: Equatable {
+        let id: String
+        let text: String
+        let detail: String
+        let link: String
+    }
+
+    /// What the alarm says once `them` holds, most certain cause first.
+    ///
+    /// A scope that leaves the call app out is certain, so it is named. A
+    /// track that never carried signal used to be blamed on the permission
+    /// every time — a critical badge and a push saying "Allow…" for joining
+    /// early, a lobby, a call nobody had spoken in. Once system audio has
+    /// worked on this Mac the permission has been granted (macOS has no
+    /// public way to ask whether it still is), so that is "not yet", a
+    /// warning; only a Mac that never recorded any is told to allow it.
+    static func words(heardThisRecording: Bool, workedOnThisMac: Bool, leftOut app: String?) -> Words {
+        if let app {
+            return Words(
+                id: "rec.system.silent", text: "\(app) isn’t being recorded",
+                detail: "Record System Audio From leaves out \(app), so the other side of your call is missing. "
+                    + "Choose Everything in the Meetfacts menu, then stop and start the recording.",
+                link: AppLink.menu)
+        }
+        if heardThisRecording {
+            return Words(
+                id: "rec.system.silent", text: "No sound from your call is being recorded",
+                detail: "Nothing from other apps for minutes while a call is on. Check Record System Audio "
+                    + "From includes your call app; Sound Check shows what is playing.",
+                link: AppLink.soundCheck)
+        }
+        if workedOnThisMac {
+            return Words(
+                id: "rec.system.quiet", text: "No sound from the other side yet",
+                detail: "Nothing from other apps has been recorded since the call began — expected in a lobby "
+                    + "or before anyone speaks. If they are talking, Sound Check shows what is playing.",
+                link: AppLink.soundCheck)
+        }
+        return Words(
+            id: "rec.system.silent", text: "No sound from your call is being recorded",
+            detail: "A call has been on for over a minute and nothing from other apps has been recorded. "
+                + "Allow Meetfacts under Privacy & Security › Screen & System Audio Recording.",
+            link: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+    }
+
+    /// The call app the recording's Record System Audio From leaves out: not
+    /// on an "only these" list, or on an "everything except" one — when no
+    /// call app on the microphone is let in. nil when one is, or the scope is everything.
+    static func leftOut(by scope: SystemAudioRecorder.Scope, callApps: Set<String>) -> String? {
+        let apps = callApps.sorted()
+        switch scope {
+        case .everything: return nil
+        case .only(let ids): return apps.contains(where: ids.contains) ? nil : apps.first
+        case .excluding(let ids): return apps.allSatisfy(ids.contains) ? apps.first : nil
+        }
+    }
+
+    /// Whether any recording on this Mac has carried system audio: proof the
+    /// Screen & System Audio Recording permission was granted.
+    static var systemAudioWorked: Bool { UserDefaults.standard.bool(forKey: workedKey) }
+
+    static func noteSystemAudioWorked() {
+        guard !systemAudioWorked else { return }
+        UserDefaults.standard.set(true, forKey: workedKey)
+    }
+
+    private static let workedKey = "system_audio_worked"
 }
