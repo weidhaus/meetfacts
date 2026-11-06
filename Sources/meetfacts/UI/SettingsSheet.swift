@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 import SwiftUI
 
 /// Everything that is a preference rather than a thing you do.
@@ -65,41 +66,38 @@ struct SettingsSheet: View {
     /// the one that made this pane look like a system dialog that had wandered
     /// in. Meetfacts's whole layout is a list on the left and a document on the
     /// right; settings are not an exception to that.
+    ///
+    /// A real selectable List, like the sessions list behind it, rather than
+    /// a column of buttons: one selection look across the window, arrow keys
+    /// that move through the tabs, and VoiceOver told which tab is selected.
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        List(selection: Binding<Tab?>(get: { tab }, set: { if let next = $0 { tab = next } })) {
             ForEach(Tab.allCases) { item in
-                Button {
-                    tab = item
-                } label: {
-                    HStack(spacing: Studio.Space.s) {
-                        Image(systemName: item.symbol)
-                            .frame(width: 18)
-                            .foregroundStyle(
-                                tab == item ? Studio.accentInk : Studio.textSecondary)
-                        Text(item.rawValue)
-                            .font(.system(size: 13, weight: tab == item ? .semibold : .regular))
-                            .foregroundStyle(Studio.textPrimary)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, Studio.Space.s)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(tab == item ? Studio.accentInk.opacity(0.12) : .clear))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                TabRow(tab: item, selected: tab == item).tag(item)
             }
-            Spacer(minLength: 0)
         }
-        .padding(Studio.Space.s)
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .frame(width: 168)
         .frame(maxHeight: .infinity)
         .background(Studio.sidebar)
     }
 
-    @ViewBuilder
     private var content: some View {
+        ZStack {
+            pane
+                // A new scroll view per tab, so a pane does not open halfway
+                // down because the last one was scrolled — and a 120 ms
+                // crossfade between them, which Reduce Motion keeps: an
+                // opacity change is not movement.
+                .id(tab)
+                .transition(.opacity)
+        }
+        .animation(Motion.crossfade, value: tab)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var pane: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Studio.Space.xl) {
                 // About opens with the product's own name and version, which
@@ -135,6 +133,29 @@ struct SettingsSheet: View {
                 .keyboardShortcut(.cancelAction)
         }
         .padding(Studio.Space.l)
+    }
+}
+
+/// One tab in the settings list, in the same inks as the sessions list.
+private struct TabRow: View {
+    let tab: SettingsSheet.Tab
+    let selected: Bool
+    /// Raised when macOS fills the selected row with the accent colour; the
+    /// text then takes the system's inverted ink instead of Studio's.
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        let inverted = prominence == .increased
+        Label {
+            Text(tab.rawValue)
+                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .foregroundStyle(inverted ? AnyShapeStyle(.primary) : AnyShapeStyle(Studio.textPrimary))
+        } icon: {
+            Image(systemName: tab.symbol)
+                .foregroundStyle(
+                    inverted ? AnyShapeStyle(.primary)
+                        : AnyShapeStyle(selected ? Studio.accentInk : Studio.textSecondary))
+        }
     }
 }
 
@@ -203,7 +224,7 @@ private struct GeneralSettings: View {
 
                 SettingsSection(
                     title: "Theme",
-                    note: "Only the accent changes. The greys are the material the app is made of; swapping those would make five apps rather than one in five moods."
+                    note: "The colour of buttons, links and highlights. Backgrounds and text stay as they are, so everything reads the same in every theme."
                 ) {
                     Picker("Theme", selection: $theme) {
                         ForEach(Studio.Theme.all) { option in
@@ -253,7 +274,7 @@ private struct GeneralSettings: View {
 
                 SettingsSection(
                     title: "Recordings",
-                    note: "Audio, transcripts and summaries, one folder per session. Nothing is sent anywhere."
+                    note: "Audio, transcripts and summaries, one folder per session, on this Mac."
                 ) {
                     HStack(spacing: Studio.Space.s) {
                         Text(Config.resolveRoot(cliOverride: nil).path)
@@ -303,6 +324,9 @@ private struct GeneralSettings: View {
 private struct MeetingSettings: View {
     @State private var calendar = Config.calendarEnabled()
     @State private var alerts = Config.meetingRemindersEnabled()
+    /// Off unless someone turns it on: the owner switched the step off on
+    /// 2026-10-10 (e46389b), and this only makes it a choice again.
+    @State private var consent = Config.load()?["consent_enabled"] as? Bool ?? false
     /// Kept beside the toggle because the two can disagree: the preference
     /// lives in Meetfacts's config and the permission lives with macOS, and
     /// removing the app takes the second away without touching the first.
@@ -348,6 +372,14 @@ private struct MeetingSettings: View {
                         feature: .calendar,
                         note: "Sessions are still named after their date, and you can name any of them yourself.")
                 }
+            }
+
+            SettingsSection(title: "Consent") {
+                Toggle("Ask for consent before recording", isOn: $consent)
+                    .onChange(of: consent) {
+                        try? Config.set("consent_enabled", to: consent)
+                    }
+                note("Before each recording, Meetfacts asks whether everyone agreed to be recorded, and saves your answer with the recording.")
             }
 
             SettingsSection(title: "When a call starts") {
@@ -588,7 +620,7 @@ private struct AboutPane: View {
                     }
                 }
 
-                Text("Everything Meetfacts records stays on this Mac. There is no account, no server, and nothing to switch off.")
+                Text("Recordings and transcripts stay on this Mac. Meetfacts goes online only to activate a licence (Polar), check for updates (Sparkle), download models (Hugging Face) and send alerts you set up (ntfy). A summary server you name under Summaries receives the transcripts it summarizes.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
