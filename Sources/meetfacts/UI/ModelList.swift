@@ -78,6 +78,7 @@ struct ModelList: View {
             Text("Model")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Studio.textSecondary)
+                .accessibilityAddTraits(.isHeader)
             Text(onThisMac
                 ? "Summaries are written on this Mac, and the transcript stays here. Once a model is on this Mac, summarizing needs no account and no internet connection. This machine has \(Hardware.ramLabel)."
                 : "Summaries are written by the oMLX server you named below, not on this Mac: the transcript text, the meeting title and the attendees' names are sent to it. Meetfacts cannot tell where that server is or who runs it.")
@@ -144,6 +145,7 @@ struct ModelList: View {
             Spacer(minLength: 0)
             if chosen != nil {
                 Button("Use") { choose(nil) }
+                    .accessibilityLabel("Use Automatic")
             }
         }
         .padding(Studio.Space.m)
@@ -162,6 +164,7 @@ struct ModelList: View {
             Spacer(minLength: 0)
             if chosen != Summarizer.appleChoice {
                 Button("Use") { choose(Summarizer.appleChoice) }
+                    .accessibilityLabel("Use Apple Intelligence")
             }
         }
         .padding(Studio.Space.m)
@@ -173,6 +176,7 @@ struct ModelList: View {
             Spacer(minLength: 0)
             if model != chosen {
                 Button("Use") { choose(model) }
+                    .accessibilityLabel("Use \(model)")
             }
         }
         .padding(Studio.Space.m)

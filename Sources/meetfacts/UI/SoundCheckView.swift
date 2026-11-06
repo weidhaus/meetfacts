@@ -21,8 +21,10 @@ final class SoundCheckView: NSView {
             label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingTail
             label.frame = NSRect(x: 20, y: top - 16, width: 226, height: 16)
-            // The bar below carries the row's name; read once, there.
-            label.setAccessibilityElement(false)
+            // The bar below carries the row's name; read once, there. The
+            // cell, not the field: a label field hands VoiceOver its cell,
+            // and hiding the field alone left "Microphone" read twice.
+            label.cell?.setAccessibilityElement(false)
             addSubview(label)
 
             let bar = NSLevelIndicator(frame: NSRect(x: 20, y: top - 32, width: 226, height: 12))
