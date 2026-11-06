@@ -17,6 +17,7 @@ extension SelfTest {
         speakerChangeFailures(c)
         roundTwo(c)
         try roundThree(c)
+        roundFour(c)
     }
 
     /// UX round 2, window half: the pure parts of each item.
@@ -399,8 +400,8 @@ extension SelfTest {
     }
 
     private func searchHighlight(_ c: Checks) {
-        let light = Contrast.ratio(0x1C2427, SearchHighlight.light)
-        let dark = Contrast.ratio(0xF4F6F5, SearchHighlight.dark)
+        let light = Contrast.ratio(0x1C2427, SearchHighlight.token.light)
+        let dark = Contrast.ratio(0xF4F6F5, SearchHighlight.token.dark)
         c.expect(light >= 4.5, true, "search highlight, light: text at " + String(format: "%.2f", light) + ":1")
         c.expect(dark >= 4.5, true, "search highlight, dark: text at " + String(format: "%.2f", dark) + ":1")
     }
@@ -796,11 +797,13 @@ extension SelfTest {
     }
 
     /// Item 11: View › Bigger, Smaller and Actual Size step through 14, 15,
-    /// 17 and 19 pt, stop at the ends, and are remembered.
+    /// 17 and 19 pt — and since round 4 22, 26 and 30 — stop at the ends,
+    /// and are remembered.
     private func readingSizes(_ c: Checks) {
         c.expect(ReadingSize.step(15, by: 1), 17, "Bigger from 15: 17")
         c.expect(ReadingSize.step(17, by: 1), 19, "then 19")
-        c.expect(ReadingSize.step(19, by: 1), 19, "and stops at 19")
+        c.expect(ReadingSize.step(19, by: 1), 22, "then 22")
+        c.expect(ReadingSize.step(30, by: 1), 30, "and stops at 30")
         c.expect(ReadingSize.step(15, by: -1), 14, "Smaller from 15: 14")
         c.expect(ReadingSize.step(14, by: -1), 14, "and stops at 14")
         c.expect(ReadingSize.step(16, by: 1), 17, "an unknown size steps from the standard one")
@@ -808,7 +811,7 @@ extension SelfTest {
         c.expect(ReadingSize.stored(defaults), 15, "nothing stored: 15 pt")
         ReadingSize.store(19, defaults)
         c.expect(ReadingSize.stored(defaults), 19, "remembered")
-        ReadingSize.store(30, defaults)
+        ReadingSize.store(31, defaults)
         c.expect(ReadingSize.stored(defaults), 15, "a stored size off the list: back to 15")
     }
 
@@ -901,5 +904,285 @@ extension SelfTest {
         c.expect(named, ["Microphone · MacBook Pro Microphone", "System audio"], "VoiceOver: each bar has its row's name")
         c.expect(value, "67 percent", "VoiceOver: and its level in words")
         c.expect(silent, "silent", "a bar with nothing on it says so")
+    }
+
+    // MARK: - Round 4
+
+    /// UX round 4 (accessibility and keyboard), window half: the pure parts.
+    private func roundFour(_ c: Checks) {
+        print("\nUX · window, round 4")
+        paneCommands(c)
+        spaceRouting(c)
+        voiceControlLabels(c)
+        announcements(c)
+        scrubberSteps(c)
+        largerSizes(c)
+        contrastVariants(c)
+        modelDownloading(c)
+    }
+
+    /// Item 2: File › Transcribe Now and Generate Summary say what the pane
+    /// would do, and are greyed out where it offers nothing.
+    private func paneCommands(_ c: Checks) {
+        typealias S = SessionStore.NoTranscript.Shown
+        let cases: [(S, Bool, String, Bool)] = [
+            (.off, false, "Turn On Transcription", true),
+            (.failed, true, "Retry Transcription", true),
+            (.failed, false, "Retry Transcription", false),
+            (.notQueued, true, "Transcribe Now", true),
+            (.notQueued, false, "Transcribe Now", false),
+            (.queued, true, "Transcribe Now", false),
+            (.transcribing, true, "Transcribe Now", false),
+            (.modelsMissing, true, "Transcribe Now", false),
+            (.recording, true, "Transcribe Now", false),
+        ]
+        for (shown, canRetry, title, enabled) in cases {
+            let command = PaneCommand.transcription(shown, canRetry: canRetry, session: "x")
+            c.expect([command.title, "\(command.enabled)"], [title, "\(enabled)"],
+                "menu: \(shown)\(canRetry ? "" : ", no queue") → \(title)\(enabled ? "" : " (greyed)")")
+        }
+        func summary(has: Bool = false, action: SummaryEmptyState.Action = .generate, pro: Bool = true,
+                     failed: Bool = false, busy: Bool = false) -> [String] {
+            let command = PaneCommand.summary(
+                session: "x", hasSummary: has, action: action, canRegenerate: pro, failed: failed, busy: busy)
+            return [command.title, "\(command.enabled)"]
+        }
+        c.expect(summary(), ["Generate Summary", "true"], "menu: no summary yet → Generate Summary")
+        c.expect(summary(action: .tryAgain), ["Try Summary Again", "true"], "menu: the last one failed → Try Summary Again")
+        c.expect(summary(action: .buyPro), ["Generate Summary", "false"], "menu: free → greyed, the pane offers Pro")
+        c.expect(summary(action: .openSettings), ["Generate Summary", "false"], "menu: no model → greyed")
+        c.expect(summary(has: true), ["Summarize Again…", "true"], "menu: a summary → Summarize Again…")
+        c.expect(summary(has: true, failed: true), ["Try Summary Again", "true"], "menu: a retry failed over it → Try Summary Again")
+        c.expect(summary(has: true, pro: false), ["Summarize Again…", "false"], "menu: a summary, no Pro → greyed")
+        c.expect(summary(has: true, busy: true), ["Summarize Again…", "false"], "menu: while one is written → greyed")
+        let dated = Session(
+            dir: URL(fileURLWithPath: "/tmp/2026.11.06-1403"), started: nil, duration: 60, meeting: nil,
+            hasTranscript: true, hasSummary: true, hasSpeakers: false)
+        var bare = dated
+        bare.nothingSaid = true
+        c.expect(PaneCommand.summary(of: dated, allowsPro: true).title, "Summarize Again…",
+            "menu, pane not opened yet: read from the files")
+        c.expect(PaneCommand.summary(of: dated, allowsPro: false).enabled, false, "and greyed without Pro")
+        c.expect(PaneCommand.summary(of: bare, allowsPro: true).enabled, false, "and with nothing said")
+        let command = PaneCommand(session: "a", title: "x", enabled: true)
+        c.expect(command.for(dated) == nil, true, "a pane's command is only for its own session")
+        c.expect(OnboardingView.escapes("Not Now") && OnboardingView.escapes("Skip the Test"), true,
+            "onboarding: Esc is Not Now and Skip the Test")
+        c.expect(OnboardingView.escapes("Test Again") || OnboardingView.escapes("Continue Without Microphone"), false,
+            "and nothing that would start a test or give up a permission")
+    }
+
+    /// Item 5, after review: Controls › Play is ⌥⌘P and nothing in the menu
+    /// bar answers Space, which AppKit matched with Shift too and took from
+    /// every text field, and played with no window to see it by. Plain Space
+    /// plays from the library window alone: while it is key, with nothing
+    /// that types in focus, once a press.
+    private func spaceRouting(_ c: Checks) {
+        struct Seen: Sendable {
+            var onSpace: [String] = [], play: [String] = [], clashes: [String] = [], menuTook: [Bool] = []
+            var typed = "", played = 0, plays: [Bool] = [], typing: [Bool] = []
+        }
+        let seen: Seen = MainActor.assumeIsolated {
+            final class KeyLibrary: SessionsWindow {
+                override var isKeyWindow: Bool { true }
+            }
+            final class Composing: NSView, @preconcurrency NSTextInputClient {
+                func insertText(_ string: Any, replacementRange: NSRange) {}
+                func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {}
+                func unmarkText() {}
+                func selectedRange() -> NSRange { NSRange(location: 1, length: 0) }
+                func markedRange() -> NSRange { NSRange(location: 0, length: 1) }
+                func hasMarkedText() -> Bool { true }
+                func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?)
+                    -> NSAttributedString? { nil }
+                func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+                func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect { .zero }
+                func characterIndex(for point: NSPoint) -> Int { 0 }
+            }
+            func space(_ flags: NSEvent.ModifierFlags = [], held: Bool = false) -> NSEvent {
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                    characters: " ", charactersIgnoringModifiers: " ", isARepeat: held, keyCode: 49)!
+            }
+            var seen = Seen()
+            // Never ordered front: key only by its own say-so.
+            let window = KeyLibrary(
+                contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered,
+                defer: true)
+            window.onSpace = { seen.played += 1; return true }
+
+            // The menu bar the library installs, over a model that never
+            // reads the licence; no window is key, as after ⌘M.
+            let library = SessionsWindowController(model: SessionsModel(allowsPro: false))
+            let bar = library.mainMenu()
+            func items(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) } }
+            let all = items(bar).filter { !$0.keyEquivalent.isEmpty }
+            seen.onSpace = all.filter {
+                $0.keyEquivalent == " " && $0.keyEquivalentModifierMask.isDisjoint(with: [.command, .control, .option])
+            }.map(\.title)
+            seen.play = all.filter { $0.title == "Play" }
+                .map { "\($0.keyEquivalent) \($0.keyEquivalentModifierMask == [.command, .option])" }
+            let keys = all.map { "\($0.keyEquivalent) \($0.keyEquivalentModifierMask.rawValue)" }
+            seen.clashes = all.filter { item in
+                keys.filter { $0 == "\(item.keyEquivalent) \(item.keyEquivalentModifierMask.rawValue)" }.count > 1
+            }.map(\.title)
+            seen.menuTook = withExtendedLifetime(library) { [space(.shift), space()].map(bar.performKeyEquivalent) }
+
+            // The window: a text view with focus types Space and ⇧Space; the
+            // window with focus plays, once for a held key.
+            let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+            window.contentView?.addSubview(text)
+            window.makeFirstResponder(text)
+            window.sendEvent(space())
+            window.sendEvent(space(.shift))
+            seen.typed = text.string
+            window.makeFirstResponder(nil)
+            window.sendEvent(space())
+            window.sendEvent(space(held: true))
+            seen.plays = [
+                SessionsWindow.isPlayKey(space(), isKey: false, focus: nil),
+                SessionsWindow.isPlayKey(space(.shift), isKey: true, focus: nil),
+                SessionsWindow.isPlayKey(space(.capsLock), isKey: true, focus: nil),
+            ]
+            text.isEditable = false
+            seen.typing = [NSTextView(), text, Composing()].map(SessionsWindow.isTextInput)
+            return seen
+        }
+        c.expect(seen.onSpace, [], "no menu item answers Space or ⇧Space")
+        c.expect(seen.play, ["p true"], "Controls › Play is ⌥⌘P")
+        c.expect(seen.clashes, [], "and no two menu items share a shortcut")
+        c.expect(seen.menuTook, [false, false], "the menu bar takes neither ⇧Space nor Space: with no key window nothing plays")
+        c.expect(seen.typed, "  ", "Space and ⇧Space in an editable text view type spaces")
+        c.expect(seen.played, 1, "Space nothing took plays, and held down plays once")
+        c.expect(seen.plays, [false, false, true], "not with the window in the background, nor ⇧Space; Caps Lock is no matter")
+        c.expect(seen.typing, [true, false, true], "typing is an editable text or marked text, not text only to read")
+    }
+
+    /// Items 1 and 6: what Voice Control can be told, matching what is shown.
+    private func voiceControlLabels(_ c: Checks) {
+        c.expect(VoiceControl.turn("Anna Weber", at: "0:18"), ["0:18", "Anna Weber 0:18"],
+            "a turn answers to its timestamp, and to who and when")
+        let named = VoiceControl.chip("Anna Weber", named: true)
+        c.expect(named.label, "Rename Anna Weber", "a named chip keeps saying what it does")
+        c.expect(named.said.first, "Anna Weber", "and answers first to the name printed on it")
+        c.expect(VoiceControl.chip("them 1", named: false).said, ["them 1", "Name them 1"], "an unnamed one too")
+        c.expect(VoiceControl.track("Me").said.first, "Me", "a track answers to Me, as printed")
+        c.expect(VoiceControl.track("Them").label, "Them track", "and is still the Them track to VoiceOver")
+        c.expect(VoiceControl.correction("them 1", at: "0:09"), "Correction, them 1 at 0:09",
+            "the correction editor is named after its paragraph")
+    }
+
+    /// Items 3 and 8: what is said when the window changes under VoiceOver.
+    private func announcements(_ c: Checks) {
+        c.expect(TranscriptSearch.announcement(for: [:]), "No matches", "search: none")
+        c.expect(TranscriptSearch.announcement(for: ["a": 3]), "1 recording matches", "search: one recording, any count")
+        c.expect(TranscriptSearch.announcement(for: ["a": 1, "b": 2]), "2 recordings match", "search: several")
+        c.expect(ActionItems.tickAnnouncement(task: "Send the deck", done: true, open: 3), "Done: Send the deck, 3 open",
+            "a tick says what and how many are left")
+        c.expect(ActionItems.tickAnnouncement(task: "Send the deck", done: false, open: 4).hasPrefix("Open again: "),
+            true, "untick says so")
+        let was = ["a", "b", "c"]
+        c.expect(ActionItems.focusAfterTick("b", was: was, now: ["a", "c"]), "c", "ticked away: the next row")
+        c.expect(ActionItems.focusAfterTick("c", was: was, now: ["a", "b"]), "b", "the last one: the row before")
+        c.expect(ActionItems.focusAfterTick("b", was: was, now: was), "b", "still listed (Show completed): stays")
+        c.expect(ActionItems.focusAfterTick("a", was: ["a"], now: []), nil, "the list emptied: nowhere")
+        let marked = SessionStore.highlighted("Budget, budget.", matching: "budget", tint: .yellow)
+        let underlined = marked.runs.filter { $0.swiftUI.underlineStyle != nil }.count
+        c.expect(underlined, 2, "item 10: each match is underlined, not only filled")
+    }
+
+    /// Item 7: a VoiceOver increment of the scrubber is the skip step.
+    private func scrubberSteps(_ c: Checks) {
+        c.expect(PlayerBar.step, 15, "the scrubber steps 15 s, as the skip buttons do")
+        c.expect(PlayerBar.position(18, of: 60), "0:18 of 1:00", "and says where, out of how long")
+        c.expect(PlayerBar.position(3723, of: 5400), "1:02:03 of 1:30:00", "over an hour too")
+    }
+
+    /// Item 9: 22, 26 and 30 pt, their natural lines measured, and the turn
+    /// header in proportion. (`lineHeights` measures every size's lines.)
+    private func largerSizes(_ c: Checks) {
+        c.expect(ReadingSize.sizes, [14, 15, 17, 19, 22, 26, 30], "seven reading sizes, up to 30 pt")
+        c.expect(ReadingSize.sizes.filter { ReadingSize.naturalLine[$0] == nil }, [], "every size has its measured line")
+        c.expect(ReadingSize.lineHeight(30), 46, "30 pt text on 46 pt lines")
+        c.expect([ReadingSize.scaled(13, at: 15), ReadingSize.scaled(11, at: 15)], [13, 11],
+            "at 15 pt the speaker is 13 pt and the timestamp 11, as before")
+        c.expect([ReadingSize.scaled(13, at: 30), ReadingSize.scaled(11, at: 30), ReadingSize.scaled(44, at: 30)],
+            [26, 22, 88], "at 30 pt they and the gutter double")
+    }
+
+    /// Item 11: Increase Contrast's own values, measured from the tokens.
+    private func contrastVariants(_ c: Checks) {
+        typealias T = Studio.Tokens
+        let surfaces = [("canvas", T.canvas), ("sidebar", T.sidebar), ("surface", T.surface), ("raised", T.raised)]
+        for (mode, name) in [("light", NSAppearance.Name.accessibilityHighContrastAqua), ("dark", .accessibilityHighContrastDarkAqua)] {
+            for (surface, token) in surfaces {
+                let text = Contrast.ratio(T.textSecondary.value(for: name), token.value(for: name))
+                let rule = Contrast.ratio(T.lineSubtle.value(for: name), token.value(for: name))
+                let border = Contrast.ratio(T.controlBorder.value(for: name), token.value(for: name))
+                c.expect(text >= 7, true, "Increase Contrast, \(mode): secondary text on \(surface) " + String(format: "%.2f", text))
+                c.expect(rule >= 3 && border >= 5, true,
+                    "Increase Contrast, \(mode): rules and borders on \(surface) " + String(format: "%.2f / %.2f", rule, border))
+            }
+            let fill = SearchHighlight.token.value(for: name)
+            let page = T.surface.value(for: name)
+            let ink = T.textPrimary.value(for: name)
+            c.expect(Contrast.ratio(fill, page) >= 3 && Contrast.ratio(ink, fill) >= 4.5, true,
+                "Increase Contrast, \(mode): a match " + String(format: "%.2f", Contrast.ratio(fill, page))
+                    + ":1 on the page, its text " + String(format: "%.2f", Contrast.ratio(ink, fill)) + ":1")
+        }
+        c.expect(T.lineSubtle.value(for: .accessibilityHighContrastAqua), T.controlBorder.value(for: .accessibilityHighContrastAqua),
+            "Increase Contrast: rules are drawn in the control-border ink")
+        c.expect(T.textSecondary.value(for: .aqua), T.textSecondary.light, "without it, the light value")
+        c.expect(T.surface.value(for: .accessibilityHighContrastDarkAqua), T.surface.dark,
+            "a token with no high-contrast value keeps its own")
+        let wired: [UInt32] = MainActor.assumeIsolated {
+            [NSAppearance.Name.aqua, .darkAqua].map { name in
+                var hex: UInt32 = 0
+                NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
+                    guard let rgb = NSColor(Studio.textSecondary).usingColorSpace(.sRGB) else { return }
+                    hex = UInt32((rgb.redComponent * 255).rounded()) << 16
+                        | UInt32((rgb.greenComponent * 255).rounded()) << 8 | UInt32((rgb.blueComponent * 255).rounded())
+                }
+                return hex
+            }
+        }
+        c.expect(wired, [T.textSecondary.light, T.textSecondary.dark], "the colours are drawn from these tokens")
+    }
+
+    /// Seams item 15: a speech model on its way is not something to do.
+    private func modelDownloading(_ c: Checks) {
+        let failedLog = "2026-11-04T16:21:00Z transcription failed: x"
+        func session(log: String? = nil) -> Session {
+            var s = Session(
+                dir: URL(fileURLWithPath: "/tmp/2026.11.04-1100"), started: nil, duration: 600, meeting: nil,
+                hasTranscript: false, hasSummary: false, hasSpeakers: false)
+            s.logTail = log
+            return s
+        }
+        let waiting = session().mark(activity: .idle, modelsReady: false, modelDownloading: true, transcriptionOn: true)
+        c.expect(waiting, .waitingForModel, "model downloading: waiting for it, not Needs speech model")
+        c.expect(waiting?.needsAttention, false, "and out of the Needs Attention count")
+        c.expect(waiting?.label, "Waiting for speech model", "in those words")
+        c.expect(session(log: failedLog).mark(activity: .idle, modelsReady: false, modelDownloading: true, transcriptionOn: true),
+            .waitingForModel, "whatever the last run logged")
+        c.expect(session().mark(activity: .idle, modelsReady: false, modelDownloading: false, transcriptionOn: true),
+            .needsModel, "not downloading: still Needs speech model")
+        c.expect(session().mark(activity: .idle, modelsReady: true, modelDownloading: true, transcriptionOn: true),
+            .notTranscribed, "installed already: the download changes nothing")
+
+        // The library re-reads readiness when told the model is in, so that
+        // has to come while the model still counts as downloading.
+        let (during, after, failed): (Bool?, Bool, Bool?) = MainActor.assumeIsolated {
+            let installer = ModelInstaller(downloading: [.parakeetV3: 0, .parakeetV2: 0])
+            var during: Bool?, failed: Bool?
+            installer.onInstalled = { [unowned installer] in during = installer.isDownloading(.parakeetV3) }
+            installer.downloadEnded(.parakeetV3, .success(nil))
+            installer.onInstalled = { failed = true }
+            installer.downloadEnded(.parakeetV2, .failure(CancellationError()))
+            return (during, installer.isDownloading(.parakeetV3) || installer.isDownloading(.parakeetV2), failed)
+        }
+        c.expect(during, true, "download done: installed while still downloading, so no Needs speech model between")
+        c.expect(after, false, "and then not downloading")
+        c.expect(failed, nil, "a cancelled one tells nobody it is in")
     }
 }

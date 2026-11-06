@@ -31,6 +31,11 @@ final class ModelInstaller {
 
     private let store = LocalModelStore.standard
 
+    /// `downloading` only for the selftest, which downloads nothing.
+    init(downloading: [LocalModel: Int64] = [:]) {
+        received = downloading
+    }
+
     func isDownloading(_ model: LocalModel) -> Bool { received[model] != nil }
 
     func download(_ model: LocalModel) {
@@ -54,9 +59,17 @@ final class ModelInstaller {
         Task {
             let outcome = await work.value
             downloads[model] = nil
-            received[model] = nil
-            finish(model, outcome, cancelled: "Download cancelled. Nothing was installed.")
+            downloadEnded(model, outcome)
         }
+    }
+
+    /// Finished, and `onInstalled` told, while the model still counts as
+    /// downloading; only then not. The other way round, a library row
+    /// waiting for it read "Needs speech model" until the library next
+    /// re-read whether the model was in.
+    func downloadEnded(_ model: LocalModel, _ outcome: Result<String?, Error>) {
+        finish(model, outcome, cancelled: "Download cancelled. Nothing was installed.")
+        received[model] = nil
     }
 
     func cancel(_ model: LocalModel) {
@@ -305,6 +318,7 @@ struct ModelsPane: View {
             } else {
                 if state.installed {
                     Button("Verify") { installer.verify(model) }
+                        .accessibilityLabel("Verify \(Self.name(model))")
                 } else {
                     Button("Download (\(model.approximateSize.replacingOccurrences(of: "~", with: "")))") {
                         installer.download(model)

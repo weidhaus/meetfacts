@@ -21,7 +21,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// the selection, the search, the scroll position, the player and any
     /// half-typed correction (interaction spec §8). Reopening re-reads the
     /// sessions into this, rather than replacing the view to do it.
-    let model = SessionsModel()
+    let model: SessionsModel
     /// Settings, in its own window: it no longer blocks the library, and a
     /// deep link reaches it whatever sheet the library has open.
     private(set) lazy var settings = SettingsWindowController(model: model) { [weak self] closing in
@@ -30,6 +30,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// Titled when the menu opens, because what it does is a setting.
     private let commandQItem = NSMenuItem(
         title: "Quit Meetfacts", action: #selector(commandQ), keyEquivalent: "q")
+    /// Controls › Start Recording, there only while something can record.
+    private let recordItem = NSMenuItem(
+        title: "Start Recording", action: #selector(toggleRecording), keyEquivalent: "r")
     /// The File and Controls menus' delegate: ⌘←, ⌘→ and ⌘⌫ go to text.
     private let lineKeys = LineEditingKeys()
 
@@ -51,6 +54,18 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// What the app is doing with a session folder right now (`SessionActivity`).
     /// Nil in `meetfacts sessions`, which has no app behind it: everything is idle.
     var activity: ((URL) -> SessionActivity)?
+    /// Start or stop a recording from the window's own menus (Controls ›
+    /// Start/Stop Recording, ⌘R). The daemon sets both; nil in `meetfacts
+    /// sessions`, which cannot record, and the item is then left out.
+    var onToggleRecording: (() -> Void)? {
+        didSet { recordItem.isHidden = onToggleRecording == nil }
+    }
+    var isRecording: (() -> Bool)?
+
+    /// `model` for the selftest, one that never reads the licence.
+    init(model: SessionsModel = SessionsModel()) {
+        self.model = model
+    }
 
     func windowWillClose(_ notification: Notification) {
         // Nothing to see it by and nothing to stop it with: audio carrying on
@@ -116,6 +131,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false)
         window.title = "Meetfacts"
+        window.onSpace = { [weak self] in self?.spacePlays() ?? false }
         // The sidebar runs under the title bar, as it does in Mail and Notes.
         window.titlebarAppearsTransparent = false
         window.titleVisibility = .visible
@@ -150,8 +166,13 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     // MARK: - Menu bar
 
     /// The app's menus while a window is open (HIG, The menu bar): every
-    /// command in the window is in here too, with its shortcut, so it can
-    /// be found, learned, and reached with Full Keyboard Access.
+    /// command the window offers is in here too — the sheets, Generate and
+    /// Retry, naming a speaker, playing — with its shortcut where it has
+    /// one, so it can be found and learned, and reached from the keyboard
+    /// and by Voice Control where Tab does not go: without Full Keyboard
+    /// Access, Tab stops at the search field and the list. A paragraph's
+    /// own timestamp and Edit buttons are the one exception; those are the
+    /// paragraph's accessibility actions, and Edit › Edit Paragraph.
     ///
     /// ⌘Q used to be bound to nothing at all, on the reasoning that quitting
     /// from here would take the recorder down with the window. That is a real
@@ -159,13 +180,17 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// what the setting says, and the menu item says which.
     func installMainMenu() {
         guard NSApp.mainMenu == nil else { return }
+        NSApp.mainMenu = mainMenu()
+    }
+
+    func mainMenu() -> NSMenu {
         let main = NSMenu()
         for menu in [appMenu(), fileMenu(), editMenu(), viewMenu(), controlsMenu(), windowMenu()] {
             let item = NSMenuItem()
             item.submenu = menu
             main.addItem(item)
         }
-        NSApp.mainMenu = main
+        return main
     }
 
     /// An item aimed at this controller. A capital letter for `key` means
@@ -211,6 +236,10 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         menu.addItem(item("Copy Transcript", #selector(copyTranscript), "c", [.command, .option]))
         menu.addItem(item("Show in Finder", #selector(showInFinder), "R"))
         menu.addItem(.separator())
+        // Retitled from what the pane would do now (`PaneCommand`).
+        menu.addItem(item("Transcribe Now", #selector(transcriptionCommand)))
+        menu.addItem(item("Generate Summary", #selector(summaryCommand)))
+        menu.addItem(.separator())
         menu.addItem(item("Move to Trash", #selector(moveToTrash), Self.key(NSBackspaceCharacter)))
         menu.addItem(.separator())
         menu.addItem(
@@ -239,6 +268,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         menu.addItem(findItem)
         menu.addItem(.separator())
         menu.addItem(item("Edit Paragraph", #selector(editParagraph), "e"))
+        // The chips above the transcript, one item each: the same popover.
+        let speakers = NSMenu(title: "Name Speaker")
+        speakers.delegate = self
+        let speakersItem = NSMenuItem(title: "Name Speaker", action: nil, keyEquivalent: "")
+        speakersItem.submenu = speakers
+        menu.addItem(speakersItem)
         return menu
     }
 
@@ -249,7 +284,8 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Hide Sidebar", #selector(toggleSidebar), "s", [.command, .control]))
         menu.addItem(item("Only Recordings That Need Attention", #selector(toggleAttention)))
-        menu.addItem(item("Refresh", #selector(refresh), "r"))
+        // No key: ⌘R is Start Recording, and ⇧⌘R is Show in Finder.
+        menu.addItem(item("Refresh", #selector(refresh)))
         menu.addItem(.separator())
         // The reading size (art direction §3): transcript and summary text
         // only, never the controls or the sidebar.
@@ -272,12 +308,19 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     private func controlsMenu() -> NSMenu {
         let menu = NSMenu(title: "Controls")
         menu.delegate = lineKeys
-        menu.addItem(item("Play", #selector(playPause)))
+        // ⌥⌘P, as Keynote plays: a menu key without ⌘ is matched with Shift
+        // too and taken from every text field, even greyed out. Plain Space
+        // plays as well, from the window itself (`SessionsWindow.keyDown`).
+        menu.addItem(item("Play", #selector(playPause), "p", [.command, .option]))
         menu.addItem(item("Back 15 Seconds", #selector(skipBack), Self.key(NSLeftArrowFunctionKey)))
         menu.addItem(item("Forward 15 Seconds", #selector(skipForward), Self.key(NSRightArrowFunctionKey)))
         menu.addItem(.separator())
         menu.addItem(item("Mute Me", #selector(muteMe)))
         menu.addItem(item("Mute Them", #selector(muteThem)))
+        menu.addItem(.separator())
+        recordItem.target = self
+        recordItem.isHidden = onToggleRecording == nil
+        menu.addItem(recordItem)
         return menu
     }
 
@@ -286,6 +329,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         menu.addItem(
             withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         menu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(item("Action Items…", #selector(showActionItems)))
+        menu.addItem(item("Speakers…", #selector(showSpeakers)))
         menu.addItem(.separator())
         menu.addItem(
             withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)),
@@ -325,9 +371,40 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     @objc private func skipForward() { model.player.skip(15) }
     @objc private func muteMe() { model.player.youOn.toggle() }
     @objc private func muteThem() { model.player.themOn.toggle() }
+    @objc private func toggleRecording() { onToggleRecording?() }
+    @objc private func showActionItems() { model.showingActions = true }
+    @objc private func showSpeakers() { model.showingSpeakers = true }
+
+    @objc private func transcriptionCommand() {
+        guard let id = model.selected?.id else { return }
+        model.pane = .transcript
+        model.transcriptionRequest = id
+    }
+
+    @objc private func summaryCommand() {
+        guard let id = model.selected?.id else { return }
+        model.pane = .summary
+        model.summaryRequest = id
+    }
+
+    @objc private func nameSpeaker(_ sender: NSMenuItem) {
+        guard let id = model.selected?.id, let speaker = sender.representedObject as? String else { return }
+        model.pane = .transcript
+        model.namingRequest = .init(session: id, speaker: speaker)
+    }
+
+    /// Space that reached the library window with nothing on the way
+    /// wanting it: play or pause, if there is anything to play.
+    private func spacePlays() -> Bool {
+        guard model.selected != nil, !model.player.isEmpty else { return false }
+        model.player.toggle()
+        return true
+    }
 
     @objc private func copyTranscript() {
-        if let session = model.selected { SessionDetail.copyTranscript(of: session) }
+        if let session = model.selected, SessionDetail.copyTranscript(of: session) {
+            AccessibilityNotification.Announcement("Transcript copied").post()
+        }
     }
 
     @objc private func showInFinder() {
@@ -355,17 +432,36 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
     /// moment it is shown rather than when the menu was built — an item that
     /// says "Quit" and closes a window is worse than no item.
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu.title == "Name Speaker" { return speakerItems(menu) }
         commandQItem.title = Config.commandQQuits()
             ? "Quit Meetfacts" : "Close Window, Keep Recording"
+    }
+
+    /// Edit › Name Speaker: the voices of the transcript on screen, in the
+    /// order of the chips.
+    private func speakerItems(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let speakers = model.speakerMenu.flatMap { $0.session == model.selected?.id ? $0.speakers : nil } ?? []
+        guard !speakers.isEmpty else {
+            menu.addItem(NSMenuItem(title: "No Speakers", action: nil, keyEquivalent: ""))
+            return
+        }
+        for speaker in speakers {
+            let entry = item(SessionStore.isNamed(speaker) ? "Rename \(speaker)…" : "Name \(speaker)…", #selector(nameSpeaker))
+            entry.representedObject = speaker
+            menu.addItem(entry)
+        }
     }
 
     /// Every item stays in its menu and greys out when it cannot act (HIG:
     /// always show the same set of menu items), and the items that are
     /// states say which one is on.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        // The library in front, not Settings or a sheet over it. With no key
-        // window at all the app is not active and no menu can be used.
-        let inLibrary = NSApp.keyWindow.map { $0 is SessionsWindow } ?? true
+        // The library in front, not Settings or a sheet over it. No key
+        // window is not the library either: after ⌘M, or once the last
+        // window closes, Meetfacts can still be the active app, and Play
+        // would then sound a meeting nobody can see, into a call perhaps.
+        let inLibrary = NSApp.keyWindow is SessionsWindow
         let session = inLibrary ? model.selected : nil
         let player = model.player
         let audio = inLibrary && session != nil && !player.isEmpty
@@ -403,14 +499,67 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
             item.state = player.themOn ? .off : .on
             return audio && player.hasThem
         case #selector(checkForUpdates): return Updater.shared.canCheck
+        default: return validateSessionItem(item, session: session, inLibrary: inLibrary)
+        }
+    }
+
+    /// The items added in round 4: recording, the sheets, and the commands
+    /// the session's panes offer (`PaneCommand`), titled as they would act.
+    private func validateSessionItem(_ item: NSMenuItem, session: Session?, inLibrary: Bool) -> Bool {
+        switch item.action {
+        case #selector(toggleRecording):
+            item.isHidden = onToggleRecording == nil
+            item.title = isRecording?() == true ? "Stop Recording" : "Start Recording"
+            return onToggleRecording != nil
+        case #selector(showActionItems), #selector(showSpeakers): return inLibrary
+        case #selector(transcriptionCommand):
+            let command = session.flatMap { model.transcriptionCommand?.for($0) }
+            item.title = command?.title ?? "Transcribe Now"
+            return command?.enabled ?? false
+        case #selector(summaryCommand):
+            let command = session.map {
+                model.summaryCommand?.for($0) ?? PaneCommand.summary(of: $0, allowsPro: model.allowsPro)
+            }
+            item.title = command?.title ?? "Generate Summary"
+            return command?.enabled ?? false
+        case #selector(nameSpeaker):
+            guard let session, let menu = model.speakerMenu, menu.session == session.id else { return false }
+            return !menu.locked
         default: return true
         }
     }
 }
 
 /// The library's window. Its own class so the menus can tell it from
-/// Settings and the sheets over it.
-final class SessionsWindow: NSWindow {}
+/// Settings and the sheets over it. Not final: the selftest stands in a key
+/// one, which a window kept off the screen cannot be.
+class SessionsWindow: NSWindow {
+    /// Space that went the whole way up the responder chain unclaimed: no
+    /// text, button or other control with focus wanted it. True if it played.
+    var onSpace: () -> Bool = { false }
+
+    override func keyDown(with event: NSEvent) {
+        // Held down, once: not play, pause, play at the key-repeat rate.
+        if Self.isPlayKey(event, isKey: isKeyWindow, focus: firstResponder), event.isARepeat || onSpace() { return }
+        super.keyDown(with: event)
+    }
+
+    /// Plain Space, in this window while it has the keyboard, and nothing
+    /// that types has focus. Not a menu key, which would be matched before
+    /// any of that is known; and not Shift-Space, which a text field types.
+    static func isPlayKey(_ event: NSEvent, isKey: Bool, focus: NSResponder?) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        return isKey && event.type == .keyDown && modifiers.isEmpty && event.charactersIgnoringModifiers == " "
+            && !isTextInput(focus)
+    }
+
+    /// A field editor, a text view or TextEditor taking typing, or anything
+    /// an input method is composing in.
+    static func isTextInput(_ responder: NSResponder?) -> Bool {
+        (responder as? NSText)?.isEditable == true || (responder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+}
 
 /// ⌘←, ⌘→ and ⌘⌫ belong to the text being typed, in any window.
 ///
@@ -476,7 +625,7 @@ final class SessionsModel {
     var columns: NavigationSplitViewVisibility = .all
     /// Re-read with the sessions, and when a window comes to the front, so a
     /// licence activated in Settings unlocks the summary without a restart.
-    var allowsPro = LicenceStore.allowsPro
+    var allowsPro: Bool
     /// Light or dark for both windows. Here rather than read from the config
     /// in each, so a change in Settings shows at once in the library too.
     var appearance = AppearanceMode.named(Config.appearanceMode())
@@ -494,6 +643,22 @@ final class SessionsModel {
     /// File › Rename…, and the list's Rename: the detail pane puts the cursor
     /// in the title and clears it.
     var renameRequest = false
+    /// The two sheets, from the toolbar and from Window › Action Items… and
+    /// Speakers….
+    var showingActions = false
+    var showingSpeakers = false
+    /// What File › Transcribe Now and Generate Summary say for the session
+    /// on screen, as its panes last worked it out (`PaneCommand`).
+    var transcriptionCommand: PaneCommand?
+    var summaryCommand: PaneCommand?
+    /// Those two items, chosen: the session they were chosen for. The pane
+    /// showing it acts and clears the request.
+    var transcriptionRequest: Session.ID?
+    var summaryRequest: Session.ID?
+    /// Edit › Name Speaker: the voices above the transcript on screen, and
+    /// whether a correction has them locked; and the one chosen.
+    var speakerMenu: SpeakerMenu?
+    var namingRequest: NamingRequest?
     /// The sessions the user asked to delete, held until they confirm.
     var pendingDelete: [Session] = []
     /// A file operation that did not happen, with a title saying which one.
@@ -510,6 +675,8 @@ final class SessionsModel {
     /// model is installed, and whether transcription is on at all.
     private(set) var modelsReady = true
     private(set) var transcriptionOn = true
+    /// The speech model this Mac is set to use, as of the last re-read.
+    private(set) var speechModel: LocalModel?
     /// The library's Needs Attention filter.
     var attentionOnly = false
     /// Transcript and summary text size (View › Bigger, Smaller, Actual
@@ -526,12 +693,25 @@ final class SessionsModel {
         let serial: Int
     }
 
+    struct SpeakerMenu: Equatable {
+        let session: Session.ID
+        let speakers: [String]
+        let locked: Bool
+    }
+
+    struct NamingRequest: Equatable {
+        let session: Session.ID
+        let speaker: String
+    }
+
     struct Failure: Sendable {
         let title: String
         let message: String
     }
 
-    init() {
+    /// `allowsPro` given only by the selftest, which must not read the keychain.
+    init(allowsPro: Bool = LicenceStore.allowsPro) {
+        self.allowsPro = allowsPro
         // A recording that stops, a transcript that lands, a summary that is
         // written: each re-reads the list, so the pane that was waiting for
         // it fills in without the window being reopened. Only while the
@@ -549,6 +729,7 @@ final class SessionsModel {
     func reload() {
         reloads += 1
         modelsReady = SessionStore.NoTranscript.speechModelReady()
+        speechModel = ModelsCommand.wanted().first
         transcriptionOn = Config.transcriptionEnabled()
         sessions = SessionStore.list()
         allowsPro = LicenceStore.allowsPro
@@ -576,10 +757,14 @@ final class SessionsModel {
         SessionsWindowController.shared.activity == nil ? nil : activities[session.id] ?? .idle
     }
 
-    /// The row's status mark (`Session.mark`).
+    /// The row's status mark (`Session.mark`). Whether the speech model is
+    /// downloading is read live, from the installer that is doing it, so
+    /// the marks and the Needs Attention count change as a download starts
+    /// and ends rather than at the next re-read.
     func mark(of session: Session) -> SessionMark? {
         session.mark(
             activity: activity(of: session) ?? .idle, modelsReady: modelsReady,
+            modelDownloading: speechModel.map(ModelInstaller.shared.isDownloading) ?? false,
             transcriptionOn: transcriptionOn)
     }
 
@@ -676,8 +861,6 @@ struct SessionsView: View {
     @Bindable var model: SessionsModel
 
     @State private var sort: SessionSort = .init(rawValue: Config.sessionSort() ?? "") ?? .newest
-    @State private var showingSpeakers = false
-    @State private var showingActions = false
     @State private var searching = false
     /// The window's width, which sets the reading surface's padding and the
     /// title size (`ReadingLayout`).
@@ -821,12 +1004,12 @@ struct SessionsView: View {
         } message: {
             Text(model.failure?.message ?? "")
         }
-        .sheet(isPresented: $showingSpeakers) {
+        .sheet(isPresented: $model.showingSpeakers) {
             SpeakerManager { model.reload() }
         }
-        .sheet(isPresented: $showingActions) {
+        .sheet(isPresented: $model.showingActions) {
             ActionItems(sessions: ordered) { id in
-                showingActions = false
+                model.showingActions = false
                 model.selection = [id]
                 model.pane = .summary
             }
@@ -874,6 +1057,7 @@ struct SessionsView: View {
         let found = await search.hits(for: term, in: model.sessions)
         guard !Task.isCancelled else { return }
         model.hits = found
+        AccessibilityNotification.Announcement(TranscriptSearch.announcement(for: found)).post()
         // Keep a selection that is still in the results; otherwise take the
         // first match rather than showing a session the search excluded.
         model.selection = model.selection.filter { found[$0] != nil }
@@ -902,8 +1086,8 @@ struct SessionsView: View {
             SessionDetail(
                 session: session, pane: $model.pane, query: model.query,
                 onRename: { rename(session, to: $0) },
-                onSpeakers: { showingSpeakers = true },
-                onActions: { showingActions = true }
+                onSpeakers: { model.showingSpeakers = true },
+                onActions: { model.showingActions = true }
             )
             .id(session.id)
             .transition(.opacity)
@@ -1455,6 +1639,7 @@ private struct SessionDetail: View {
             // edge they read as a tab bar, which this is not.
             .fixedSize()
             .help("Transcript (⌘1) or Summary (⌘2)")
+            .accessibilityLabel("View")
         }
         // Icon and word, as the concept draws them: four bare glyphs left
         // people guessing which one was Speakers. One short word each, so
@@ -1531,6 +1716,7 @@ private struct SessionDetail: View {
 
     private func copyTranscript() {
         guard Self.copyTranscript(of: session) else { return }
+        AccessibilityNotification.Announcement("Transcript copied").post()
         copiedTranscript = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             copiedTranscript = false
@@ -1596,6 +1782,10 @@ private struct TranscriptPane: View {
     @State private var visible: Set<Int> = []
     @FocusState private var focus: ReadingFocus?
     @FocusState private var surfaceFocused: Bool
+    /// The paragraph VoiceOver is sent to by Find Next and Find Previous.
+    @AccessibilityFocusState private var spoken: Int?
+    /// The Speakers rotor's targets: one per turn.
+    @Namespace private var turns
 
     /// The speaker whose naming popover is open, from its chip or from a
     /// paragraph's Rename action; a rename or merge that failed, and for
@@ -1624,6 +1814,10 @@ private struct TranscriptPane: View {
     }
 
     private var speakerOrder: [String] { SessionStore.speakerOrder(in: blocks) }
+
+    private var speakerMenu: SessionsModel.SpeakerMenu {
+        .init(session: session.id, speakers: speakerOrder, locked: editing != nil)
+    }
 
     var body: some View {
         Group {
@@ -1659,6 +1853,14 @@ private struct TranscriptPane: View {
             guard isEnabled else { return }
             beginEdit(paragraphToEdit)
         }
+        .onChange(of: speakerMenu, initial: true) { model.speakerMenu = speakerMenu }
+        .onDisappear { if model.speakerMenu?.session == session.id { model.speakerMenu = nil } }
+        // Edit › Name Speaker: the chip's own popover.
+        .onChange(of: model.namingRequest) {
+            guard let request = model.namingRequest, request.session == session.id else { return }
+            model.namingRequest = nil
+            openNaming(request.speaker)
+        }
         .confirmationDialog(
             mergeWording?.title ?? "",
             isPresented: Binding(get: { pendingMerge != nil }, set: { if !$0 { pendingMerge = nil } }),
@@ -1674,16 +1876,38 @@ private struct TranscriptPane: View {
         }
     }
 
-    /// The reading surface. Space plays and pauses here — only here, and
-    /// only when no control inside has focus — so a focused button, a field,
-    /// or a correction being typed keeps its Space.
+    /// The reading surface. Space plays and pauses here only when no control
+    /// inside has focus, so a focused button, a field, or a correction being
+    /// typed keeps its Space; elsewhere in the window, Space nothing took
+    /// plays too (`SessionsWindow.keyDown`).
     private func reading(_ proxy: ScrollViewProxy) -> some View {
         ScrollView { column }
+            // Turn by turn, for VoiceOver: a heading on every paragraph made
+            // the headings rotor hundreds long, so the turns are a rotor of
+            // their own.
+            .accessibilityRotor("Speakers") {
+                ForEach(blocks) { block in
+                    AccessibilityRotorEntry("\(block.speaker), \(Format.clock(block.startMs))", id: block.id, in: turns)
+                }
+            }
             .focusable()
+            // Not the system ring round the whole pane, which shouts; a
+            // quiet line in the control ink, so it is still clear where
+            // Space and Tab will go.
             .focusEffectDisabled()
             .focused($surfaceFocused)
-            .onKeyPress(.space) {
-                guard focus == nil, !model.player.isEmpty else { return .ignored }
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Studio.controlBorder, lineWidth: 1)
+                    .padding(2)
+                    .opacity(surfaceFocused ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            // Once a press, not at the key-repeat rate, and plain Space only:
+            // the window passes on the rest (`SessionsWindow.isPlayKey`).
+            .onKeyPress(.space, phases: .down) { press in
+                guard press.modifiers.subtracting(.capsLock).isEmpty,
+                      focus == nil, !model.player.isEmpty else { return .ignored }
                 model.player.toggle()
                 return .handled
             }
@@ -1728,7 +1952,9 @@ private struct TranscriptPane: View {
                     onRename: { openNaming(block.speaker) },
                     onHover: { inside in
                         if inside { hovered = block.id } else if hovered == block.id { hovered = nil }
-                    }
+                    },
+                    spoken: $spoken,
+                    rotor: turns
                 )
                 .id(block.id)
             }
@@ -1811,8 +2037,10 @@ private struct TranscriptPane: View {
     private func cancelEdit() {
         editing = nil
         editFailure = nil
-        // Back to the page, so Space plays again without a click.
-        surfaceFocused = true
+        // Back to the page, so Space plays and Tab goes on without a click.
+        // A turn later: in the same update that removes the editor, SwiftUI
+        // moves focus off the editor afterwards and leaves it on the window.
+        DispatchQueue.main.async { surfaceFocused = true }
     }
 
     /// Writes first, closes the editor only once the write is done. A failed
@@ -1923,6 +2151,10 @@ private struct TranscriptPane: View {
         // how you lose track of where you were.
         current = (current + delta + matches.count) % matches.count
         jump(proxy)
+        // VoiceOver goes there too, once the scroll has brought it into
+        // being: a lazy row far away does not exist until then.
+        guard let target = currentMatch?.id else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.05 : 0.4)) { spoken = target }
     }
 
     /// A short scroll, or with Reduce Motion a jump: the destination is what
@@ -1962,11 +2194,26 @@ struct NoTranscriptView: View {
 
     private var retry: ((URL) -> Void)? { SessionsWindowController.shared.onRetryTranscription }
 
+    /// File › Transcribe Now, Retry Transcription or Turn On Transcription.
+    private var command: PaneCommand {
+        .transcription(shown, canRetry: retry != nil, session: session.id)
+    }
+
     var body: some View {
         content
             .onChange(of: reason) { retried = false }
             .onChange(of: logTail) { retried = false }
             .onChange(of: activity) { retried = false }
+            .onChange(of: command, initial: true) { model.transcriptionCommand = command }
+            .onDisappear {
+                if model.transcriptionCommand?.session == session.id { model.transcriptionCommand = nil }
+            }
+            .onChange(of: model.transcriptionRequest, initial: true) {
+                guard model.transcriptionRequest == session.id else { return }
+                model.transcriptionRequest = nil
+                guard command.enabled else { return }
+                if shown == .off { turnOn() } else { requeue() }
+            }
     }
 
     @ViewBuilder
@@ -2211,7 +2458,8 @@ private struct SpeakerChip: View {
         .buttonStyle(.plain)
         .disabled(locked)
         .help(locked ? "Save or cancel the correction first" : named ? "Rename \(speaker)" : "Name this speaker")
-        .accessibilityLabel(named ? "Rename \(speaker)" : "Name \(speaker)")
+        .accessibilityLabel(VoiceControl.chip(speaker, named: named).label)
+        .accessibilityInputLabels(VoiceControl.chip(speaker, named: named).said.map { Text($0) })
         .onChange(of: presented) {
             guard presented else { return }
             // A name that failed to save stays in the field.
@@ -2297,6 +2545,10 @@ struct BlockView: View {
     var onSeek: () -> Void = {}
     var onRename: () -> Void = {}
     var onHover: (Bool) -> Void = { _ in }
+    /// Where Find Next sends VoiceOver, and the Speakers rotor this turn is
+    /// an entry of.
+    var spoken: AccessibilityFocusState<Int?>.Binding?
+    var rotor: Namespace.ID?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -2312,14 +2564,14 @@ struct BlockView: View {
         HStack(alignment: .top, spacing: Studio.Space.m) {
             Button(action: onSeek) {
                 Text(clock)
-                    .font(.system(size: 11).monospacedDigit())
+                    .font(.system(size: ReadingSize.scaled(11, at: readingSize)).monospacedDigit())
                     .foregroundStyle(Studio.textSecondary)
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: ReadingSize.scaled(44, at: readingSize), alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focused(focus, equals: .timestamp(block.id))
-            .padding(.top, 3)
+            .padding(.top, ReadingSize.scaled(3, at: readingSize))
             .help("Play from here")
             .accessibilityLabel("Play from \(clock)")
 
@@ -2331,9 +2583,9 @@ struct BlockView: View {
             onHover(inside)
         }
         .modifier(TurnAccessibility(
-            isEditing: isEditing, label: "\(block.speaker), \(clock)", text: block.text,
+            id: block.id, isEditing: isEditing, speaker: block.speaker, clock: clock, text: block.text,
             canEdit: canEdit, onSeek: onSeek, onEdit: onEdit, onRename: onRename,
-            speaker: block.speaker))
+            spoken: spoken, rotor: rotor))
     }
 
     private var turn: some View {
@@ -2384,9 +2636,9 @@ struct BlockView: View {
         HStack(spacing: Studio.Space.s) {
             // Colour is never the only speaker identification: the initials
             // are in the disc and the name is always beside it.
-            SpeakerAvatar(name: block.speaker, slot: slot, size: 22)
+            SpeakerAvatar(name: block.speaker, slot: slot, size: ReadingSize.scaled(22, at: readingSize))
             Text(block.speaker)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: ReadingSize.scaled(13, at: readingSize), weight: .semibold))
                 .foregroundStyle(SpeakerPalette.ink(slot))
             Spacer(minLength: 0)
             if isEditing {
@@ -2421,6 +2673,7 @@ struct BlockView: View {
             TextEditor(text: $draft)
                 .font(.system(size: readingSize))
                 .focused(focus, equals: .editor)
+                .accessibilityLabel(VoiceControl.correction(block.speaker, at: clock))
                 .frame(minHeight: 72)
                 .scrollContentBackground(.hidden)
                 .padding(6)
@@ -2448,33 +2701,65 @@ struct BlockView: View {
 }
 
 /// A turn of the transcript, to VoiceOver: one element — who, when, and what
-/// they said — that is a heading, so the rotor steps from speaker to
-/// speaker, with Play, Edit and Rename as its actions. While it is being
-/// corrected it opens up again, so the editor inside can be reached.
+/// they said — with Play, Edit and Rename as its actions, and an entry in
+/// the Speakers rotor. Pressing it plays from it, which is what Voice
+/// Control's "click 0:18" and Switch Control do: the timestamp and Edit
+/// buttons are folded into it. While it is being corrected it opens up
+/// again, so the editor inside can be reached.
 private struct TurnAccessibility: ViewModifier {
+    let id: Int
     let isEditing: Bool
-    let label: String
+    let speaker: String
+    let clock: String
     let text: String
     let canEdit: Bool
     let onSeek: () -> Void
     let onEdit: () -> Void
     let onRename: () -> Void
-    let speaker: String
+    var spoken: AccessibilityFocusState<Int?>.Binding?
+    var rotor: Namespace.ID?
 
     func body(content: Content) -> some View {
         if isEditing {
             content.accessibilityElement(children: .contain)
         } else {
-            content
+            let turn = content
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
+                .accessibilityLabel("\(speaker), \(clock)")
                 .accessibilityValue(text)
-                .accessibilityAddTraits(.isHeader)
+                .accessibilityInputLabels(VoiceControl.turn(speaker, at: clock).map { Text($0) })
+                .accessibilityAction(.default, onSeek)
                 .accessibilityAction(named: "Play from Here", onSeek)
                 .accessibilityAction(named: "Edit Paragraph") { if canEdit { onEdit() } }
                 .accessibilityAction(named: "Rename \(speaker)", onRename)
+            if let spoken, let rotor {
+                turn.accessibilityFocused(spoken, equals: id).accessibilityRotorEntry(id: id, in: rotor)
+            } else {
+                turn
+            }
         }
     }
+}
+
+/// The names Voice Control and VoiceOver are given where they differ from
+/// the words on screen. Voice Control matches what is said against the input
+/// labels, so the first is always what is printed there.
+enum VoiceControl {
+    /// A turn: its timestamp, or who and when ("click 0:18", "click Anna
+    /// Weber 0:18").
+    static func turn(_ speaker: String, at clock: String) -> [String] { [clock, "\(speaker) \(clock)"] }
+
+    /// A speaker chip: what it does as its name, what it shows to say.
+    static func chip(_ speaker: String, named: Bool) -> (label: String, said: [String]) {
+        let label = named ? "Rename \(speaker)" : "Name \(speaker)"
+        return (label, [speaker, label])
+    }
+
+    /// A player track: "Me" on the button, "Me track" to VoiceOver.
+    static func track(_ name: String) -> (label: String, said: [String]) { ("\(name) track", [name, "\(name) track"]) }
+
+    /// The correction editor, which has no visible label.
+    static func correction(_ speaker: String, at clock: String) -> String { "Correction, \(speaker) at \(clock)" }
 }
 
 // MARK: - Summary
@@ -2576,7 +2861,11 @@ private struct SummaryPane: View {
             guard !loaded else { return }
             reread()
             loaded = true
+            takeRequest()
         }
+        .onChange(of: command, initial: true) { model.summaryCommand = command }
+        .onDisappear { if model.summaryCommand?.session == session.id { model.summaryCommand = nil } }
+        .onChange(of: model.summaryRequest) { takeRequest() }
         // Summarized while the window was closed, or just now by the app:
         // the list is re-read either way.
         .onChange(of: session.hasSummary) { reread() }
@@ -2605,6 +2894,23 @@ private struct SummaryPane: View {
                 noEngine = true
             }
         }
+    }
+
+    /// What File › Generate Summary says and does for this session.
+    private var command: PaneCommand {
+        let shown = summary?.isEmpty == false
+        return .summary(
+            session: session.id, hasSummary: shown, action: emptyState.action,
+            canRegenerate: model.allowsPro && !noEngine, failed: failure != nil,
+            busy: generating || summarizingElsewhere || !loaded)
+    }
+
+    /// The menu item chosen: what the pane's own button would do.
+    private func takeRequest() {
+        guard loaded, model.summaryRequest == session.id else { return }
+        model.summaryRequest = nil
+        guard command.enabled else { return }
+        if summary?.isEmpty == false, failure == nil { regenerating = true } else { generate() }
     }
 
     private var emptyState: SummaryEmptyState {
@@ -2808,6 +3114,7 @@ private struct SummaryPane: View {
     private func pill(_ summary: MeetingSummary) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "sparkles").font(.system(size: 10))
+                .accessibilityHidden(true)
             Text(SessionStore.provenance(engine: summary.engine, ranOn: summary.ranOn))
                 .font(.system(size: 11, weight: .medium))
         }
@@ -2876,6 +3183,9 @@ private struct SummaryPane: View {
                     Task { @MainActor in stage = next }
                 }
                 lastFailure = nil
+                // The failure is said out loud; so is the success, which
+                // otherwise lands silently in a pane VoiceOver is not on.
+                AccessibilityNotification.Announcement("Summary written").post()
             } catch {
                 let said = SessionStore.summaryFailure(error)
                 failure = said
@@ -2886,6 +3196,58 @@ private struct SummaryPane: View {
             generating = false
             startedAt = nil
         }
+    }
+}
+
+/// A command one of a session's panes offers the menu bar: what the item
+/// says, and whether it can run now. Kept with the session it is for, so a
+/// pane on its way out cannot speak for the one replacing it.
+struct PaneCommand: Equatable {
+    let session: Session.ID
+    let title: String
+    let enabled: Bool
+
+    func `for`(_ shown: Session) -> PaneCommand? { session == shown.id ? self : nil }
+
+    /// File › Transcribe Now, from what the empty transcript pane says.
+    static func transcription(
+        _ shown: SessionStore.NoTranscript.Shown, canRetry: Bool, session: Session.ID
+    ) -> PaneCommand {
+        switch shown {
+        case .off: return PaneCommand(session: session, title: "Turn On Transcription", enabled: true)
+        case .failed: return PaneCommand(session: session, title: "Retry Transcription", enabled: canRetry)
+        case .notQueued: return PaneCommand(session: session, title: "Transcribe Now", enabled: canRetry)
+        default: return PaneCommand(session: session, title: "Transcribe Now", enabled: false)
+        }
+    }
+
+    /// File › Generate Summary, from the Summary pane: Summarize Again… over
+    /// a summary (it asks first), Try Summary Again after a failure,
+    /// Generate Summary before there is one. Greyed out while one is being
+    /// written, and wherever the pane offers no button.
+    static func summary(
+        session: Session.ID, hasSummary: Bool, action: SummaryEmptyState.Action, canRegenerate: Bool,
+        failed: Bool, busy: Bool
+    ) -> PaneCommand {
+        let title: String
+        let enabled: Bool
+        if hasSummary {
+            title = failed ? "Try Summary Again" : "Summarize Again…"
+            enabled = canRegenerate
+        } else {
+            title = action == .tryAgain ? "Try Summary Again" : "Generate Summary"
+            enabled = action == .generate || action == .tryAgain
+        }
+        return PaneCommand(session: session, title: title, enabled: enabled && !busy)
+    }
+
+    /// Before the Summary pane has been opened, from the files: chosen, it
+    /// opens the pane, which then does what the pane would.
+    static func summary(of session: Session, allowsPro: Bool) -> PaneCommand {
+        let possible = allowsPro && session.hasTranscript && !session.nothingSaid
+        return PaneCommand(
+            session: session.id, title: session.hasSummary ? "Summarize Again…" : "Generate Summary",
+            enabled: possible)
     }
 }
 
@@ -2950,7 +3312,15 @@ struct ActionRow: View {
     /// The session's speaker colours, so the owner is the same colour here
     /// as in the transcript.
     var slots: [String: Int] = [:]
+    /// Where the cross-session list sends focus after a tick.
+    var focus: Focus?
     let onToggle: () -> Void
+
+    struct Focus {
+        let id: String
+        let spoken: AccessibilityFocusState<String?>.Binding
+        let keyboard: FocusState<String?>.Binding
+    }
 
     @Environment(\.readingSize) private var readingSize
 
@@ -2960,10 +3330,7 @@ struct ActionRow: View {
             // the deck, checkbox, checked" rather than "button". The label is
             // hidden only visually, so the task text beside it stays
             // selectable rather than becoming the checkbox's click target.
-            Toggle(item.task, isOn: Binding(get: { item.done }, set: { _ in onToggle() }))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .help(item.done ? "Mark as still open" : "Mark as done")
+            checkbox
 
             Text(item.task)
                 .readingText(readingSize)
@@ -2982,6 +3349,19 @@ struct ActionRow: View {
                     .foregroundStyle(SpeakerPalette.ink(slot))
                     .accessibilityLabel("Owner: \(owner)")
             }
+        }
+    }
+
+    @ViewBuilder
+    private var checkbox: some View {
+        let toggle = Toggle(item.task, isOn: Binding(get: { item.done }, set: { _ in onToggle() }))
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .help(item.done ? "Mark as still open" : "Mark as done")
+        if let focus {
+            toggle.accessibilityFocused(focus.spoken, equals: focus.id).focused(focus.keyboard, equals: focus.id)
+        } else {
+            toggle
         }
     }
 }
@@ -3008,6 +3388,23 @@ struct ActionItems: View {
     @State private var failure: String?
     /// Speaker colours per session, read once for the sessions listed.
     @State private var slots: [Session.ID: [String: Int]] = [:]
+    /// The checkbox VoiceOver and the keyboard go to after a tick takes
+    /// the one they were on out of the list.
+    @AccessibilityFocusState private var spoken: String?
+    @FocusState private var focused: String?
+
+    /// "Done: Send the deck, 3 open", as the tick is said.
+    nonisolated static func tickAnnouncement(task: String, done: Bool, open: Int) -> String {
+        (done ? "Done: " : "Open again: ") + task + ", \(open) open"
+    }
+
+    /// The row to focus once `ticked` has been ticked: itself while it is
+    /// still listed, else the next one that is, else the one before.
+    nonisolated static func focusAfterTick(_ ticked: String, was: [String], now: [String]) -> String? {
+        if now.contains(ticked) { return ticked }
+        guard let index = was.firstIndex(of: ticked) else { return now.first }
+        return was[(index + 1)...].first(where: now.contains) ?? was[..<index].last(where: now.contains)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -3028,6 +3425,7 @@ struct ActionItems: View {
             Text("Action Items")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
+                .accessibilityAddTraits(.isHeader)
             Text("Everything still open, across every recording.")
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
@@ -3079,7 +3477,10 @@ struct ActionItems: View {
 
     private func row(_ tracked: SessionStore.TrackedAction) -> some View {
         VStack(alignment: .leading, spacing: Studio.Space.xs) {
-            ActionRow(item: tracked.item, slots: slots[tracked.session.id] ?? [:]) { toggle(tracked) }
+            ActionRow(
+                item: tracked.item, slots: slots[tracked.session.id] ?? [:],
+                focus: ActionRow.Focus(id: tracked.id, spoken: $spoken, keyboard: $focused)
+            ) { toggle(tracked) }
             // Which meeting said so. A task with no provenance is a task
             // nobody can check, so this is a link rather than a caption.
             Button {
@@ -3131,11 +3532,21 @@ struct ActionItems: View {
     }
 
     private func toggle(_ tracked: SessionStore.TrackedAction) {
+        let was = items.map(\.id)
         do {
             try SessionStore.setActionItem(
                 at: tracked.index, done: !tracked.item.done, in: tracked.session.dir)
             failure = nil
             load()
+            AccessibilityNotification.Announcement(Self.tickAnnouncement(
+                task: tracked.item.task, done: !tracked.item.done,
+                open: items.filter { !$0.item.done }.count)).post()
+            // A turn later, once the row it was on has gone.
+            let next = Self.focusAfterTick(tracked.id, was: was, now: items.map(\.id))
+            DispatchQueue.main.async {
+                spoken = next
+                focused = next
+            }
         } catch {
             failure = Self.tickFailure
             AccessibilityNotification.Announcement(Self.tickFailure).post()
@@ -3197,6 +3608,7 @@ private struct SpeakerManager: View {
             Text("Speakers")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
+                .accessibilityAddTraits(.isHeader)
             Text("Voices Meetfacts recognises, so it can label them without being asked again.")
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
@@ -3324,8 +3736,13 @@ private struct Empty<Actions: View>: View {
 
     var body: some View {
         ContentUnavailableView {
+            // One heading, the title: the symbol only pictures it, and read
+            // aloud on its own it was "Mute" or "waveform".
             Label(title, systemImage: symbol)
                 .foregroundStyle(Studio.textPrimary)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(.isHeader)
         } description: {
             if let message {
                 Text(message).foregroundStyle(Studio.textSecondary)

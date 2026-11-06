@@ -49,10 +49,13 @@ enum SummaryPrompt {
 
     /// The summary is for the people in the meeting, so it is in their
     /// language, however English the instructions around it are: a German
-    /// meeting gets a German summary, title and action items included.
+    /// meeting gets a German summary, title and action items included. One
+    /// language, the one most of it is spoken in: told only "the language it
+    /// is spoken in", a German meeting with English in it came back half in each.
     static let language = "Write the title, overview, key points, decisions and action items in the "
-        + "language the transcript is spoken in, even though these instructions are in English: a German "
-        + "meeting gets a German summary. Only the JSON keys stay in English."
+        + "language most of the transcript is spoken in, all of them in that one language, even where some "
+        + "of it is in another and even though these instructions are in English: a German meeting gets a "
+        + "German summary. Only the JSON keys stay in English."
 
     /// First pass for a transcript too long to summarize in one request.
     /// Notes in the meeting's own language, so the summary written from
@@ -62,7 +65,7 @@ enum SummaryPrompt {
         Condense this section of a meeting transcript into terse notes. Keep
         every decision, commitment, name and number. Drop small talk and
         repetition. Write notes, not prose, and invent nothing.
-        Write them in the language the transcript is spoken in.
+        Write them all in the language most of it is spoken in.
 
         \"\"\"
         \(chunk)

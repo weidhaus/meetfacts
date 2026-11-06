@@ -41,6 +41,141 @@ extension SelfTest {
         alarmWords(c)
         trialEnd(c)
         try summaryRecord(c)
+        print("\nUX · shell, round 4")
+        spokenAloud(c)
+        seams(c)
+    }
+
+    /// VoiceOver hears a recording start and stop, the countdown and a new
+    /// problem, once each: never a tick, never a flap. The consent panel
+    /// says its question and stays while VoiceOver runs.
+    private func spokenAloud(_ c: Checks) {
+        let steps: [(String, String, String)] = MainActor.assumeIsolated {
+            var out: [(String, String, String)] = []
+            func note(_ actual: Any?, _ expected: Any?, _ label: String) {
+                out.append(("\(actual.map { "\($0)" } ?? "nil")", "\(expected.map { "\($0)" } ?? "nil")", label))
+            }
+            var menu = MenuAnnouncer()
+            note([menu.phase(.idle), menu.phase(.starting), menu.phase(.recording), menu.phase(.recording),
+                  menu.phase(.recording), menu.phase(.idle, lasted: 754), menu.phase(.idle)].map { $0 ?? "-" },
+                 ["-", "Starting recording", "Recording", "-", "-", "Recording stopped, 12 minutes", "-"],
+                 "spoken: starting, recording and stopped with its length, once each; the ticks between say nothing")
+            note([menu.phase(.starting), menu.phase(.idle)].map { $0 ?? "-" }, ["Starting recording", "-"],
+                 "spoken: a failed start leaves it to the problem row")
+            note([0.4, 40, 60, 119, 3_600, 3_660, 7_380].map(MenuAnnouncer.spoken),
+                 ["0 seconds", "40 seconds", "1 minute", "1 minute", "1 hour", "1 hour 1 minute", "2 hours 3 minutes"],
+                 "spoken: a length in words, never “12:34”, which reads as a time of day")
+            let countdown = [nil, 60, 59, 58, nil, nil, 60].map { menu.countdown($0) != nil }
+            note(countdown, [false, true, false, false, false, false, true],
+                 "spoken: the auto-stop countdown when it begins, not every second of it")
+            var fresh = MenuAnnouncer()
+            note(menu.countdown(nil) == nil && fresh.countdown(60)?.contains("Keep Recording") == true, true,
+                 "spoken: and it says how to keep recording")
+
+            var clock = Date(timeIntervalSince1970: 1_800_000_000)
+            var deferring = false
+            var changes = 0
+            let health = Health(deferring: { _ in deferring }, now: { clock }) { _ in }
+            health.onChange = { changes += 1 }
+            var said = MenuAnnouncer()
+            health.report("rec.mic.zeros", "Jabra is sending no signal")
+            note(said.problems(health.problems), "Meetfacts: Jabra is sending no signal", "spoken: a problem as it alerts")
+            health.report("rec.mic.zeros", "Jabra Link 390 is sending no signal")
+            note(said.problems(health.problems), nil, "spoken: reworded, it is not said again")
+            clock.addTimeInterval(10)
+            health.clear("rec.mic.zeros")
+            _ = said.problems(health.problems)
+            health.report("rec.mic.zeros", "Jabra is sending no signal")
+            note(said.problems(health.problems), nil, "spoken: a flap's quiet return is not said, as it is not alerted")
+            deferring = true
+            health.report("doctor.microphone", "Meetfacts can’t use the microphone")
+            note(said.problems(health.problems), nil, "spoken: held back while the alert is")
+            deferring = false
+            let before = changes
+            health.releaseDeferred()
+            note(changes - before, 1, "spoken: a released alert tells the menu")
+            note(said.problems(health.problems), "Meetfacts: Meetfacts can’t use the microphone",
+                 "spoken: and is said when it goes out")
+            health.releaseDeferred()
+            note(changes - before, 1, "spoken: nothing released, nothing changed")
+
+            note([ConsentPanel.autoCloseDelay(voiceOver: false), ConsentPanel.autoCloseDelay(voiceOver: true)].map {
+                $0.map { "\($0)" } ?? "-"
+            }, ["\(Duration.seconds(10))", "-"], "consent: closes itself after 10 s, never while VoiceOver runs")
+            note(ConsentPanel.recordingAnnouncement(.deSie), "Meetfacts is recording. Ask: Die Aufnahme läuft – sind alle einverstanden?",
+                 "consent: the switch to recording says the question to ask")
+            return out
+        }
+        for (actual, expected, label) in steps { c.expect(actual, expected, label) }
+    }
+
+    /// The round's seams: warnings push as warnings, a lobby's end is not
+    /// news, a recording sleep ended offers the next, a session in an old
+    /// folder opens in Finder, and every Start/Stop is the menu's button.
+    private func seams(_ c: Checks) {
+        let steps: [(String, String, String)] = MainActor.assumeIsolated {
+            var out: [(String, String, String)] = []
+            func note(_ actual: Any?, _ expected: Any?, _ label: String) {
+                out.append(("\(actual.map { "\($0)" } ?? "nil")", "\(expected.map { "\($0)" } ?? "nil")", label))
+            }
+            var clock = Date(timeIntervalSince1970: 1_800_000_000)
+            var alerts: [Health.Alert] = []
+            let health = Health(deferring: { _ in false }, now: { clock }) { alerts.append($0) }
+            let lobby = OneSideMissing.words(heardThisRecording: false, workedOnThisMac: true, leftOut: nil)
+            for (id, text) in [(lobby.id, lobby.text), ("rec.mic.zeros", "Jabra is sending no signal"),
+                               ("disk.space", "Only 1.2 GB of disk space left"),
+                               ("doctor.microphone", "Meetfacts can’t use the microphone")] {
+                health.report(id, text)
+            }
+            note(alerts.map(\.urgent), [false, true, false, true],
+                 "urgent: only what loses the meeting; a lobby's “no sound yet” and a disk filling up push as warnings")
+            clock.addTimeInterval(120)
+            alerts = []
+            AppController.otherSideHeard(health)
+            note(alerts.count, 0, "lobby: they joined — the warning goes with no second notice")
+            note(health.problems.contains { $0.id == lobby.id }, false, "lobby: and is gone from the menu")
+            let permission = OneSideMissing.words(heardThisRecording: false, workedOnThisMac: false, leftOut: nil)
+            health.report(permission.id, permission.text)
+            clock.addTimeInterval(120)
+            AppController.otherSideHeard(health)
+            note(alerts.last?.title, "Meetfacts — Your call’s audio is recording",
+                 "lobby: a missing side that was the permission still says it is back")
+
+            let stopped = AppController.sleepNotice(.stopped(minutes: 20), title: "Standup")
+            note(stopped?.category, Notifications.Meeting.category,
+                 "sleep: the notice that a sleep ended the recording carries Start Recording")
+            note(stopped?.body.hasSuffix("Start a new recording for what’s next.") == true
+                    && AppController.sleepNotice(.paused(minutes: 3), title: "Standup")?.category == nil
+                    && AppController.sleepNotice(.carryOn, title: "Standup") == nil, true,
+                 "sleep: a pause has no button, and a moment's sleep no notice")
+
+            let root = URL(fileURLWithPath: "/Users/someone/Recordings", isDirectory: true)
+            let here = AppController.sessionDir("/Users/someone/Recordings/2026-11-06 10-00", root: root)!
+            let old = AppController.sessionDir("/Volumes/Old/Recordings/2026-10-01 09-00", root: root)!
+            let named = AppController.sessionDir("2026-11-05 15-30", root: root)!
+            note([here, named, old].map { AppController.inLibrary($0, root: root) }, [true, true, false],
+                 "old folder: a session in this folder opens in the library, one in an earlier folder in Finder")
+            note(AppController.inLibrary(here, root: URL(fileURLWithPath: "/Users/someone/Recordings/")), true,
+                 "old folder: whatever the slash at the end of the folder's path")
+
+            note([(false, false), (true, false), (false, true), (true, true)]
+                .map { "\(AppController.toggling(recording: $0.0, starting: $0.1))" },
+                 ["start", "stop", "stopOnceStarted", "stopOnceStarted"],
+                 "toggle: start when idle, stop when recording, and a Stop during a start kept until it runs")
+            // An intent presses only through `toggling`, so Start never opens
+            // a second recording and Stop during a start is kept, not lost.
+            note([(true, false), (true, true), (false, true), (false, false)]
+                .map { RecordingIntents.presses(start: $0.0, recordingOrStarting: $0.1) },
+                 [true, false, true, false],
+                 "intents: Start presses only while idle, Stop only while recording or starting")
+            note([IntentsMetadata.objects(beside: "/Users/someone/meetfacts/.build/out/Products/Release/meetfacts")?.path,
+                  IntentsMetadata.objects(beside: "/Applications/meetfacts.app/Contents/MacOS/meetfacts")?.path],
+                 ["/Users/someone/meetfacts/.build/out/Intermediates.noindex/meetfacts.build/Release/meetfacts-p.build/"
+                    + "Objects-normal/arm64", nil],
+                 "intents: their metadata is built from the objects beside a checkout's binary, and only there")
+            return out
+        }
+        for (actual, expected, label) in steps { c.expect(actual, expected, label) }
     }
 
     /// The policy holdfn shares: alert when raised unless deferred, then once
@@ -924,7 +1059,9 @@ extension SelfTest {
         let prompt = SummaryPrompt.build(transcript: "me: Hallo zusammen.", context: nil)
         c.expect(prompt.contains(SummaryPrompt.language) && SummaryPrompt.language.contains("German meeting gets a German summary"),
                  true, "language: the summary, title and action items are asked for in the transcript's language")
-        c.expect(SummaryPrompt.condense(chunk: "me: Hallo.").contains("Write them in the language the transcript is spoken in."),
+        c.expect(SummaryPrompt.language.contains("in the language most of the transcript is spoken in, all of them in that one language"),
+                 true, "language: one language, the one most of it is spoken in — never half German, half English")
+        c.expect(SummaryPrompt.condense(chunk: "me: Hallo.").contains("Write them all in the language most of it is spoken in."),
                  true, "language: and so are the notes a long meeting is condensed into")
 
         let remote = URL(string: "https://mac-studio.local:8000")!

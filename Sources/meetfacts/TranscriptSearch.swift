@@ -30,6 +30,16 @@ actor TranscriptSearch {
         return results
     }
 
+    /// What VoiceOver says when the results land: the sidebar changes under
+    /// the search field, and nothing else would tell anyone it had.
+    nonisolated static func announcement(for hits: [Session.ID: Int]) -> String {
+        switch hits.count {
+        case 0: return "No matches"
+        case 1: return "1 recording matches"
+        default: return "\(hits.count) recordings match"
+        }
+    }
+
     private func text(of session: Session) -> String {
         let stamp = (try? session.dir.appendingPathComponent("transcript.json")
             .resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
