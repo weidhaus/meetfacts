@@ -34,6 +34,7 @@ extension SelfTest {
         print("\nUX · shell, round 3")
         try quitAndStop(c)
         try resumeSkips(c)
+        try oldRoots(c)
         try nothingTranscribed(c)
         sleepSpan(c)
         channelMix(c)
@@ -660,6 +661,45 @@ extension SelfTest {
             try fm.removeItem(at: stopped)
             c.expect(TranscriptionCoordinator.exists(stopped), false,
                      "a queued folder that was trashed is skipped, with no failure and no Retry")
+        }
+    }
+
+    /// A recordings folder changed in Settings: the folders sessions were
+    /// made in before are still scanned at launch, and a notification finds
+    /// its session by path, wherever the folder is now.
+    private func oldRoots(_ c: Checks) throws {
+        let suite = "meetfacts.selftest.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try scratch("roots") { base in
+            let old = base.appendingPathComponent("Old", isDirectory: true)
+            let new = base.appendingPathComponent("New", isDirectory: true)
+            func roots(_ current: URL) -> [String] { Config.recordingRoots(current: current, defaults).map(\.lastPathComponent) }
+            c.expect(roots(new), ["New"], "roots: nothing remembered — the current folder only")
+            Config.rememberRoot(old, defaults)
+            c.expect(roots(new), ["New", "Old"], "roots: after a change of folder, the last one is scanned too")
+            Config.rememberRoot(new, defaults)
+            Config.rememberRoot(URL(fileURLWithPath: old.path + "/"), defaults)
+            c.expect(roots(base.appendingPathComponent("Other")), ["Other", "Old", "New"],
+                     "roots: newest first, each folder once however it is spelled")
+            for i in 0..<9 { Config.rememberRoot(base.appendingPathComponent("R\(i)"), defaults) }
+            c.expect(roots(base.appendingPathComponent("R8")), ["R8", "R7", "R6", "R5", "R4"],
+                     "roots: only the last \(Config.rootsKept) are kept")
+
+            Config.rememberRoot(old, defaults)
+            let queued = old.appendingPathComponent("2026.11.06-0900", isDirectory: true)
+            try FileManager.default.createDirectory(at: queued, withIntermediateDirectories: true)
+            try writeLPCM(queued.appendingPathComponent("mic.caf"))
+            try JSONSerialization.data(withJSONObject: ["files": ["mic": "mic.caf"], "compressed": false])
+                .write(to: queued.appendingPathComponent("meta.json"))
+            let found = Config.recordingRoots(current: new, defaults)
+                .flatMap { TranscriptionCoordinator.pending(in: $0, recover: true, skipping: []).transcribe }
+            c.expect(found.map { $0.standardizedFileURL.path }, [queued.standardizedFileURL.path],
+                     "roots: a session left queued in the last folder is found at launch and finished there")
+            c.expect([AppController.sessionDir(queued.path, root: new), AppController.sessionDir("2026.11.06-1000", root: new)]
+                        .map { $0?.standardizedFileURL.path },
+                     [queued.standardizedFileURL.path, new.appendingPathComponent("2026.11.06-1000").standardizedFileURL.path],
+                     "roots: a notification's Retry finds its session by path in the old folder; an older one by name")
         }
     }
 

@@ -140,9 +140,10 @@ actor TranscriptionCoordinator {
         drainIfIdle()
     }
 
-    /// Scan the recordings root for sessions that finished (meta.json exists)
-    /// but were never transcribed, and transcripts whose automatic summary
-    /// was cut short (`pending`).
+    /// Scan recordings roots — the current one, and those sessions were made
+    /// in before it (`Config.recordingRoots`) — for sessions that finished
+    /// (meta.json exists) but were never transcribed, and transcripts whose
+    /// automatic summary was cut short (`pending`).
     ///
     /// `recover` rebuilds the meta.json of sessions killed mid-meeting, at
     /// launch. Never a live one (`isLive`): sweeping a recording in progress
@@ -151,40 +152,42 @@ actor TranscriptionCoordinator {
     /// rebuilt at all. `skipping` names the recording running now, which is
     /// never queued either way. `rescan`: a folder that looked live is looked
     /// at once more, `liveWindow` later.
-    func resumePending(root: URL, recover: Bool = true, skipping: [URL] = [], rescan: Bool = true) {
+    func resumePending(roots: [URL], recover: Bool = true, skipping: [URL] = [], rescan: Bool = true) {
         guard Config.transcriptionEnabled() else {
             // Nothing to queue, but a recording a quit stopped before its
             // enqueue still has LPCM tracks and an on_stop hook to run.
-            for dir in Self.uncompressed(in: root, skipping: skipping) {
+            for dir in roots.flatMap({ Self.uncompressed(in: $0, skipping: skipping) }) {
                 Self.compressIfPending(in: dir)
                 runHook(for: dir)
             }
             return
         }
-        let found = Self.pending(in: root, recover: recover, skipping: skipping)
-        for dir in found.transcribe where !queue.contains(.session(dir)) && current != .session(dir) {
+        let found = roots.map { Self.pending(in: $0, recover: recover, skipping: skipping) }
+        let transcribe = found.flatMap(\.transcribe), live = found.flatMap(\.live)
+        for dir in transcribe where !queue.contains(.session(dir)) && current != .session(dir) {
             queue.append(.session(dir))
         }
         // Only while automatic summaries still run; otherwise the window's
         // Generate Summary is the way, and nothing is started unasked.
-        let summaries = found.summarize.isEmpty || !ProFeature.autoSummary.isActive() ? [] : found.summarize
+        let cutShort = found.flatMap(\.summarize)
+        let summaries = cutShort.isEmpty || !ProFeature.autoSummary.isActive() ? [] : cutShort
         for dir in summaries where !queue.contains(.summary(dir)) && current != .summary(dir) {
             queue.append(.summary(dir))
         }
-        if !found.transcribe.isEmpty || !summaries.isEmpty {
+        if !transcribe.isEmpty || !summaries.isEmpty {
             FileHandle.standardError.write(Data(
-                "resuming \(found.transcribe.count) untranscribed, \(summaries.count) unsummarized session(s)\n".utf8
+                "resuming \(transcribe.count) untranscribed, \(summaries.count) unsummarized session(s)\n".utf8
             ))
             publishActivity()
         }
         drainIfIdle()
         // A crash that launchd relaunched within seconds left tracks written
         // within the minute, which reads as live until the minute is up.
-        if recover, rescan, !found.live.isEmpty {
-            FileHandle.standardError.write(Data("left \(found.live.count) live-looking session(s) for now\n".utf8))
+        if recover, rescan, !live.isEmpty {
+            FileHandle.standardError.write(Data("left \(live.count) live-looking session(s) for now\n".utf8))
             Task {
                 try? await Task.sleep(for: .seconds(Self.liveWindow + 15))
-                self.resumePending(root: root, recover: true, skipping: skipping, rescan: false)
+                self.resumePending(roots: roots, recover: true, skipping: skipping, rescan: false)
             }
         }
     }
@@ -419,7 +422,7 @@ actor TranscriptionCoordinator {
                     // transcript is ready to read while it is written.
                     notifyUser(
                         title: "Meetfacts — Transcript ready", body: title,
-                        userInfo: [Notifications.sessionKey: dir.lastPathComponent])
+                        userInfo: [Notifications.sessionKey: dir.path])
                     // After the transcript, never instead of it: a summary that
                     // fails must not cost you the record it was made from.
                     await summarizeIfEnabled(dir)
@@ -457,7 +460,7 @@ actor TranscriptionCoordinator {
                     title: "Meetfacts — Transcription failed",
                     body: "\(title). The recording is kept.",
                     category: Notifications.TranscriptionFailed.category,
-                    userInfo: [Notifications.sessionKey: dir.lastPathComponent])
+                    userInfo: [Notifications.sessionKey: dir.path])
             }
         }
         await engine?.release()

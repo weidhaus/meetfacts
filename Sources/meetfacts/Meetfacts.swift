@@ -696,7 +696,8 @@ final class AppController {
             // Never the recording running now, and nothing rebuilt: mid-run,
             // a folder without meta.json is a recording, not a crashed one.
             let live = [self.session?.dir].compactMap { $0 }
-            Task { [transcription, root] in await transcription.resumePending(root: root, recover: false, skipping: live) }
+            let roots = Config.recordingRoots(current: self.root)
+            Task { [transcription] in await transcription.resumePending(roots: roots, recover: false, skipping: live) }
         }
         menuBar.onSoundCheckStart = { [weak self] in self?.startSoundCheck() }
         menuBar.onSoundCheckStop = { [weak self] in self?.stopSoundCheck() }
@@ -806,7 +807,11 @@ final class AppController {
         // it too, and the inner `weak` protects nothing — leaving a
         // coordinator -> handler -> self -> coordinator cycle that only looks
         // like it was guarded against.
-        Task { [weak self, transcription, root] in
+        // Every folder sessions were made in, not only today's: a change of
+        // folder must not strand what was still to finish in the last one.
+        let roots = Config.recordingRoots(current: root)
+        Config.rememberRoot(root)
+        Task { [weak self, transcription] in
             await transcription.setStatusHandler { status in
                 Task { @MainActor in
                     self?.showTranscription(status)
@@ -817,7 +822,7 @@ final class AppController {
             await transcription.setActivityHandler { snapshot in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.jobsChanged(snapshot) } }
             }
-            await transcription.resumePending(root: root)
+            await transcription.resumePending(roots: roots)
         }
         applyVoiceNotes()
     }
@@ -895,6 +900,15 @@ final class AppController {
         window.contentView.map { String(describing: type(of: $0)).contains("OnboardingView") } == true
     }
 
+    /// The session folder a notification is about: its full path, so a
+    /// recordings folder changed since still finds it — or, in one posted
+    /// before notifications carried paths, a folder name in `root`.
+    nonisolated static func sessionDir(_ value: String?, root: URL) -> URL? {
+        guard let value else { return nil }
+        return value.hasPrefix("/")
+            ? URL(fileURLWithPath: value, isDirectory: true) : root.appendingPathComponent(value, isDirectory: true)
+    }
+
     /// A notification, or a button on one. The default action opens what it
     /// is about: its session, its settings pane, or the menu.
     private func handleNotification(_ action: String, _ info: [String: String]) {
@@ -903,12 +917,12 @@ final class AppController {
             guard session == nil, !starting else { return }
             askThenStart()
         case Notifications.TranscriptionFailed.retry:
-            if let name = info[Notifications.sessionKey] { retryTranscription(root.appendingPathComponent(name)) }
+            if let dir = Self.sessionDir(info[Notifications.sessionKey], root: root) { retryTranscription(dir) }
         case Notifications.AutoStop.keepRecording:
             keepRecording()
         case UNNotificationDefaultActionIdentifier:
-            if let name = info[Notifications.sessionKey] {
-                SessionsWindowController.shared.show(session: name)
+            if let dir = Self.sessionDir(info[Notifications.sessionKey], root: root) {
+                SessionsWindowController.shared.show(session: dir.lastPathComponent)
             } else if info[Notifications.linkKey] == AppLink.keepRecording {
                 // Clicking the countdown is an answer; the cautious one.
                 keepRecording()
@@ -1178,6 +1192,7 @@ final class AppController {
             switch outcome {
             case .success(let newSession):
                 self.session = newSession
+                Config.rememberRoot(root)
                 FileHandle.standardError.write(Data(
                     "● recording → \(newSession.dir.path)\n".utf8))
                 // Dropped, not cleared: the next failed start answers a press
@@ -1240,7 +1255,7 @@ final class AppController {
         beat(clean: false)
         // meeting.json is final now; a summary can still rename it later.
         let title = SessionStore.load(dir: session.dir).title
-        let opens = [Notifications.sessionKey: session.dir.lastPathComponent]
+        let opens = [Notifications.sessionKey: session.dir.path]
         // Right as the meeting ends — not at the next look at the transcript.
         if !shortfalls.isEmpty {
             FileHandle.standardError.write(Data("  incomplete: \(shortfalls.joined(separator: " "))\n".utf8))
@@ -1476,7 +1491,7 @@ final class AppController {
         guard let since = asleepSince, let session else { return }
         let slept = Date().timeIntervalSince(since)
         let title = recordingTitle ?? SessionStore.load(dir: session.dir).title
-        let opens = [Notifications.sessionKey: session.dir.lastPathComponent]
+        let opens = [Notifications.sessionKey: session.dir.path]
         FileHandle.standardError.write(Data("\(Health.stamp()) woke after \(Int(slept)) s asleep while recording\n".utf8))
         switch Self.afterSleep(slept) {
         case .carryOn:
