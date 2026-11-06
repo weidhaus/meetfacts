@@ -31,6 +31,10 @@ enum MeetingDetector {
         "company.thebrowser.Browser",
     ]
 
+    /// Apps that hold the microphone for a call: a dedicated meeting app, or a
+    /// browser running one. Auto-stop watches these let go of it.
+    static let callApps = dedicatedMeetingApps.union(browsers)
+
     enum Signal: Equatable {
         /// A meeting-capable app is playing audio while the microphone is in
         /// use — the strongest signal, and the one that needs no calendar.
@@ -58,8 +62,7 @@ enum MeetingDetector {
         // is what keeps holdfn out of it: holdfn holds the microphone open for
         // its whole idle window, so a device-level check would report a meeting
         // most of the day.
-        let meetingCapable = dedicatedMeetingApps.union(browsers)
-        if let app = meetingCapable.first(where: { capturingBundleIDs.contains($0) }) {
+        if let app = callApps.first(where: { capturingBundleIDs.contains($0) }) {
             return .callInProgress(app)
         }
         if let app = dedicatedMeetingApps.first(where: { audibleBundleIDs.contains($0) }) {
