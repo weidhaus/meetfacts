@@ -27,49 +27,74 @@ extension SelfTest {
     }
 
     /// The policy holdfn shares: alert when raised unless deferred, then once
-    /// the deferral ends; "resolved" only after a minute; quiet for ten
-    /// minutes after a clear; a recording's own problems carry no cooldown.
+    /// the deferral ends; "resolved" only after a minute; a return is quiet
+    /// only after an announced occurrence whose end was not announced, and a
+    /// quiet return that lasts a minute is announced after all.
     @MainActor
     private func alertPolicy(_ note: (Any?, Any?, String) -> Void) {
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
         var deferring = false
         var alerts: [Health.Alert] = []
-        let health = Health(deferring: { deferring }, now: { clock }) { alerts.append($0) }
+        let health = Health(deferring: { _ in deferring }, now: { clock }) { alerts.append($0) }
         func tick(_ seconds: TimeInterval) { clock.addTimeInterval(seconds) }
+        let mic = "rec.mic.zeros", jabra = "Jabra is sending no signal", back = "Jabra is sending sound again"
 
-        health.report("rec.mic.zeros", "Jabra is sending no signal", detail: "Muted?", settingsURL: AppLink.microphone)
-        note(alerts.map(\.title), ["Meetfacts — Jabra is sending no signal"], "policy: a new problem alerts when raised")
+        health.report(mic, jabra, detail: "Muted?", settingsURL: AppLink.microphone)
+        note(alerts.map(\.title), ["Meetfacts — \(jabra)"], "policy: a new problem alerts when raised")
         note(alerts.last?.body, "Muted?", "policy: with its detail as the body")
         note(alerts.last?.link, AppLink.microphone, "policy: and what it opens")
         tick(30)
-        health.clear("rec.mic.zeros", resolved: "Jabra is sending sound again")
+        health.clear(mic, resolved: back)
         note(alerts.count, 1, "policy: cleared after 30 s, no resolved notice")
 
         tick(5 * 60)
-        health.report("rec.mic.zeros", "Jabra is sending no signal")
-        note(alerts.count, 1, "policy: back 5 min after clearing, no alert")
-        note(health.problems.map(\.id), ["rec.mic.zeros"], "policy: but the menu shows it")
-        tick(120)
-        health.clear("rec.mic.zeros", resolved: "Jabra is sending sound again")
-        note(alerts.count, 1, "policy: a problem never announced is never announced as resolved")
-
-        tick(10 * 60 + 1)
-        health.report("rec.mic.zeros", "Jabra is sending no signal")
-        note(alerts.count, 2, "policy: back after more than 10 min, it alerts again")
+        health.report(mic, jabra)
+        note(alerts.count, 1, "policy: back 5 min after an announced flap, quietly")
+        note(health.problems.map(\.id), [mic], "policy: but the menu shows it")
+        tick(30)
+        health.releaseDeferred()
+        note(alerts.count, 1, "policy: a quiet return 30 s old stays quiet")
+        tick(30)
+        health.releaseDeferred()
+        note(alerts.count, 2, "policy: a quiet return that lasts 60 s is announced on the timer")
         tick(60)
-        health.clear("rec.mic.zeros", resolved: "Jabra is sending sound again")
-        note(alerts.last?.title, "Meetfacts — Jabra is sending sound again", "policy: active 60 s, resolved is said")
+        health.clear(mic, resolved: back)
+        note(alerts.last?.title, "Meetfacts — \(back)", "policy: active 60 s and announced, resolved is said")
         note(alerts.last?.urgent, false, "policy: and is not urgent")
 
-        health.report("disk.space", "Only 1.2 GB of disk space left")
-        note(alerts.last?.link, AppLink.menu, "policy: a problem with nowhere to go opens the menu")
+        tick(4 * 60)
+        health.report(mic, jabra)
+        note(alerts.count, 4, "policy: back 4 min after \"resolved\", it alerts: the last word is not \"all clear\"")
+        // A flapping headset: announced, then down and up every half minute.
+        tick(30)
+        health.clear(mic, resolved: back)
+        tick(30)
+        health.report(mic, jabra)
+        note(alerts.count, 4, "policy: a flap after an alert stays one alarm")
+        tick(30)
+        health.clear(mic, resolved: back)
+        tick(30)
+        health.report(mic, jabra)
+        note(alerts.count, 4, "policy: a quiet return's clear keeps the window: still quiet, 90 s after the first clear")
+        tick(30)
+        health.clear(mic, resolved: back)
+        tick(10 * 60 - 120 - 1)
+        health.report(mic, jabra)
+        note(alerts.count, 4, "policy: still quiet just inside 10 min of the first clear")
+        tick(30)
+        health.clear(mic, resolved: back)
+        tick(2)
+        health.report(mic, jabra)
+        note(alerts.count, 5, "policy: and alerts once 10 min have passed since it: once per 10 min, not every other flap")
+        tick(60)
+        health.clear(mic, resolved: back)
 
         deferring = true
         health.report("doctor.microphone", "Meetfacts can’t use the microphone")
-        note(alerts.count, 4, "policy: while onboarding shows or notifications are undecided, no alert")
+        note(alerts.count, 6, "policy: held back while deferring")
         note(health.problems.contains { $0.id == "doctor.microphone" }, true, "policy: but the menu shows it")
         health.releaseDeferred()
-        note(alerts.count, 4, "policy: not while the deferral lasts")
+        note(alerts.count, 6, "policy: not released while the deferral lasts")
         health.report("rec.start", "Recording didn’t start")
         tick(10)
         health.clear("rec.start", resolved: "Recording works")
@@ -78,12 +103,28 @@ extension SelfTest {
         note(alerts.map(\.title).suffix(1), ["Meetfacts — Meetfacts can’t use the microphone"],
              "policy: when it ends, what is still active alerts once; what cleared meanwhile does not")
         health.releaseDeferred()
-        note(alerts.count, 5, "policy: and only once")
+        note(alerts.count, 7, "policy: and only once")
+        health.report("rec.start", "Recording didn’t start")
+        note(alerts.count, 8, "policy: a clear of a never-announced problem starts no cooldown")
 
-        health.report("rec.system.stopped", "Other apps’ audio stopped recording")
+        health.report("disk.space", "Only 1.2 GB of disk space left")
+        note(alerts.last?.link, AppLink.menu, "policy: a problem with nowhere to go opens the menu")
+
+        let tap = "rec.system.stopped", stopped = "Other apps’ audio stopped recording"
+        health.report(tap, stopped)
+        tick(10)
+        health.clear(tap)
+        health.report(tap, stopped)
+        note(alerts.count, 10, "policy: (a flap: quiet)")
         health.clearAll("rec.")
-        health.report("rec.system.stopped", "Other apps’ audio stopped recording")
-        note(alerts.count, 7, "policy: a stopped recording's problems carry no cooldown into the next")
+        health.report(tap, stopped)
+        note(alerts.count, 11, "policy: a stopped recording's problems carry no cooldown into the next")
+
+        note(["doctor.microphone", "disk.space", "rec.mic.stopped", "rec.start"]
+            .map { AppController.holdsAlert($0, onboarding: true, undecided: false) },
+             [true, true, false, false], "policy: onboarding never holds a recording's own problems")
+        note(AppController.holdsAlert("rec.mic.stopped", onboarding: false, undecided: true), true,
+             "policy: an undecided permission holds everything, for its limited while")
     }
 
     /// "You are not being recorded" first; within a severity, oldest first.
@@ -118,30 +159,59 @@ extension SelfTest {
     }
 
     private func autoStop(_ c: Checks) {
-        func decide(
-            quiet: TimeInterval, seen: Bool = false, capturing: Bool = false, prompted: TimeInterval? = nil,
-            heardSincePrompt: Bool = false, snoozed: TimeInterval? = nil
-        ) -> AutoStop.Decision {
+        /// `released`: seconds before the quiet began that a call app let go
+        /// of the mic; negative is during the quiet.
+        func facts(
+            quiet: TimeInterval, released: TimeInterval? = nil, capturing: Bool = false, micFault: Bool = false,
+            prompted: TimeInterval? = nil, heardSincePrompt: Bool = false, snoozed: TimeInterval? = nil
+        ) -> AutoStop.Facts {
             let now: TimeInterval = 10_000
-            let last = heardSincePrompt ? now - 1 : now - quiet
-            return AutoStop.decide(.init(
-                now: now, lastSound: last, callAppSeen: seen, callAppCapturing: capturing,
-                promptedAt: prompted.map { now - $0 }, snoozedUntil: snoozed.map { now + $0 }))
+            let quietSince = now - quiet
+            return .init(
+                now: now, lastSound: heardSincePrompt ? now - 1 : quietSince, callAppCapturing: capturing,
+                callAppReleasedAt: released.map { quietSince - $0 }, micFault: micFault,
+                promptedAt: prompted.map { now - $0 }, snoozedUntil: snoozed.map { now + $0 })
         }
-        c.expect(decide(quiet: 119, seen: true), .wait, "auto-stop: the call app let go, quiet 1:59 — wait")
-        c.expect(decide(quiet: 120, seen: true), .prompt, "auto-stop: the call app let go, quiet 2:00 — ask")
-        c.expect(decide(quiet: 3600, seen: true, capturing: true), .wait, "auto-stop: never while a call app holds the mic")
-        c.expect(decide(quiet: 599), .wait, "auto-stop: no call app seen, quiet 9:59 — wait")
-        c.expect(decide(quiet: 600), .prompt, "auto-stop: no call app seen, quiet 10:00 — ask")
-        c.expect(decide(quiet: 300, seen: true, prompted: 59), .wait, "auto-stop: asked 59 s ago — wait for an answer")
-        c.expect(decide(quiet: 300, seen: true, prompted: 60), .stop, "auto-stop: asked 60 s ago, no answer — stop")
-        c.expect(decide(quiet: 300, seen: true, prompted: 30, heardSincePrompt: true), .withdraw,
+        func decide(
+            quiet: TimeInterval, released: TimeInterval? = nil, capturing: Bool = false, micFault: Bool = false,
+            prompted: TimeInterval? = nil, heardSincePrompt: Bool = false, snoozed: TimeInterval? = nil
+        ) -> AutoStop.Decision {
+            AutoStop.decide(facts(
+                quiet: quiet, released: released, capturing: capturing, micFault: micFault, prompted: prompted,
+                heardSincePrompt: heardSincePrompt, snoozed: snoozed))
+        }
+        c.expect(decide(quiet: 119, released: -30), .wait, "auto-stop: a call app let go in the quiet, 1:59 — wait")
+        c.expect(decide(quiet: 120, released: -30), .prompt, "auto-stop: a call app let go in the quiet, 2:00 — ask")
+        c.expect(decide(quiet: 120, released: 60), .prompt, "auto-stop: let go 60 s before the quiet began — 2 min")
+        c.expect(decide(quiet: 120, released: 61), .wait, "auto-stop: let go 61 s before — not this quiet's call")
+        c.expect(decide(quiet: 1800, released: 1800), .prompt, "auto-stop: a call app that let go long before leaves the 10 min rule")
+        c.expect(AutoStop.quietLimit(facts(quiet: 300, released: 1800)), AutoStop.quietWithoutCall,
+                 "auto-stop: a brief mic grab early on does not arm the 2 min rule for the rest of the recording")
+        c.expect(AutoStop.quietLimit(facts(quiet: 300, released: -10)), AutoStop.quietAfterCall,
+                 "auto-stop: a release in this quiet stretch does")
+        c.expect(decide(quiet: 3600, released: -30, capturing: true), .wait, "auto-stop: never while a call app holds the mic")
+        c.expect(decide(quiet: 599), .wait, "auto-stop: no call app, quiet 9:59 — wait")
+        c.expect(decide(quiet: 600), .prompt, "auto-stop: no call app, quiet 10:00 — ask")
+        c.expect(decide(quiet: 3600, micFault: true), .wait,
+                 "auto-stop: never asks while the mic has a fault — a muted or stalled mic reads as silence")
+        c.expect(decide(quiet: 300, released: -30, micFault: true, prompted: 30), .withdraw,
+                 "auto-stop: a mic fault after the question takes it back")
+        c.expect(decide(quiet: 300, released: -30, prompted: 59), .wait, "auto-stop: asked 59 s ago — wait for an answer")
+        c.expect(decide(quiet: 300, released: -30, prompted: 60), .stop, "auto-stop: asked 60 s ago, no answer — stop")
+        c.expect(decide(quiet: 300, released: -30, prompted: 30, heardSincePrompt: true), .withdraw,
                  "auto-stop: sound after the question takes it back — never stops over sound")
-        c.expect(decide(quiet: 300, seen: true, capturing: true, prompted: 30), .withdraw,
+        c.expect(decide(quiet: 300, released: -30, capturing: true, prompted: 30), .withdraw,
                  "auto-stop: a call app taking the mic again takes it back")
-        c.expect(decide(quiet: 3600, seen: true, snoozed: 1), .wait, "auto-stop: Keep Recording holds it off")
-        c.expect(decide(quiet: 3600, seen: true, snoozed: 0), .prompt, "auto-stop: until the 15 minutes are up")
+        c.expect(decide(quiet: 3600, snoozed: 1), .wait, "auto-stop: Keep Recording holds it off")
+        c.expect(decide(quiet: 3600, snoozed: 0), .prompt, "auto-stop: until the 15 minutes are up")
         c.expect(AutoStop.snooze, 900, "auto-stop: Keep Recording lasts 15 minutes")
+
+        let folder = URL(fileURLWithPath: "/tmp/recordings", isDirectory: true)
+        c.expect(
+            TranscriptionCoordinator.samePath(
+                folder.appendingPathComponent("2026.11.05-1400", isDirectory: true),
+                URL(fileURLWithPath: "/tmp/recordings/../recordings").appendingPathComponent("2026.11.05-1400")),
+            true, "retry: a folder rebuilt from its name is the same queued session")
     }
 
     /// Every way a start fails, in words the user can act on.
