@@ -648,7 +648,8 @@ enum SessionStore {
         ranges(of: needle, in: haystack).count
     }
 
-    /// The same text with every match marked, for display.
+    /// The same text with every match marked, for display: filled, and
+    /// underlined, so a match is not told by its colour alone.
     static func highlighted(
         _ text: String, matching needle: String, tint: Color
     ) -> AttributedString {
@@ -658,6 +659,7 @@ enum SessionStore {
                 let upper = AttributedString.Index(range.upperBound, within: attributed)
             else { continue }
             attributed[lower..<upper].backgroundColor = tint
+            attributed[lower..<upper].swiftUI.underlineStyle = .single
         }
         return attributed
     }

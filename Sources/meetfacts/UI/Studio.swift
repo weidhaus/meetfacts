@@ -10,24 +10,41 @@ import SwiftUI
 /// names and values first and share code only if a maintenance problem
 /// actually appears.
 enum Studio {
+    /// The values behind the colours below, so their contrast can be
+    /// checked as numbers (selftest) rather than hoped for.
+    enum Tokens {
+        static let canvas = Token(light: 0xF3F5F5, dark: 0x101315)
+        static let sidebar = Token(light: 0xE9EDEF, dark: 0x151A1D)
+        static let surface = Token(light: 0xF7F8F7, dark: 0x1D2326)
+        static let raised = Token(light: 0xFFFFFF, dark: 0x293237)
+        static let textPrimary = Token(light: 0x1C2427, dark: 0xF4F6F5)
+        static let textSecondary = Token(light: 0x53636B, dark: 0xB5BEC2, lightHC: 0x3A464C, darkHC: 0xD5DCDF)
+        static let lineSubtle = Token(light: 0xCFD7DA, dark: 0x3C484E, lightHC: 0x56666F, darkHC: 0x95A6AE)
+        static let controlBorder = Token(light: 0x687A84, dark: 0x80929B, lightHC: 0x56666F, darkHC: 0x95A6AE)
+    }
+
     // MARK: Surfaces
 
-    static let canvas = dynamic(light: 0xF3F5F5, dark: 0x101315)
-    static let sidebar = dynamic(light: 0xE9EDEF, dark: 0x151A1D)
-    static let surface = dynamic(light: 0xF7F8F7, dark: 0x1D2326)
-    static let raised = dynamic(light: 0xFFFFFF, dark: 0x293237)
+    static let canvas = Tokens.canvas.color
+    static let sidebar = Tokens.sidebar.color
+    static let surface = Tokens.surface.color
+    static let raised = Tokens.raised.color
 
     // MARK: Text
 
-    static let textPrimary = dynamic(light: 0x1C2427, dark: 0xF4F6F5)
-    static let textSecondary = dynamic(light: 0x53636B, dark: 0xB5BEC2)
+    static let textPrimary = Tokens.textPrimary.color
+    /// With Increase Contrast, at least 7:1 on every surface above.
+    static let textSecondary = Tokens.textSecondary.color
 
     // MARK: Lines
 
-    /// Decorative. Does not need to outline every block.
-    static let lineSubtle = dynamic(light: 0xCFD7DA, dark: 0x3C484E)
-    /// Essential boundaries and focus indicators, which need real contrast.
-    static let controlBorder = dynamic(light: 0x687A84, dark: 0x80929B)
+    /// Decorative. Does not need to outline every block — except with
+    /// Increase Contrast, where faint lines are the first to go, and it is
+    /// the control-border ink.
+    static let lineSubtle = Tokens.lineSubtle.color
+    /// Essential boundaries and focus indicators, which need real contrast:
+    /// with Increase Contrast, at least 5:1 on every surface.
+    static let controlBorder = Tokens.controlBorder.color
 
     // MARK: Accents
 
@@ -110,11 +127,39 @@ enum Studio {
     /// One colour that resolves per appearance, so a view never has to ask
     /// which mode it is in.
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(
-            nsColor: NSColor(name: nil) { appearance in
-                appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                    ? NSColor(hex: dark) : NSColor(hex: light)
-            })
+        Token(light: light, dark: dark).color
+    }
+
+    /// One colour's values: light, dark, and Increase Contrast's own where
+    /// it has them. Opaque `0xRRGGBB`.
+    struct Token: Sendable {
+        let light: UInt32
+        let dark: UInt32
+        var lightHC: UInt32?
+        var darkHC: UInt32?
+
+        static let appearances: [NSAppearance.Name] = [
+            .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+        ]
+
+        /// The value for the appearance AppKit matched among `appearances`.
+        /// With Increase Contrast on, the effective appearance matches a
+        /// high-contrast one; `NSAppearance(named:)` cannot make one, so
+        /// this takes the name rather than the appearance.
+        func value(for match: NSAppearance.Name?) -> UInt32 {
+            switch match {
+            case .accessibilityHighContrastAqua?: return lightHC ?? light
+            case .accessibilityHighContrastDarkAqua?: return darkHC ?? dark
+            case .darkAqua?: return dark
+            default: return light
+            }
+        }
+
+        var nsColor: NSColor {
+            NSColor(name: nil) { NSColor(hex: value(for: $0.bestMatch(from: Token.appearances))) }
+        }
+
+        var color: Color { Color(nsColor: nsColor) }
     }
 }
 

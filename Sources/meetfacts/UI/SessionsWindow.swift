@@ -2550,14 +2550,14 @@ struct BlockView: View {
         HStack(alignment: .top, spacing: Studio.Space.m) {
             Button(action: onSeek) {
                 Text(clock)
-                    .font(.system(size: 11).monospacedDigit())
+                    .font(.system(size: ReadingSize.scaled(11, at: readingSize)).monospacedDigit())
                     .foregroundStyle(Studio.textSecondary)
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: ReadingSize.scaled(44, at: readingSize), alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focused(focus, equals: .timestamp(block.id))
-            .padding(.top, 3)
+            .padding(.top, ReadingSize.scaled(3, at: readingSize))
             .help("Play from here")
             .accessibilityLabel("Play from \(clock)")
 
@@ -2622,9 +2622,9 @@ struct BlockView: View {
         HStack(spacing: Studio.Space.s) {
             // Colour is never the only speaker identification: the initials
             // are in the disc and the name is always beside it.
-            SpeakerAvatar(name: block.speaker, slot: slot, size: 22)
+            SpeakerAvatar(name: block.speaker, slot: slot, size: ReadingSize.scaled(22, at: readingSize))
             Text(block.speaker)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: ReadingSize.scaled(13, at: readingSize), weight: .semibold))
                 .foregroundStyle(SpeakerPalette.ink(slot))
             Spacer(minLength: 0)
             if isEditing {

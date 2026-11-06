@@ -129,10 +129,12 @@ extension EnvironmentValues {
 }
 
 /// The size transcripts and summaries are read at: 14, 15, 17 or 19 pt
-/// (art direction §3, spec §9), from View › Bigger, Smaller and Actual
-/// Size. Only the reading text; controls and the sidebar stay as they are.
+/// (art direction §3, spec §9), and 22, 26 or 30 pt for anyone who reads
+/// large, from View › Bigger, Smaller and Actual Size. The reading text, and
+/// the speaker and timestamp over each turn with it (`scaled`); controls and
+/// the sidebar stay as they are.
 enum ReadingSize {
-    static let sizes: [CGFloat] = [14, 15, 17, 19]
+    static let sizes: [CGFloat] = [14, 15, 17, 19, 22, 26, 30]
     static let standard: CGFloat = 15
     static let defaultsKey = "meetfacts.readingSize"
 
@@ -145,13 +147,20 @@ enum ReadingSize {
     /// AppKit's 18, so neither can be used to work it out.
     /// ponytail: measured on macOS 26; the selftest measures the result at
     /// every size and fails if a release changes it.
-    static let naturalLine: [CGFloat: CGFloat] = [14: 17, 15: 19, 17: 20, 19: 23]
+    static let naturalLine: [CGFloat: CGFloat] = [14: 17, 15: 19, 17: 20, 19: 23, 22: 26, 26: 30, 30: 35]
 
     /// What `.lineSpacing` adds to reach `lineHeight`. SwiftUI puts it on
     /// top of the natural line height, which is why `23 - 15` measured
     /// 27 pt lines.
     static func lineSpacing(_ size: CGFloat) -> CGFloat {
         lineHeight(size) - (naturalLine[size] ?? (size * 1.25).rounded())
+    }
+
+    /// A size drawn beside the reading text — the speaker's name, the
+    /// timestamp, the gutter they sit in — at what it is at 15 pt, in
+    /// proportion: 13 pt names over 15 pt text are 26 pt names over 30.
+    static func scaled(_ base: CGFloat, at size: CGFloat) -> CGFloat {
+        (base * size / standard).rounded()
     }
 
     /// One step up or down the list, stopping at either end.
@@ -195,10 +204,14 @@ struct Rule: View {
 /// Opaque and set per appearance, so the text over it can be checked: dark
 /// ink on pale yellow in light mode, light ink on deep ochre in dark mode.
 /// Yellow at 45% over graphite left the light text at about 4.3:1.
+///
+/// The fill is never the only mark — pale yellow on the page is 1.2:1 —
+/// so each occurrence is underlined as well (`SessionStore.highlighted`).
+/// With Increase Contrast the fill darkens to 3:1 against the page, the
+/// text over it still at 4.5:1.
 enum SearchHighlight {
-    static let light: UInt32 = 0xFFE08A
-    static let dark: UInt32 = 0x6B5312
-    static let fill = Color.dynamic(light: light, dark: dark)
+    static let token = Studio.Token(light: 0xFFE08A, dark: 0x6B5312, lightHC: 0xB48520, darkHC: 0x8A6A10)
+    static let fill = token.color
 }
 
 /// The window's motion, in one place so Reduce Motion is honoured everywhere.
@@ -242,11 +255,7 @@ extension Color {
     /// One colour that resolves per appearance. Studio keeps its own helper
     /// private; this is the same thing for the tokens defined here.
     static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(
-            nsColor: NSColor(name: nil) { appearance in
-                appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                    ? NSColor(hex: dark) : NSColor(hex: light)
-            })
+        Studio.Token(light: light, dark: dark).color
     }
 }
 

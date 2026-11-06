@@ -399,8 +399,8 @@ extension SelfTest {
     }
 
     private func searchHighlight(_ c: Checks) {
-        let light = Contrast.ratio(0x1C2427, SearchHighlight.light)
-        let dark = Contrast.ratio(0xF4F6F5, SearchHighlight.dark)
+        let light = Contrast.ratio(0x1C2427, SearchHighlight.token.light)
+        let dark = Contrast.ratio(0xF4F6F5, SearchHighlight.token.dark)
         c.expect(light >= 4.5, true, "search highlight, light: text at " + String(format: "%.2f", light) + ":1")
         c.expect(dark >= 4.5, true, "search highlight, dark: text at " + String(format: "%.2f", dark) + ":1")
     }
@@ -796,11 +796,13 @@ extension SelfTest {
     }
 
     /// Item 11: View › Bigger, Smaller and Actual Size step through 14, 15,
-    /// 17 and 19 pt, stop at the ends, and are remembered.
+    /// 17 and 19 pt — and since round 4 22, 26 and 30 — stop at the ends,
+    /// and are remembered.
     private func readingSizes(_ c: Checks) {
         c.expect(ReadingSize.step(15, by: 1), 17, "Bigger from 15: 17")
         c.expect(ReadingSize.step(17, by: 1), 19, "then 19")
-        c.expect(ReadingSize.step(19, by: 1), 19, "and stops at 19")
+        c.expect(ReadingSize.step(19, by: 1), 22, "then 22")
+        c.expect(ReadingSize.step(30, by: 1), 30, "and stops at 30")
         c.expect(ReadingSize.step(15, by: -1), 14, "Smaller from 15: 14")
         c.expect(ReadingSize.step(14, by: -1), 14, "and stops at 14")
         c.expect(ReadingSize.step(16, by: 1), 17, "an unknown size steps from the standard one")
@@ -808,7 +810,7 @@ extension SelfTest {
         c.expect(ReadingSize.stored(defaults), 15, "nothing stored: 15 pt")
         ReadingSize.store(19, defaults)
         c.expect(ReadingSize.stored(defaults), 19, "remembered")
-        ReadingSize.store(30, defaults)
+        ReadingSize.store(31, defaults)
         c.expect(ReadingSize.stored(defaults), 15, "a stored size off the list: back to 15")
     }
 
