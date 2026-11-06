@@ -148,6 +148,14 @@ struct OMLXEngine: SummaryEngine {
 
     var name: String { "oMLX (\(model))" }
 
+    /// The host that writes summaries when it is not this Mac, for the
+    /// summary to say so (`MeetingSummary.ranOn`); nil on loopback.
+    var ranOn: String? { Self.ranOn(host) }
+
+    static func ranOn(_ host: URL) -> String? {
+        isLoopback(host.host()) ? nil : host.host()
+    }
+
     /// How much transcript goes into one request.
     ///
     /// A flat figure, because oMLX reports no context length for a model and
@@ -308,6 +316,7 @@ struct OMLXEngine: SummaryEngine {
         let reply = try await chat(prompt: SummaryPrompt.build(transcript: text, context: context))
         var summary = try SummaryPrompt.parse(reply)
         summary.engine = name
+        summary.ranOn = ranOn
         return summary
     }
 
