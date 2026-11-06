@@ -148,10 +148,12 @@ final class Health {
         }
     }
 
+    /// Pushed as urgent only while the meeting is going unrecorded: a warning
+    /// — a lobby's "no sound yet", a full disk ahead — is news, not an alarm.
     private func announce(_ problem: inout Problem) {
         problem.announced = true
-        post(Alert(title: "Meetfacts — \(problem.text)", body: problem.detail ?? problem.text, urgent: true,
-                   link: problem.settingsURL ?? AppLink.menu))
+        post(Alert(title: "Meetfacts — \(problem.text)", body: problem.detail ?? problem.text,
+                   urgent: problem.severity == .critical, link: problem.settingsURL ?? AppLink.menu))
     }
 
     @discardableResult

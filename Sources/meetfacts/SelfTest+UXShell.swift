@@ -41,6 +41,62 @@ extension SelfTest {
         alarmWords(c)
         trialEnd(c)
         try summaryRecord(c)
+        print("\nUX · shell, round 4")
+        seams(c)
+    }
+
+    /// The round's seams: warnings push as warnings, a lobby's end is not
+    /// news, a recording sleep ended offers the next, a session in an old
+    /// folder opens in Finder.
+    private func seams(_ c: Checks) {
+        let steps: [(String, String, String)] = MainActor.assumeIsolated {
+            var out: [(String, String, String)] = []
+            func note(_ actual: Any?, _ expected: Any?, _ label: String) {
+                out.append(("\(actual.map { "\($0)" } ?? "nil")", "\(expected.map { "\($0)" } ?? "nil")", label))
+            }
+            var clock = Date(timeIntervalSince1970: 1_800_000_000)
+            var alerts: [Health.Alert] = []
+            let health = Health(deferring: { _ in false }, now: { clock }) { alerts.append($0) }
+            let lobby = OneSideMissing.words(heardThisRecording: false, workedOnThisMac: true, leftOut: nil)
+            for (id, text) in [(lobby.id, lobby.text), ("rec.mic.zeros", "Jabra is sending no signal"),
+                               ("disk.space", "Only 1.2 GB of disk space left"),
+                               ("doctor.microphone", "Meetfacts can’t use the microphone")] {
+                health.report(id, text)
+            }
+            note(alerts.map(\.urgent), [false, true, false, true],
+                 "urgent: only what loses the meeting; a lobby's “no sound yet” and a disk filling up push as warnings")
+            clock.addTimeInterval(120)
+            alerts = []
+            AppController.otherSideHeard(health)
+            note(alerts.count, 0, "lobby: they joined — the warning goes with no second notice")
+            note(health.problems.contains { $0.id == lobby.id }, false, "lobby: and is gone from the menu")
+            let permission = OneSideMissing.words(heardThisRecording: false, workedOnThisMac: false, leftOut: nil)
+            health.report(permission.id, permission.text)
+            clock.addTimeInterval(120)
+            AppController.otherSideHeard(health)
+            note(alerts.last?.title, "Meetfacts — Your call’s audio is recording",
+                 "lobby: a missing side that was the permission still says it is back")
+
+            let stopped = AppController.sleepNotice(.stopped(minutes: 20), title: "Standup")
+            note(stopped?.category, Notifications.Meeting.category,
+                 "sleep: the notice that a sleep ended the recording carries Start Recording")
+            note(stopped?.body.hasSuffix("Start a new recording for what’s next.") == true
+                    && AppController.sleepNotice(.paused(minutes: 3), title: "Standup")?.category == nil
+                    && AppController.sleepNotice(.carryOn, title: "Standup") == nil, true,
+                 "sleep: a pause has no button, and a moment's sleep no notice")
+
+            let root = URL(fileURLWithPath: "/Users/someone/Recordings", isDirectory: true)
+            let here = AppController.sessionDir("/Users/someone/Recordings/2026-11-06 10-00", root: root)!
+            let old = AppController.sessionDir("/Volumes/Old/Recordings/2026-10-01 09-00", root: root)!
+            let named = AppController.sessionDir("2026-11-05 15-30", root: root)!
+            note([here, named, old].map { AppController.inLibrary($0, root: root) }, [true, true, false],
+                 "old folder: a session in this folder opens in the library, one in an earlier folder in Finder")
+            note(AppController.inLibrary(here, root: URL(fileURLWithPath: "/Users/someone/Recordings/")), true,
+                 "old folder: whatever the slash at the end of the folder's path")
+
+            return out
+        }
+        for (actual, expected, label) in steps { c.expect(actual, expected, label) }
     }
 
     /// The policy holdfn shares: alert when raised unless deferred, then once
