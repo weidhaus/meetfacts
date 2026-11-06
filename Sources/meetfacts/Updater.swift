@@ -71,6 +71,17 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         Task { @MainActor in Updater.shared.announce(version) }
     }
 
+    /// Sparkle's installer quits the app with a quit Apple event, and AppKit
+    /// refuses that while any window has a sheet up ("App termination blocked
+    /// by modal sheet"). Meetfacts has Check for Updates inside its Settings
+    /// sheet, so Install and Relaunch waited there until the window was
+    /// closed. Sparkle calls this just before it asks for the quit.
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        for window in NSApp.windows {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+        }
+    }
+
     // MARK: - Handing over to launchd
 
     /// `launchctl print` for our LaunchAgent, or nil when it is not loaded.
