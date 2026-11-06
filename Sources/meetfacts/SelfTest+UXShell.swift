@@ -791,33 +791,60 @@ extension SelfTest {
                  "sleep: a moment's sleep is not worth saying afterwards")
     }
 
-    /// Every input channel reaches the mono track: a voice on any one at its
-    /// level, the same signal on all of them without clipping.
+    /// The mic track takes one input channel, never a mix: channel 1, until
+    /// another is 6 dB louder for a second on end while the other side is quiet.
     private func channelMix(_ c: Checks) {
-        func tone(_ amplitude: Float, _ step: Float = 0.06) -> [Float] { (0..<4_800).map { amplitude * sin(Float($0) * step) } }
-        func peak(_ samples: [Float]) -> Float { samples.map(abs).max() ?? 0 }
-        let silent = [Float](repeating: 0, count: 4_800), hiss = tone(0.001, 1.7)
-        c.expect(abs(peak(MicRecorder.mono([silent, tone(0.5)])) - 0.5) < 0.01, true,
-                 "mix: a voice on input 2 of 2 arrives at its own level (it used to be dropped)")
-        let nine = (0..<9).map { $0 == 4 ? tone(0.5) : hiss }
-        c.expect(peak(MicRecorder.mono(nine)) > 0.48, true,
-                 "mix: on input 5 of 9, beside eight noise floors, still at its level — not 19 dB down")
-        let same = MicRecorder.mono([tone(0.9), tone(0.9)])
-        c.expect(peak(same) <= 0.9001 && peak(same) > 0.89, true, "mix: the same voice on both channels is not doubled into clipping")
-        c.expect(MicRecorder.mono([silent, silent]), silent, "mix: silence stays silence, never NaN")
-        c.expect(MicRecorder.mono([tone(0.3)]), tone(0.3), "mix: a mono input passes through untouched")
+        /// Quarter-second buffers, so a second is four of them exactly.
+        func run(_ buffers: [[Float]], quiet: Bool = true, from start: MicRecorder.ChannelPick = .init()) -> [Int] {
+            var pick = start
+            return buffers.map { pick.take(power: $0, seconds: 0.25, otherSideQuiet: quiet) }
+        }
+        let voice: Float = 0.01, floor: Float = 1e-7, louder6dB: Float = 0.01 * 3.99, louder5dB: Float = 0.01 * 3.1
+        c.expect(run(Array(repeating: [0, voice], count: 5)), [0, 0, 0, 1, 1],
+                 "pick: channel 1 digital silence, the voice on input 2 — taken after a second, not before")
+        c.expect(run(Array(repeating: [0, voice], count: 5), quiet: false), [0, 0, 0, 1, 1],
+                 "pick: and even while the other side is heard: digital silence is never your voice")
+        c.expect(run(Array(repeating: [floor, voice], count: 5)), [0, 0, 0, 1, 1],
+                 "pick: a noise floor on channel 1 gives way to you talking on input 2")
+        let loopback = Array(repeating: [floor, floor, voice, voice], count: 40)
+        c.expect(Set(run(loopback, quiet: false)), [0],
+                 "pick: a loopback input loud while the other side talks never takes the track (Rodecaster, Scarlett)")
+        c.expect(Set(run(Array(repeating: [voice, louder5dB], count: 40))), [0],
+                 "pick: a channel under 6 dB louder never takes over, however long")
+        c.expect(run([[voice, louder6dB], [voice, louder6dB], [voice, louder6dB], [voice, voice],
+                      [voice, louder6dB], [voice, louder6dB], [voice, louder6dB], [voice, louder6dB]]),
+                 [0, 0, 0, 0, 0, 0, 0, 1], "pick: 6 dB louder for three quarters of a second, twice, is not a second on end")
+        var onTwo = MicRecorder.ChannelPick()
+        for _ in 0..<4 { _ = onTwo.take(power: [0, voice], seconds: 0.25) }
+        c.expect(run([[louder6dB, voice], [louder6dB, voice], [voice, voice]], from: onTwo), [1, 1, 1],
+                 "pick: once on input 2, a burst on channel 1 does not move it back (hysteresis)")
+        c.expect([run([[voice]]), run([[]]), run([[voice]], from: onTwo)], [[0], [0], [0]],
+                 "pick: a mono input is channel 1; a device with fewer channels starts again from channel 1")
+
         let stereo = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let mono = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
-        let buffer = AVAudioPCMBuffer(pcmFormat: stereo, frameCapacity: 4_800)!
-        buffer.frameLength = 4_800
-        for (i, sample) in tone(0.5).enumerated() {
+        let buffer = AVAudioPCMBuffer(pcmFormat: stereo, frameCapacity: 12_000)!
+        buffer.frameLength = 12_000
+        for i in 0..<12_000 {
             buffer.floatChannelData![0][i] = 0
-            buffer.floatChannelData![1][i] = sample
+            buffer.floatChannelData![1][i] = 0.5 * sin(Float(i) * 0.06)
         }
-        let mixed = MicRecorder.downmix(buffer, to: mono)
-        let samples = mixed.map { Array(UnsafeBufferPointer(start: $0.floatChannelData![0], count: Int($0.frameLength))) } ?? []
-        c.expect(samples.count == 4_800 && abs(peak(samples) - 0.5) < 0.01, true,
-                 "mix: the tap's buffer, channel 2 only, comes out at its level")
+        var pick = MicRecorder.ChannelPick()
+        let first = (0..<4).compactMap { _ in MicRecorder.downmix(buffer, to: mono, pick: &pick) }
+        func samples(_ b: AVAudioPCMBuffer?) -> [Float] {
+            b.map { Array(UnsafeBufferPointer(start: $0.floatChannelData![0], count: Int($0.frameLength))) } ?? []
+        }
+        let input2 = Array(UnsafeBufferPointer(start: buffer.floatChannelData![1], count: 12_000))
+        c.expect([samples(first.first) == [Float](repeating: 0, count: 12_000), samples(first.last) == input2], [true, true],
+                 "pick: the tap's buffer comes out as exactly one channel, untouched — channel 1, then input 2 a second on")
+        let interleaved = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)!
+        c.expect([MicRecorder.mixFormat(for: stereo) != nil, MicRecorder.mixFormat(for: mono) != nil,
+                  MicRecorder.mixFormat(for: interleaved) != nil], [true, false, false],
+                 "pick: an interleaved input goes to the converter whole, never read a channel at a time")
+        let woven = AVAudioPCMBuffer(pcmFormat: interleaved, frameCapacity: 16)!
+        woven.frameLength = 16
+        c.expect(MicRecorder.downmix(woven, to: mono, pick: &pick) == nil, true,
+                 "pick: and one handed to it anyway is refused, not read past its one pointer")
     }
 
     /// Alarms that do not cry wolf: no "isn't installed" while it downloads,

@@ -221,6 +221,7 @@ final class RecordingSession: @unchecked Sendable {
         mark("meeting")
         mic.preferredDeviceUID = Config.inputDeviceUID()
         system.scope = Config.systemAudioScope()
+        mic.otherSide = system.level
         mic.willRestart = { [system] in system.suspend() }
         mic.didRestart = { [system] in system.resume() }
         mark("config")
