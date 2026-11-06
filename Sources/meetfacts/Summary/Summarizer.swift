@@ -134,7 +134,7 @@ enum Summarizer {
         // Meetfacts adds on top of a recorder, so gating only the automatic half
         // would have been a gate anyone could walk around by pressing a
         // button. Recording, transcripts, speakers and search stay free.
-        guard LicenceStore.allowsPro else { throw SummaryError.needsPro }
+        guard ProFeature.summaries.isActive() else { throw SummaryError.needsPro }
         onProgress?(.starting)
         let transcript = try Transcript.read(from: dir)
 

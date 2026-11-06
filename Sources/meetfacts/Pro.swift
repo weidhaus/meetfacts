@@ -4,14 +4,19 @@ import Foundation
 ///
 /// One list, used by the licence pane to say what is being offered and by
 /// each feature to ask whether it may run. Free records, transcribes and
-/// keeps; Pro is the work Meetfacts does without being asked — the things that
-/// turn a recorder into something that has already handled the meeting by the
-/// time you look at it.
+/// keeps; Pro is what Meetfacts makes of the meeting — summaries and action
+/// items, and the work it does without being asked.
 ///
-/// Deliberately not on the list: recording, transcripts, speaker naming,
-/// search, and summaries you ask for by hand. A meeting recorder that will not
-/// give you the transcript is not a free tier.
+/// Summaries are Pro however they are asked for, by hand included: summarizing
+/// is the whole of what Meetfacts adds on top of a recorder, and gating only
+/// the automatic half would be a gate anyone could walk around by pressing a
+/// button (`Summarizer.summarize(session:)`, since 50114ae).
+///
+/// Deliberately not on the list: recording, transcripts, speaker naming and
+/// search. A meeting recorder that will not give you the transcript is not a
+/// free tier.
 enum ProFeature: String, CaseIterable, Identifiable {
+    case summaries
     case autoSummary
     case autoName
     case calendar
@@ -21,6 +26,7 @@ enum ProFeature: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
+        case .summaries: return "Summaries and action items"
         case .autoSummary: return "Automatic summaries"
         case .autoName: return "Automatic naming"
         case .calendar: return "Calendar"
@@ -30,6 +36,8 @@ enum ProFeature: String, CaseIterable, Identifiable {
 
     var blurb: String {
         switch self {
+        case .summaries:
+            return "A summary of every meeting you ask for, with decisions and action items you can send to Reminders."
         case .autoSummary:
             return "Every recording summarized when its transcript is ready."
         case .autoName:
@@ -62,6 +70,8 @@ extension ProFeature {
     /// so the rule can be checked without one.
     func isActive(allowsPro: @autoclosure () -> Bool = LicenceStore.allowsPro) -> Bool {
         let on = switch self {
+        // No switch of its own: a summary asked for is the Pro gate alone.
+        case .summaries: true
         case .autoSummary: Config.summaryEnabled()
         case .autoName: Config.autoNameSessions()
         case .calendar: Config.calendarEnabled()
