@@ -222,6 +222,12 @@ extension SelfTest {
         c.expect(
             refused { try SessionStore.correct(c2, to: "C?", in: dir) }, true,
             "a second save over words that have since changed refuses")
+
+        try Data("2026-11-06T10:00:00Z first\n2026-11-06T10:05:00Z transcription failed: x\n".utf8)
+            .write(to: dir.appendingPathComponent("transcribe.log"))
+        c.expect(
+            SessionStore.NoTranscript.logTail(in: dir), "2026-11-06T10:05:00Z transcription failed: x",
+            "the log tail is the last line, which a retry that fails again changes")
     }
 
     /// The player reopens a folder only when its tracks are not the files it

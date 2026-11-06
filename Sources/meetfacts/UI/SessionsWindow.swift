@@ -1122,6 +1122,7 @@ private struct TranscriptPane: View {
     @State private var loaded = false
     @State private var current = 0
     @State private var noTranscript: SessionStore.NoTranscript = .waiting
+    @State private var logTail: String?
 
     /// The paragraph being corrected — as it was when editing began, not
     /// its position, which a merge or rename renumbers — the text typed into
@@ -1157,7 +1158,7 @@ private struct TranscriptPane: View {
                         }
                 }
             } else if loaded {
-                NoTranscriptView(session: session, reason: noTranscript)
+                NoTranscriptView(session: session, reason: noTranscript, logTail: logTail)
             } else {
                 Empty(title: "Loading…", symbol: "text.alignleft")
             }
@@ -1229,7 +1230,10 @@ private struct TranscriptPane: View {
 
     private func load() {
         blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
-        if blocks.isEmpty { noTranscript = SessionStore.NoTranscript.reason(in: session.dir) }
+        if blocks.isEmpty {
+            noTranscript = SessionStore.NoTranscript.reason(in: session.dir)
+            logTail = SessionStore.NoTranscript.logTail(in: session.dir)
+        }
         // The paragraph under an open editor is gone or reworded: there is
         // nothing left that the draft could correct.
         if editing != nil, !blocks.contains(where: isEditing) { cancelEdit() }
@@ -1336,15 +1340,26 @@ private struct TranscriptPane: View {
 struct NoTranscriptView: View {
     let session: Session
     let reason: SessionStore.NoTranscript
+    /// The last line of transcribe.log. A new one means something happened
+    /// since Retry was pressed — usually that it failed again.
+    var logTail: String?
 
     @Environment(SessionsModel.self) private var model
-    /// Retry pressed: it is back in the queue, which is "waiting" now.
+    /// Retry pressed: it is back in the queue, which is "waiting" now —
+    /// until the reason or the log says otherwise.
     @State private var retried = false
 
     private var shown: SessionStore.NoTranscript { retried ? .waiting : reason }
     private var retry: ((URL) -> Void)? { SessionsWindowController.shared.onRetryTranscription }
 
     var body: some View {
+        content
+            .onChange(of: reason) { retried = false }
+            .onChange(of: logTail) { retried = false }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch shown {
         case .off:
             Empty(

@@ -504,13 +504,17 @@ enum SessionStore {
             return .waiting
         }
 
-        static func reason(in dir: URL) -> NoTranscript {
+        /// The last line of the session's transcribe.log, or nil.
+        static func logTail(in dir: URL) -> String? {
             let log = try? String(
                 contentsOf: dir.appendingPathComponent("transcribe.log"), encoding: .utf8)
-            let tail = log?.split(whereSeparator: \.isNewline).last.map(String.init)
+            return log?.split(whereSeparator: \.isNewline).last.map(String.init)
+        }
+
+        static func reason(in dir: URL) -> NoTranscript {
             let speech = ModelsCommand.wanted()[0]
             return reason(
-                logTail: tail,
+                logTail: logTail(in: dir),
                 modelsReady: (try? LocalModelStore.standard.ready(speech)) != nil,
                 transcriptionEnabled: Config.transcriptionEnabled())
         }
