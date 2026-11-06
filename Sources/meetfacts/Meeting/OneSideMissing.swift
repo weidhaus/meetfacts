@@ -13,27 +13,43 @@ enum OneSideMissing {
     /// the Screen & System Audio Recording permission, so said within a minute.
     static let neverHeardLimit: TimeInterval = 60
     /// A system track that carried signal and went quiet may only mean the
-    /// others are muted, so it waits longer…
+    /// others are muted, so it waits three minutes — and is never said while
+    /// you are the one talking: when you present, their silence is expected,
+    /// and a push mid-presentation is worse than a late alarm.
     static let wentQuietLimit: TimeInterval = 180
-    /// …and while you are talking, longer still: when you present, the others
-    /// being silent is expected, and a push mid-presentation is worse than a
-    /// late alarm.
-    static let wentQuietWhileTalkingLimit: TimeInterval = 300
     /// "You are talking": the microphone carried sound for at least this share
     /// of the quiet stretch.
     static let talkingShare = 0.3
 
+    /// What `them` is decided from, kept up by the recording's once-a-second
+    /// watch. Times are uptime; sound is `AudioLevel.soundSeconds`.
+    struct Facts: Equatable {
+        var now: TimeInterval = 0
+        /// When a call app took the microphone, while one holds it.
+        var callSince: TimeInterval?
+        /// The microphone's sound seconds when the call began.
+        var micSoundAtCall: TimeInterval = 0
+        /// Since the system track last carried signal, or the recording began.
+        var systemSilentFor: TimeInterval = 0
+        var systemStalled: TimeInterval = 0
+        /// The system track carried signal earlier in this recording.
+        var systemHeard = false
+        var micSound: TimeInterval = 0
+        /// The microphone's sound seconds when the system track last carried signal.
+        var micSoundAtSystemSignal: TimeInterval = 0
+    }
+
     /// Them: a call app holds the microphone, the system track is running (a
     /// stalled one is `rec.system.stopped`'s), and it has carried only digital
-    /// silence for `silentFor`. `heardBefore`: it had signal earlier in this
-    /// recording. `micSpeech`: the share of that silent stretch in which the
-    /// microphone carried sound.
-    static func them(
-        callActive: Bool, silentFor: TimeInterval, stalled: TimeInterval, heardBefore: Bool, micSpeech: Double
-    ) -> Bool {
-        guard callActive, stalled < MicRecorder.stallLimit else { return false }
-        guard heardBefore else { return silentFor > neverHeardLimit }
-        return silentFor > (micSpeech < talkingShare ? wentQuietLimit : wentQuietWhileTalkingLimit)
+    /// silence — counted from the later of its last signal and the call's
+    /// start, so a call joined into a quiet recording starts at nought.
+    static func them(_ f: Facts) -> Bool {
+        guard let since = f.callSince, f.systemStalled < MicRecorder.stallLimit else { return false }
+        let quiet = min(f.systemSilentFor, f.now - since)
+        guard f.systemHeard else { return quiet > neverHeardLimit }
+        // Both marks are sound totals, which only grow: the larger is the later.
+        let talked = f.micSound - max(f.micSoundAtCall, f.micSoundAtSystemSignal)
+        return quiet > wentQuietLimit && talked / max(quiet, 1) < talkingShare
     }
 
     /// You: digital silence for 10 s before the mic has ever sent signal, 30 s

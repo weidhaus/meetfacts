@@ -315,6 +315,11 @@ extension SelfTest {
                  "activity: recording outranks the queue")
         c.expect(TranscriptionCoordinator.activity(queued: [], current: nil, summarizing: false).isEmpty, true,
                  "activity: an empty queue says nothing")
+        let stopped = TranscriptionCoordinator.key(live)
+        c.expect(AppController.activity(of: live, recording: nil, jobs: [:], handingOver: [stopped]), .queued,
+                 "activity: a recording just stopped reads queued before the queue reports it")
+        c.expect(AppController.activity(of: live, recording: nil, jobs: [stopped: .transcribing], handingOver: [stopped]),
+                 .transcribing, "activity: and the queue's own word wins once it has one")
     }
 
     /// A transcript that does not fit is condensed for every engine, not cut
@@ -384,20 +389,33 @@ extension SelfTest {
     /// Never heard is the permission and is said in a minute; heard, then
     /// quiet, waits 3 min, or 5 while you are the one talking.
     private func oneSideMissing(_ c: Checks) {
-        func them(_ silent: TimeInterval, heard: Bool = false, speech: Double = 0, call: Bool = true,
+        /// A call on since `call` s ago; the system track silent `silent` s;
+        /// the mic talking for `talked` s of the quiet.
+        func them(_ silent: TimeInterval, heard: Bool = false, talked: TimeInterval = 0, call: TimeInterval? = 3_600,
                   stalled: TimeInterval = 0) -> Bool {
-            OneSideMissing.them(callActive: call, silentFor: silent, stalled: stalled, heardBefore: heard, micSpeech: speech)
+            let now: TimeInterval = 10_000
+            return OneSideMissing.them(.init(
+                now: now, callSince: call.map { now - $0 }, micSoundAtCall: 0, systemSilentFor: silent,
+                systemStalled: stalled, systemHeard: heard, micSound: 500 + talked, micSoundAtSystemSignal: 500))
         }
         c.expect([them(59), them(61)], [false, true],
                  "one side: never heard in a call — said after a minute, not before (the permission)")
-        c.expect([them(179, heard: true), them(181, heard: true, speech: 0.29)], [false, true],
+        c.expect([them(125, call: 5), them(125, call: 59), them(125, call: 61)], [false, false, true],
+                 "one side: a call joined 2 min into a quiet recording counts from the call, not the recording")
+        c.expect([them(179, heard: true), them(181, heard: true, talked: 0.29 * 181)], [false, true],
                  "one side: heard, then quiet, you mostly silent — said after 3 min, not before")
-        c.expect([them(181, heard: true, speech: 0.3), them(299, heard: true, speech: 0.9),
-                  them(301, heard: true, speech: 0.9)], [false, false, true],
-                 "one side: heard, then quiet while you talk (≥ 30 %) — a presentation, so 5 min")
-        c.expect(them(3_600, call: false), false,
+        c.expect([them(200, heard: true, talked: 60), them(3_000, heard: true, talked: 2_700)], [false, false],
+                 "one side: heard, then quiet while you talk (≥ 30 %) — a presentation, never said")
+        c.expect(them(3_600, call: nil), false,
                  "one side: no call app on the mic — a meeting in the room has no other side to miss")
         c.expect(them(600, stalled: 10), false, "one side: a stalled tap is rec.system.stopped's, not a second alarm")
+        var talkBeforeCall = OneSideMissing.Facts(
+            now: 10_000, callSince: 10_000 - 200, micSoundAtCall: 900, systemSilentFor: 5_000, systemHeard: true,
+            micSound: 900, micSoundAtSystemSignal: 0)
+        c.expect(OneSideMissing.them(talkBeforeCall), true,
+                 "one side: talk before the call does not count as talking through it")
+        talkBeforeCall.micSound = 900 + 0.3 * 200
+        c.expect(OneSideMissing.them(talkBeforeCall), false, "one side: talk during it does")
         c.expect(OneSideMissing.you(silentFor: 61, heardBefore: true, stalled: 0), true,
                  "one side: you, silent a minute while a call is on — said, and sooner (30 s once heard)")
         c.expect([9, 10, 29, 30].map { OneSideMissing.you(silentFor: $0, heardBefore: $0 < 20 ? false : true, stalled: 0) },
