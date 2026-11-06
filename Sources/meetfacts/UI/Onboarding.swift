@@ -3,13 +3,14 @@ import AppKit
 import SwiftUI
 
 /// The first launch, one screen at a time: welcome, microphone, system
-/// audio, speech models, where to find it. Each Continue does that screen's
-/// one thing — the system prompt, or the download — and then moves on.
+/// audio, speech models, notifications, and a Sound Check to finish. Each
+/// Continue does that screen's one thing — the system prompt, the download,
+/// the test — and then moves on.
 /// Shown once, at the first launch that finds the speech model missing;
 /// after that the menu's "Speech models not installed" item and Settings ›
 /// Models are the way back.
 struct OnboardingView: View {
-    enum Page: Int, CaseIterable { case welcome, microphone, systemAudio, models, ready }
+    enum Page: Int, CaseIterable { case welcome, microphone, systemAudio, models, notifications, tryIt }
 
     @State var page: Page = .welcome
     var onDone: () -> Void
@@ -18,6 +19,8 @@ struct OnboardingView: View {
     @State private var asking = false
     /// Internal so a preview can open on the failed state.
     @State var systemAudioProblem: String?
+    /// The closing Sound Check: owned here so it stops when the window does.
+    @State private var check = OnboardingSoundCheck()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -32,8 +35,9 @@ struct OnboardingView: View {
         }
         .padding(.horizontal, Studio.Space.xxl)
         .padding(.bottom, Studio.Space.xl)
-        .frame(width: 560, height: 480)
+        .frame(width: 560, height: 540)
         .background(Studio.canvas)
+        .onDisappear { check.stop() }
         // A finished download moves on by itself.
         .onChange(of: modelsInstalled) { _, installed in
             if installed, page == .models { advance() }
@@ -76,11 +80,58 @@ struct OnboardingView: View {
                     : "Meetfacts needs its speech models, \(downloadSize). They download once from Hugging Face; after that, transcribing works offline.",
                 note: modelProblem,
                 progress: downloadProgress)
-        case .ready:
+        case .notifications:
             screen(
-                menuBarHero,
-                "You’re all set",
-                "Meetfacts lives in the menu bar. Click the M and choose Start Recording. When you stop, the transcript appears in Open Meetfacts.")
+                symbol("bell.badge"),
+                "Know when it’s ready",
+                "Meetfacts tells you when a transcript is ready, and when something needs you — a microphone that went quiet, a recording that ran long. macOS will ask you to allow notifications.")
+        case .tryIt:
+            tryIt
+        }
+    }
+
+    /// The last screen is a test, not a congratulation: five seconds of the
+    /// same meter the menu's Sound Check shows, so the first recording is
+    /// not also the first time anyone finds out whether the call is heard.
+    private var tryIt: some View {
+        VStack(spacing: Studio.Space.l) {
+            Text("Try a Sound Check")
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(Studio.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            Text("Say something while a little sound plays on your Mac — a video will do. Both bars should move.")
+                .font(.system(size: 14))
+                .foregroundStyle(Studio.textSecondary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 380)
+            SoundCheckMeter(view: check.meter)
+                .frame(width: 260, height: 84)
+                .padding(.vertical, Studio.Space.s)
+                .padding(.horizontal, Studio.Space.s)
+                .background(Studio.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Sound Check levels")
+                .accessibilityValue(check.phase == .done ? check.verdict.text : "")
+            if check.phase == .done {
+                Label(check.verdict.text, systemImage: check.verdict.ok ? "checkmark.circle" : "exclamationmark.triangle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(check.verdict.ok ? Studio.textPrimary : Studio.errorInk)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 400)
+            }
+            VStack(spacing: Studio.Space.xs) {
+                Text("To record, click the M in the menu bar and choose Start Recording.")
+                Text("Recordings stop on their own once a meeting seems over. To ask everyone’s consent before each one, turn it on in Settings › Meetings.")
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(Studio.textSecondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 400)
         }
     }
 
@@ -123,25 +174,6 @@ struct OnboardingView: View {
         .frame(width: 96, height: 96)
     }
 
-    /// A strip of menu bar with the M in it, so "the menu bar" has a picture.
-    private var menuBarHero: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "wifi")
-            Image(systemName: "battery.75percent")
-            Image(nsImage: MenuBarController.glyph(.idle))
-                .renderingMode(.template)
-                .padding(5)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Studio.accentFill.opacity(0.35)))
-            Text("Mon 9:41").font(.system(size: 13, weight: .medium))
-        }
-        .foregroundStyle(Studio.textPrimary)
-        .padding(.horizontal, Studio.Space.l)
-        .frame(height: 36)
-        .background(Capsule().fill(Studio.raised))
-        .overlay(Capsule().stroke(Studio.lineSubtle))
-        .accessibilityHidden(true)
-    }
-
     // MARK: - Footer
 
     private var footer: some View {
@@ -160,9 +192,9 @@ struct OnboardingView: View {
             Button(primaryTitle, action: primary)
                 .buttonStyle(PrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
-            .disabled(asking || downloading)
+                .disabled(asking || downloading || check.isListening)
             // Always there, so the button above never moves between screens.
-            Button(secondaryTitle ?? " ") { advance() }
+            Button(secondaryTitle ?? " ", action: secondary)
                 .buttonStyle(.plain)
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
@@ -182,7 +214,13 @@ struct OnboardingView: View {
             if let progress = downloadProgress { return "Downloading… \(Int(progress * 100))%" }
             if modelsInstalled { return "Continue" }
             return modelProblem == nil ? "Download" : "Try Again"
-        case .ready: return "Start Using Meetfacts"
+        case .notifications: return asking ? "Waiting for macOS…" : "Continue"
+        case .tryIt:
+            switch check.phase {
+            case .idle: return "Start Sound Check"
+            case .listening(let left): return "Listening… \(left)"
+            case .done: return "Start Using Meetfacts"
+            }
         }
     }
 
@@ -191,14 +229,39 @@ struct OnboardingView: View {
         case .microphone where micDenied: return "Continue Without Microphone"
         case .systemAudio where systemAudioProblem != nil: return "Continue Without System Audio"
         case .models where !modelsInstalled: return downloading ? "Continue While It Downloads" : "Not Now"
+        case .tryIt where check.phase == .idle: return "Skip the Test"
+        case .tryIt where check.phase == .done: return "Test Again"
         default: return nil
         }
     }
 
+    private func secondary() {
+        switch page {
+        case .tryIt where check.phase == .done: check.start()
+        case .tryIt: finish()
+        default: advance()
+        }
+    }
+
+    private func finish() {
+        check.stop()
+        onDone()
+    }
+
     private func primary() {
         switch page {
-        case .welcome, .ready:
+        case .welcome:
             advance()
+        case .notifications:
+            // Asked here, where what they are for has just been said, rather
+            // than at launch before anything has happened.
+            asking = true
+            Notifications.ask { _ in
+                asking = false
+                advance()
+            }
+        case .tryIt:
+            if check.phase == .done { finish() } else { check.start() }
         case .microphone:
             if micDenied {
                 if let url = DoctorReport.checkMicrophone().settingsURL.flatMap(URL.init(string:)) {
@@ -227,7 +290,7 @@ struct OnboardingView: View {
     }
 
     private func advance() {
-        guard let next = Page(rawValue: page.rawValue + 1) else { return onDone() }
+        guard let next = Page(rawValue: page.rawValue + 1) else { return finish() }
         withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .easeInOut(duration: 0.35)) { page = next }
     }
 
@@ -283,6 +346,147 @@ struct OnboardingView: View {
     private var modelProblem: String? {
         missingModels.lazy.compactMap { installer.messages[$0] }.first { $0.isProblem }?.text
     }
+}
+
+/// The closing Sound Check: the same two recorders the menu's Sound Check
+/// opens, for five seconds, on the same meter view.
+@MainActor
+@Observable
+final class OnboardingSoundCheck {
+    enum Phase: Equatable {
+        case idle
+        case listening(Int)
+        case done
+    }
+
+    static let seconds = 5
+
+    private(set) var phase = Phase.idle
+    private(set) var verdict = Verdict(text: "", ok: false)
+    var isListening: Bool { if case .listening = phase { return true } else { return false } }
+
+    @ObservationIgnored let meter = SoundCheckView(rows: 2)
+    @ObservationIgnored private var check: SoundCheck?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var micPeak = 0.0
+    @ObservationIgnored private var systemPeak = 0.0
+    @ObservationIgnored private var micFailure: String?
+    @ObservationIgnored private var systemFailure: String?
+
+    init() {
+        meter.setLabel("Microphone", row: 0)
+        meter.setLabel("System audio", row: 1)
+    }
+
+    struct Verdict: Equatable, Sendable {
+        let text: String
+        let ok: Bool
+    }
+
+    func start() {
+        stop()
+        micPeak = 0
+        systemPeak = 0
+        micFailure = nil
+        systemFailure = nil
+        meter.reset()
+        meter.setLabel("Microphone · opening…", row: 0)
+        meter.setLabel("System audio · opening…", row: 1)
+        let check = SoundCheck()
+        self.check = check
+        check.start(micUID: Config.inputDeviceUID(), scope: Config.systemAudioScope()) { [weak self] opened in
+            Task { @MainActor in self?.opened(opened) }
+        }
+        phase = .listening(Self.seconds)
+        let began = Date()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick(since: began) }
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        check?.stop()
+        check = nil
+    }
+
+    private func opened(_ opened: SoundCheck.Opened) {
+        switch opened.mic {
+        case .success(let name): meter.setLabel("Microphone · \(name)", row: 0)
+        case .failure(let failure):
+            micFailure = failure.text
+            meter.setLabel("⚠ \(failure.text)", row: 0)
+        }
+        switch opened.system {
+        case .success: meter.setLabel("System audio", row: 1)
+        case .failure(let failure):
+            systemFailure = failure.text
+            meter.setLabel("⚠ \(failure.text)", row: 1)
+        }
+    }
+
+    private func tick(since began: Date) {
+        guard let check else { return }
+        let mic = check.micLevel
+        let system = check.systemLevel
+        meter.setLevel(mic, row: 0)
+        meter.setLevel(system, row: 1)
+        micPeak = max(micPeak, SoundCheckView.meterFraction(mic))
+        systemPeak = max(systemPeak, SoundCheckView.meterFraction(system))
+        let left = Self.seconds - Int(Date().timeIntervalSince(began))
+        guard left <= 0 else {
+            if phase != .listening(left) { phase = .listening(left) }
+            return
+        }
+        stop()
+        verdict = Self.verdict(
+            micPeak: micPeak, systemPeak: systemPeak, micFailure: micFailure, systemFailure: systemFailure)
+        phase = .done
+    }
+
+    /// A bar "moved" past about -40 dB: ordinary speech is well over it, a
+    /// quiet room well under.
+    nonisolated static let heard = 0.35
+
+    /// What the five seconds showed, and the one thing to do about it.
+    nonisolated static func verdict(
+        micPeak: Double, systemPeak: Double, micFailure: String?, systemFailure: String?
+    ) -> Verdict {
+        if let micFailure {
+            return Verdict(
+                text: "The microphone did not open (\(micFailure.lowercased())). Pick another in the "
+                    + "menu’s Sound Check, then test again.",
+                ok: false)
+        }
+        guard micPeak >= heard else {
+            return Verdict(
+                text: "The microphone bar stayed still. Check that it is on and not muted, or pick "
+                    + "another in the menu’s Sound Check.",
+                ok: false)
+        }
+        if let systemFailure {
+            return Verdict(
+                text: "Your microphone came through, but system audio did not open "
+                    + "(\(systemFailure.lowercased())). The call side would not be recorded.",
+                ok: false)
+        }
+        guard systemPeak >= heard else {
+            return Verdict(
+                text: "Your microphone came through. The system bar stayed still — fine if nothing "
+                    + "was playing; play something and test again to hear the call side.",
+                ok: true)
+        }
+        return Verdict(text: "Both bars moved: Meetfacts hears you and your Mac. You’re ready.", ok: true)
+    }
+}
+
+/// The menu's level meter, in a SwiftUI page.
+private struct SoundCheckMeter: NSViewRepresentable {
+    let view: SoundCheckView
+
+    func makeNSView(context: Context) -> SoundCheckView { view }
+    func updateNSView(_ nsView: SoundCheckView, context: Context) {}
 }
 
 /// The accent capsule, drawn rather than tinted: a tinted system button

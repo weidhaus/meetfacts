@@ -147,9 +147,10 @@ final class ModelInstaller {
         }
     }
 
-    /// The store's messages start in lower case, to follow "✗ name:" in Terminal.
+    /// A sentence the error carries, else the store's message, which starts
+    /// in lower case to follow "✗ name:" in Terminal.
     static func sentence(_ error: Error) -> String {
-        let text = "\(error)"
+        let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
         return text.prefix(1).uppercased() + text.dropFirst()
     }
 }
@@ -162,6 +163,7 @@ struct ModelsPane: View {
     @State private var engine = Config.transcriptionEngine()
     @State private var diarization = Config.diarizationEnabled()
     @State private var removing: LocalModel?
+    @State private var failure: SettingFailure?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
@@ -170,30 +172,33 @@ struct ModelsPane: View {
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            SettingsSection(title: "Speech") {
-                Picker("Speech model", selection: $engine) {
+            SettingsSection(title: "Speech", failure: failure) {
+                Picker(
+                    "Speech model",
+                    selection: $engine.saving(in: "Speech", $failure) {
+                        try Config.setTranscription("engine", to: $0)
+                    }
+                ) {
                     Text("Parakeet v3 — 25 European languages").tag("parakeet")
                     Text("Parakeet v2 — English only").tag("parakeet-v2")
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .onChange(of: engine) {
-                    try? Config.setTranscription("engine", to: engine)
-                }
                 note("Only the one chosen here is needed.")
-                Divider().overlay(Studio.lineSubtle)
+                Rule()
                 row(.parakeetV3)
-                Divider().overlay(Studio.lineSubtle)
+                Rule()
                 row(.parakeetV2)
             }
 
-            SettingsSection(title: "Speakers") {
-                Toggle("Tell the voices on the other side of a call apart", isOn: $diarization)
-                    .onChange(of: diarization) {
-                        try? Config.setTranscription("diarization", to: diarization)
-                    }
+            SettingsSection(title: "Speakers", failure: failure) {
+                Toggle(
+                    "Tell the voices on the other side of a call apart",
+                    isOn: $diarization.saving(in: "Speakers", $failure) {
+                        try Config.setTranscription("diarization", to: $0)
+                    })
                 note("Optional. They are labelled them 1, them 2, … Without these models every remote voice is “them”.")
-                Divider().overlay(Studio.lineSubtle)
+                Rule()
                 row(.diarization)
             }
 
