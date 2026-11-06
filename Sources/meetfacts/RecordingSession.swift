@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// One meeting recording: a timestamped folder holding two independent tracks
@@ -25,6 +26,8 @@ final class RecordingSession: @unchecked Sendable {
     /// Seconds the microphone has carried sound, not just signal (`AudioLevel.soundSeconds`).
     var micSoundSeconds: TimeInterval { mic.level.soundSeconds }
     var systemHeardSignal: Bool { system.level.heardSignal }
+    /// Which apps' audio this recording takes, fixed when it started.
+    var systemScope: SystemAudioRecorder.Scope { system.scope }
     /// Uptime at record start, the reference for "silent since".
     let startedUptime = MicRecorder.uptime
 
@@ -46,6 +49,10 @@ final class RecordingSession: @unchecked Sendable {
     /// Move the recording onto another microphone (nil: the system default).
     func useMic(_ uid: String?) { mic.switchDevice(to: uid) }
 
+    /// Wall-clock seconds this recording spent with the Mac asleep, when
+    /// neither track records. Main actor only, like `stop()`.
+    var sleptSeconds: TimeInterval = 0
+
     /// What the finished recording is missing, one sentence each; empty when
     /// nothing is. Read before `stop()` resets the levels.
     func shortfalls(endingAt end: TimeInterval = MicRecorder.uptime) -> [String] {
@@ -56,18 +63,24 @@ final class RecordingSession: @unchecked Sendable {
             micMissing: mic.paddedSeconds + mic.level.zeroSeconds
                 + (mic.stalledSeconds >= MicRecorder.stallLimit ? mic.stalledSeconds : 0),
             systemHeard: system.level.heardSignal,
-            writeError: writeError)
+            writeError: writeError,
+            slept: sleptSeconds)
     }
 
     /// Thresholds: a minute, or a tenth of the meeting, before a gap counts —
     /// a headset reconnect costs seconds and is not worth an alarm afterwards.
+    /// `duration` is uptime, which stands still while the Mac sleeps, so
+    /// `slept` is said on its own line.
     static func shortfalls(
         duration: TimeInterval, micHeard: Bool, micMissing: TimeInterval,
-        systemHeard: Bool, writeError: String?
+        systemHeard: Bool, writeError: String?, slept: TimeInterval = 0
     ) -> [String] {
-        guard duration >= 30 else { return [] }
         func minutes(_ s: TimeInterval) -> String { "\(max(1, Int((s / 60).rounded())))" }
         var lines: [String] = []
+        if slept >= 60 {
+            lines.append("Nothing was recorded for about \(minutes(slept)) min while your Mac was asleep.")
+        }
+        guard duration >= 30 else { return lines }
         if !micHeard {
             lines.append("Your microphone sent no signal — your side is missing entirely.")
         } else if micMissing >= 60 || micMissing >= duration / 10 {
@@ -123,6 +136,40 @@ final class RecordingSession: @unchecked Sendable {
             && AudioDevices.isLidClosed()
     }
 
+    /// Locked (`flock`) for the whole recording, from the folder's creation
+    /// until meta.json is written, so crash recovery — this copy's or another
+    /// one's, a terminal `meetfacts run` beside the LaunchAgent's — never
+    /// takes a folder being recorded for one a crash cut short and compresses
+    /// its tracks from under the writer (`TranscriptionCoordinator.isLive`).
+    static let liveMarker = ".recording"
+    /// The open, locked `liveMarker`, or -1 (a volume without `flock`, or
+    /// once stopped). Main actor only, like `stop()`.
+    private var liveLock: Int32 = -1
+
+    /// Open and lock `liveMarker` in `dir`, or -1 when it can't be: the age
+    /// of the tracks is then the only guard.
+    static func lockLive(_ dir: URL) -> Int32 {
+        let fd = open(dir.appendingPathComponent(liveMarker).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return -1 }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    private func unlockLive() {
+        guard liveLock >= 0 else { return }
+        close(liveLock)
+        liveLock = -1
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.liveMarker))
+    }
+
+    /// A start that failed drops the session without a stop.
+    deinit {
+        if liveLock >= 0 { close(liveLock) }
+    }
+
     private static let folderFormat: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy.MM.dd-HHmm"
@@ -147,6 +194,8 @@ final class RecordingSession: @unchecked Sendable {
             at: candidate, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         dir = candidate
+        // Before any track exists, so no scan ever sees a track without it.
+        liveLock = Self.lockLive(dir)
         // When there is a record: written before any audio, and fatal if the write fails.
         if let consent {
             try JSONSerialization.data(withJSONObject: consent.json, options: [.prettyPrinted, .sortedKeys])
@@ -172,6 +221,7 @@ final class RecordingSession: @unchecked Sendable {
         mark("meeting")
         mic.preferredDeviceUID = Config.inputDeviceUID()
         system.scope = Config.systemAudioScope()
+        mic.otherSide = system.level
         mic.willRestart = { [system] in system.suspend() }
         mic.didRestart = { [system] in system.resume() }
         mark("config")
@@ -207,12 +257,20 @@ final class RecordingSession: @unchecked Sendable {
                 .utf8))
     }
 
-    /// Stop both tracks and write meta.json.
-    func stop() {
+    /// Stop both tracks and write meta.json: quick, so it runs on the main
+    /// actor and a quit can wait for it. Compressing the tracks is slow
+    /// (about 22 s per recorded hour) and is the transcription queue's
+    /// (`TranscriptionCoordinator.compressIfPending`), which meta.json's
+    /// `"compressed": false` hands it — so stopping never freezes the app,
+    /// and a compression a quit cut short is done at the next launch.
+    ///
+    /// `endedAt`: when the recording really ended, if not now — the moment
+    /// the Mac went to sleep, for a session stopped at wake.
+    func stop(endedAt: Date? = nil) {
         mic.stop()
         system.stop()
 
-        let ended = Date()
+        let ended = endedAt ?? Date()
         let iso = ISO8601DateFormatter()
 
         // The tracks don't start on the same buffer; record how far each
@@ -224,13 +282,16 @@ final class RecordingSession: @unchecked Sendable {
         var meta: [String: Any] = [
             "started": iso.string(from: startedAt),
             "ended": iso.string(from: ended),
-            "duration_seconds": Int(ended.timeIntervalSince(startedAt)),
+            // Sleep recorded nothing, so it is not part of the meeting's length.
+            "duration_seconds": Int(max(0, ended.timeIntervalSince(startedAt) - sleptSeconds)),
             "files": ["mic": "mic.caf", "system": "system.caf"],
             "start_offset_ms": [
                 "mic": Int(micStart.timeIntervalSince(earliest) * 1000),
                 "system": Int(systemStart.timeIntervalSince(earliest) * 1000),
             ],
+            "compressed": false,
         ]
+        if sleptSeconds > 0 { meta["slept_seconds"] = Int(sleptSeconds) }
         meta["consent"] = Consent.stored(in: dir)
         if let data = try? JSONSerialization.data(
             withJSONObject: meta,
@@ -238,14 +299,10 @@ final class RecordingSession: @unchecked Sendable {
         ) {
             try? data.write(to: dir.appendingPathComponent("meta.json"))
         }
+        // After meta.json: a scan sees the lock, or a stopped session.
+        unlockLive()
 
         writeMeeting()
-
-        // Compress only after meta.json is on disk. That ordering matters: if
-        // this step dies halfway, the session is already complete and
-        // resumable, and the worst case is tracks that are larger than they
-        // needed to be — never a session that cannot be transcribed.
-        compressTracks()
     }
 
     /// Written separately from meta.json so a transcript is never blocked by
@@ -260,12 +317,19 @@ final class RecordingSession: @unchecked Sendable {
         }
     }
 
-    /// Shrink the finished LPCM tracks to AAC. Best-effort: a track that fails
-    /// to compress stays as LPCM, which is bigger but perfectly readable.
-    private func compressTracks() {
+    /// Shrink a finished session's LPCM tracks to AAC. Only after meta.json
+    /// is on disk: if this dies halfway, the session is already complete and
+    /// resumable, and the worst case is tracks larger than they needed to be
+    /// — never one that cannot be transcribed. Best-effort: a track that
+    /// fails to compress stays as LPCM, which is bigger but perfectly readable.
+    static func compressTracks(in dir: URL) {
         for name in ["mic.caf", "system.caf"] {
             let url = dir.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            // Already AAC — a quit landed between the swap and meta.json
+            // saying so — is left alone: a second encode only loses quality.
+            let format = (try? AVAudioFile(forReading: url))?.fileFormat.settings[AVFormatIDKey] as? NSNumber
+            guard format?.uint32Value != kAudioFormatMPEG4AAC else { continue }
             let before = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             guard Transcode.toAAC(url) else { continue }
             let after = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0

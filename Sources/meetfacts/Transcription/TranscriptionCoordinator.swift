@@ -1,3 +1,4 @@
+import AVFoundation
 import FluidAudio
 import Foundation
 
@@ -30,13 +31,24 @@ actor TranscriptionCoordinator {
     private enum Job: Equatable {
         case session(URL)
         case voiceNote(URL)
+        /// A transcript whose automatic summary a crash or a quit cut short.
+        case summary(URL)
 
         /// By path, so a folder rebuilt from its name (a notification's
         /// Retry) matches the same folder listed with a trailing slash.
         static func == (a: Job, b: Job) -> Bool {
             switch (a, b) {
-            case let (.session(x), .session(y)), let (.voiceNote(x), .voiceNote(y)): samePath(x, y)
+            case let (.session(x), .session(y)), let (.voiceNote(x), .voiceNote(y)), let (.summary(x), .summary(y)):
+                samePath(x, y)
             default: false
+            }
+        }
+
+        /// The session folder, for the window; a voice note has none.
+        var session: URL? {
+            switch self {
+            case .session(let dir), .summary(let dir): dir
+            case .voiceNote: nil
             }
         }
     }
@@ -71,10 +83,15 @@ actor TranscriptionCoordinator {
 
     /// What the queue is doing with each session, from what it holds: the
     /// waiting ones queued, the current one transcribing or summarizing.
+    /// A summary waiting to be written again (`summaries`) is summarizing:
+    /// its transcript is done, so "queued" would read as one still to come.
     /// Sessions only; a voice note has no row in the window.
-    static func activity(queued: [URL], current: URL?, summarizing: Bool) -> [String: SessionActivity] {
+    static func activity(queued: [URL], summaries: [URL] = [], current: URL?, summarizing: Bool)
+        -> [String: SessionActivity]
+    {
         var out: [String: SessionActivity] = [:]
         for dir in queued { out[key(dir)] = .queued }
+        for dir in summaries { out[key(dir)] = .summarizing }
         if let current { out[key(current)] = summarizing ? .summarizing : .transcribing }
         return out
     }
@@ -83,15 +100,27 @@ actor TranscriptionCoordinator {
     static func key(_ dir: URL) -> String { dir.standardizedFileURL.path }
 
     private func publishActivity() {
-        let queued = queue.compactMap { if case .session(let dir) = $0 { dir } else { nil } }
-        let now: URL? = if case .session(let dir)? = current { dir } else { nil }
-        activityHandler?(Self.activity(queued: queued, current: now, summarizing: summarizing))
+        var summaryOnly = false
+        if case .summary? = current { summaryOnly = true }
+        var sessions: [URL] = [], summaries: [URL] = []
+        for job in queue {
+            switch job {
+            case .session(let dir): sessions.append(dir)
+            case .summary(let dir): summaries.append(dir)
+            case .voiceNote: break
+            }
+        }
+        activityHandler?(Self.activity(
+            queued: sessions, summaries: summaries, current: current?.session,
+            summarizing: summarizing || summaryOnly))
     }
 
     /// Queue a finished session. With transcription disabled in config, the
-    /// on_stop hook still fires — it just gets an untranscribed folder.
+    /// on_stop hook still fires — it just gets an untranscribed folder, its
+    /// tracks compressed first.
     func enqueue(_ sessionDir: URL) {
         guard Config.transcriptionEnabled() else {
+            Self.compressIfPending(in: sessionDir)
             runHook(for: sessionDir)
             return
         }
@@ -111,43 +140,153 @@ actor TranscriptionCoordinator {
         drainIfIdle()
     }
 
-    /// Scan the recordings root for sessions that finished (meta.json exists)
-    /// but were never transcribed. Folder names sort chronologically, so
-    /// oldest-first is a name sort.
-    func resumePending(root: URL) {
-        guard Config.transcriptionEnabled() else { return }
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: nil
-        ) else { return }
+    /// Scan recordings roots — the current one, and those sessions were made
+    /// in before it (`Config.recordingRoots`) — for sessions that finished
+    /// (meta.json exists) but were never transcribed, and transcripts whose
+    /// automatic summary was cut short (`pending`).
+    ///
+    /// `recover` rebuilds the meta.json of sessions killed mid-meeting, at
+    /// launch. Never a live one (`isLive`): sweeping a recording in progress
+    /// transcribed half a meeting, and compressing it swapped its tracks out
+    /// from under the writer. Mid-run (a model just installed) nothing is
+    /// rebuilt at all. `skipping` names the recording running now, which is
+    /// never queued either way. `rescan`: a folder that looked live is looked
+    /// at once more, `liveWindow` later.
+    func resumePending(roots: [URL], recover: Bool = true, skipping: [URL] = [], rescan: Bool = true) {
+        guard Config.transcriptionEnabled() else {
+            // Nothing to queue, but a recording a quit stopped before its
+            // enqueue still has LPCM tracks and an on_stop hook to run.
+            for dir in roots.flatMap({ Self.uncompressed(in: $0, skipping: skipping) }) {
+                Self.compressIfPending(in: dir)
+                runHook(for: dir)
+            }
+            return
+        }
+        let found = roots.map { Self.pending(in: $0, recover: recover, skipping: skipping) }
+        let transcribe = found.flatMap(\.transcribe), live = found.flatMap(\.live)
+        for dir in transcribe where !queue.contains(.session(dir)) && current != .session(dir) {
+            queue.append(.session(dir))
+        }
+        // Only while automatic summaries still run; otherwise the window's
+        // Generate Summary is the way, and nothing is started unasked.
+        let cutShort = found.flatMap(\.summarize)
+        let summaries = cutShort.isEmpty || !ProFeature.autoSummary.isActive() ? [] : cutShort
+        for dir in summaries where !queue.contains(.summary(dir)) && current != .summary(dir) {
+            queue.append(.summary(dir))
+        }
+        if !transcribe.isEmpty || !summaries.isEmpty {
+            FileHandle.standardError.write(Data(
+                "resuming \(transcribe.count) untranscribed, \(summaries.count) unsummarized session(s)\n".utf8
+            ))
+            publishActivity()
+        }
+        drainIfIdle()
+        // A crash that launchd relaunched within seconds left tracks written
+        // within the minute, which reads as live until the minute is up.
+        if recover, rescan, !live.isEmpty {
+            FileHandle.standardError.write(Data("left \(live.count) live-looking session(s) for now\n".utf8))
+            Task {
+                try? await Task.sleep(for: .seconds(Self.liveWindow + 15))
+                self.resumePending(roots: roots, recover: true, skipping: skipping, rescan: false)
+            }
+        }
+    }
 
+    /// Marks a session whose automatic summary is being written, removed when
+    /// it ends either way; found at launch, it means a crash or a quit cut it short.
+    static let summaryPending = ".summary-pending"
+
+    /// What `resumePending` queues, oldest first (folder names sort
+    /// chronologically): sessions with a meta.json and no transcript, unless
+    /// marked `untranscribable`, and transcripts carrying `summaryPending`
+    /// with no summary. Never a folder in `skipping`. With `recover`, rebuilds
+    /// missing meta.json first, except in the folders it returns as `live`.
+    static func pending(in root: URL, recover: Bool, skipping: [URL], now: Date = Date())
+        -> (transcribe: [URL], summarize: [URL], live: [URL])
+    {
         let fm = FileManager.default
+        let skipped = Set(skipping.map(key))
+        guard let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        else { return ([], [], []) }
+        let candidates = entries.filter { !skipped.contains(key($0)) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        func has(_ dir: URL, _ name: String) -> Bool { fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
 
         // A session killed mid-meeting has audio but no meta.json, since that
         // is only written on a clean stop. The tracks are LPCM and perfectly
         // readable, so rebuild the missing meta rather than stranding the
         // recording — an interrupted meeting is exactly when you still want
         // the transcript.
-        for dir in entries where !fm.fileExists(atPath: dir.appendingPathComponent("meta.json").path)
-        {
-            Self.recoverMeta(in: dir)
-        }
-
-        let pending = entries
-            .filter {
-                fm.fileExists(atPath: $0.appendingPathComponent("meta.json").path)
-                    && !fm.fileExists(atPath: $0.appendingPathComponent("transcript.json").path)
+        var live: [URL] = []
+        if recover {
+            for dir in candidates where !has(dir, "meta.json") {
+                if isLive(dir, now: now) { live.append(dir) } else { recoverMeta(in: dir) }
             }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        for dir in pending where !queue.contains(.session(dir)) && current != .session(dir) {
-            queue.append(.session(dir))
         }
-        if !pending.isEmpty {
-            FileHandle.standardError.write(Data(
-                "resuming \(pending.count) untranscribed session(s)\n".utf8
-            ))
-            publishActivity()
+        return (
+            candidates.filter { has($0, "meta.json") && !has($0, "transcript.json") && !has($0, untranscribable) },
+            candidates.filter(summaryCutShort), live)
+    }
+
+    /// How recently a track must have been written for a folder without
+    /// meta.json to count as still recording: the guard where `flock` is not
+    /// to be had (some network volumes).
+    static let liveWindow: TimeInterval = 60
+
+    /// Whether a folder without meta.json may still be recording: a
+    /// recording holds its `RecordingSession.liveMarker` locked — in this
+    /// process or another — or a track was written within `liveWindow`.
+    static func isLive(_ dir: URL, now: Date = Date()) -> Bool {
+        let fd = open(dir.appendingPathComponent(RecordingSession.liveMarker).path, O_RDONLY | O_CLOEXEC)
+        if fd >= 0 {
+            defer { close(fd) }
+            if flock(fd, LOCK_SH | LOCK_NB) != 0, errno == EWOULDBLOCK { return true }
         }
-        drainIfIdle()
+        return ["mic.caf", "system.caf"].contains { name in
+            let url = dir.appendingPathComponent(name)
+            guard let written = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            else { return false }
+            // Either way: a clock set back must not make a track live for good.
+            return abs(now.timeIntervalSince(written)) < liveWindow
+        }
+    }
+
+    /// A transcript whose automatic summary was started and never finished.
+    /// Asked again when its job runs: one queued while that same summary was
+    /// still being written has nothing left to do.
+    static func summaryCutShort(_ dir: URL) -> Bool {
+        let fm = FileManager.default
+        func has(_ name: String) -> Bool { fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
+        return has(summaryPending) && has("transcript.json") && !has("summary.json")
+    }
+
+    /// Sessions whose meta.json says their tracks are still LPCM.
+    static func uncompressed(in root: URL, skipping: [URL]) -> [URL] {
+        let skipped = Set(skipping.map(key))
+        let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        return entries.filter { dir in
+            guard !skipped.contains(key(dir)),
+                let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
+                let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return meta["compressed"] as? Bool == false
+        }
+    }
+
+    /// Compress a stopped session's tracks if its meta.json says they are
+    /// still LPCM, then say they are not. Before transcribing, so nothing
+    /// reads a track while it is rewritten; on the queue, so stopping never
+    /// waits for it (`RecordingSession.stop`).
+    static func compressIfPending(in dir: URL) {
+        let url = dir.appendingPathComponent("meta.json")
+        guard let data = try? Data(contentsOf: url),
+            var meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            meta["compressed"] as? Bool == false
+        else { return }
+        RecordingSession.compressTracks(in: dir)
+        meta["compressed"] = true
+        if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     /// Write a meta.json for a session that never got one, using whatever
@@ -185,6 +324,9 @@ actor TranscriptionCoordinator {
             "files": files,
             "start_offset_ms": ["mic": 0, "system": 0],
             "recovered": true,
+            // Never compressed: the recording stopped without a stop. Done
+            // here and now, so a crashed hour is not left at a gigabyte.
+            "compressed": false,
         ]
         meta["consent"] = Consent.stored(in: dir)
         guard
@@ -195,12 +337,18 @@ actor TranscriptionCoordinator {
         FileHandle.standardError.write(Data(
             "recovered interrupted session \(dir.lastPathComponent) — track offsets unknown\n"
                 .utf8))
+        compressIfPending(in: dir)
     }
 
     /// Generate a summary when one is wanted. Best-effort by design — a
     /// missing model or a model that answers badly is logged and moved past,
-    /// because the transcript is the thing that matters.
-    private func summarizeIfEnabled(_ dir: URL) async {
+    /// because the transcript is the thing that matters. Why it failed is
+    /// kept for the window by `Summarizer` (`SummaryFailure`).
+    ///
+    /// `retry`: one a crash or a quit cut short (`summaryPending`). Retried
+    /// once, unmarked: a summary that takes the app down with it must not
+    /// do so again at every launch.
+    private func summarizeIfEnabled(_ dir: URL, retry: Bool = false) async {
         // Summarizer refuses without a licence anyway; stopping here keeps a
         // predictable failure out of every transcript's log.
         guard ProFeature.autoSummary.isActive() else { return }
@@ -209,6 +357,13 @@ actor TranscriptionCoordinator {
         // Said by the job's end, a moment later: published here, it would
         // flash "transcribing" between the summary and idle.
         defer { summarizing = false }
+        let marker = dir.appendingPathComponent(Self.summaryPending)
+        if retry {
+            try? FileManager.default.removeItem(at: marker)
+        } else {
+            FileManager.default.createFile(atPath: marker.path, contents: nil)
+        }
+        defer { try? FileManager.default.removeItem(at: marker) }
         do {
             let summary = try await Summarizer.summarize(session: dir)
             log(dir, "summarized with \(summary.engine)")
@@ -243,19 +398,39 @@ actor TranscriptionCoordinator {
             case .voiceNote(let file):
                 await transcribeVoiceNote(file)
                 continue
+            case .summary(let session):
+                guard Self.summaryCutShort(session) else { continue }
+                await summarizeIfEnabled(session, retry: true)
+                // The hook waits for the summary, so the quit that cut it short cut the hook too.
+                runHook(for: session)
+                continue
+            }
+            // Trashed or moved while it waited: nothing to transcribe, and
+            // nothing to say — no "failed", no Retry for a folder that is gone.
+            guard Self.exists(dir) else {
+                FileHandle.standardError.write(Data("skipping \(dir.lastPathComponent): the folder is gone\n".utf8))
+                continue
             }
             let title = SessionStore.load(dir: dir).title
             publish(.transcribing(title: title, queued: queue.count))
+            let gaveUp = dir.appendingPathComponent(Self.untranscribable)
             do {
-                try await transcribe(dir)
-                // After the transcript, never instead of it: a summary that
-                // fails must not cost you the record it was made from.
-                await summarizeIfEnabled(dir)
-                // Read again: a summary can have named the session.
-                notifyUser(
-                    title: "Meetfacts — Transcript ready", body: SessionStore.load(dir: dir).title,
-                    userInfo: [Notifications.sessionKey: dir.lastPathComponent])
+                Self.compressIfPending(in: dir)
+                try? FileManager.default.removeItem(at: gaveUp)
+                if Self.followsUp(segments: try await transcribe(dir)) {
+                    // Now, not after the summary: that can take minutes, and the
+                    // transcript is ready to read while it is written.
+                    notifyUser(
+                        title: "Meetfacts — Transcript ready", body: title,
+                        userInfo: [Notifications.sessionKey: dir.path])
+                    // After the transcript, never instead of it: a summary that
+                    // fails must not cost you the record it was made from.
+                    await summarizeIfEnabled(dir)
+                }
                 runHook(for: dir)
+            } catch _ where !Self.exists(dir) {
+                // Went while it was being transcribed: as above, quietly.
+                FileHandle.standardError.write(Data("\(dir.lastPathComponent) went while it was transcribed\n".utf8))
             } catch let problem as LocalModelProblem {
                 // The recording stays exactly where it is. With no
                 // transcript beside it, `resumePending` picks it up again the
@@ -264,8 +439,11 @@ actor TranscriptionCoordinator {
                 log(dir, "not transcribed: \(problem)")
                 lastFailure = (dir, title)
                 // Once per batch: every recording waiting behind this one
-                // is about to fail for the same reason.
-                if !lastFailureWasModels {
+                // is about to fail for the same reason. Not at all while the
+                // model is downloading: it is on its way, and `onInstalled`
+                // queues this recording again the moment it lands.
+                let downloading = await MainActor.run { AppController.speechModelDownloading() }
+                if !lastFailureWasModels, !downloading {
                     notifyUser(
                         title: "Meetfacts — Speech model needed",
                         body: "\(title) is kept, not transcribed. Install the model under "
@@ -275,13 +453,16 @@ actor TranscriptionCoordinator {
                 lastFailureWasModels = true
             } catch {
                 log(dir, "transcription failed: \(error)")
+                if (error as? NothingTranscribed)?.forGood == true {
+                    FileManager.default.createFile(atPath: gaveUp.path, contents: nil)
+                }
                 lastFailure = (dir, title)
                 lastFailureWasModels = false
                 notifyUser(
                     title: "Meetfacts — Transcription failed",
                     body: "\(title). The recording is kept.",
                     category: Notifications.TranscriptionFailed.category,
-                    userInfo: [Notifications.sessionKey: dir.lastPathComponent])
+                    userInfo: [Notifications.sessionKey: dir.path])
             }
         }
         await engine?.release()
@@ -299,13 +480,51 @@ actor TranscriptionCoordinator {
         drainIfIdle()
     }
 
-    private func transcribe(_ dir: URL) async throws {
+    /// Writes the transcript and says how many segments it holds.
+    private func transcribe(_ dir: URL) async throws -> Int {
         let meta = try SessionMeta.read(from: dir)
         let engine = try await preparedEngine()
+        let labeler = await diarize(dir, meta)
+        let merged = try await Self.segments(of: meta, in: dir, engine: engine, labeler: labeler)
+        let transcript = Transcript(
+            engine: engine.name,
+            model: engine.model,
+            created_at: ISO8601DateFormatter().string(from: Date()),
+            segments: merged
+        )
+        try transcript.write(to: dir)
+        log(dir, "done — \(merged.count) segments")
+        return merged.count
+    }
 
-        // Diarize the system track first (when enabled and present) so its
-        // segments carry speaker labels during merging. Failure degrades to
-        // the plain "them" label rather than failing the transcript.
+    /// Whether a transcript gets its "Transcript ready" and its automatic
+    /// summary: not one with nothing said, which has nothing to read or sum up.
+    static func followsUp(segments: Int) -> Bool { segments > 0 }
+
+    /// Marks a session whose tracks are all missing or unreadable
+    /// (`NothingTranscribed.forGood`). The launch scan leaves it alone, so it
+    /// is not failed again, with a banner, at every launch; Retry still queues
+    /// it, and the next attempt removes the mark.
+    static let untranscribable = ".untranscribable"
+
+    /// Every track failed, or none was there, or one failed and the rest held
+    /// no speech: nothing was transcribed, which is not the same as nobody
+    /// speaking. Thrown, so the session shows as failed and can be retried,
+    /// rather than saved as an empty transcript.
+    struct NothingTranscribed: Error, CustomStringConvertible {
+        var description = "no track could be transcribed"
+        /// Every track is missing or cannot be opened as audio, so no later
+        /// attempt can do better (`untranscribable`). Not an engine that threw
+        /// on a readable track, which may be the engine's fault, not the audio's.
+        var forGood = false
+    }
+
+    static func exists(_ dir: URL) -> Bool { FileManager.default.fileExists(atPath: dir.path) }
+
+    /// Diarize the system track first (when enabled and present) so its
+    /// segments carry speaker labels during merging. Failure degrades to
+    /// the plain "them" label rather than failing the transcript.
+    private func diarize(_ dir: URL, _ meta: SessionMeta) async -> SpeakerLabeler? {
         var labeler: SpeakerLabeler?
         if Config.diarizationEnabled(),
             let systemTrack = meta.tracks.first(where: { $0.speaker == "them" })
@@ -330,24 +549,49 @@ actor TranscriptionCoordinator {
                 }
             }
         }
+        return labeler
+    }
 
+    /// Each track transcribed and shifted by its start offset, merged by
+    /// time. One bad track (empty, truncated) costs only its own part; no
+    /// track at all throws `NothingTranscribed`, and so does a failed track
+    /// beside ones with no speech — an in-person meeting's silent system
+    /// track must not turn a microphone that failed into "Nothing was said".
+    /// Tracks that all transcribed and held no speech make a valid transcript
+    /// with no segments.
+    static func segments(
+        of meta: SessionMeta, in dir: URL, engine: TranscriptionEngine, labeler: SpeakerLabeler?
+    ) async throws -> [Transcript.Segment] {
         var merged: [Transcript.Segment] = []
+        var transcribed = 0, failed = 0, unreadable = 0
         for track in meta.tracks {
             let audio = dir.appendingPathComponent(track.file)
             guard FileManager.default.fileExists(atPath: audio.path) else {
-                log(dir, "skipping missing track \(track.file)")
+                appendLog(dir, "skipping missing track \(track.file)")
+                unreadable += 1
                 continue
             }
-            log(dir, "transcribing \(track.file) (\(engine.name))")
-            // One bad track (empty, truncated) shouldn't cost us the other's
-            // transcript — log it and keep going.
+            // Too short to hold a word — a recording stopped, or killed, as
+            // it began — is a track with nobody speaking, not a failure:
+            // the engine refuses anything under 0.3 s, and the session would
+            // fail again at every launch.
+            let file = try? AVAudioFile(forReading: audio)
+            if let file, Double(file.length) < file.fileFormat.sampleRate * ASRConstants.minimumAudioDurationSeconds {
+                appendLog(dir, "\(track.file) is too short to hold speech")
+                transcribed += 1
+                continue
+            }
+            appendLog(dir, "transcribing \(track.file) (\(engine.name))")
             let segments: [TranscriptSegment]
             do {
                 segments = try await engine.transcribe(audio)
             } catch {
-                log(dir, "skipping \(track.file): \(error)")
+                appendLog(dir, "skipping \(track.file): \(error)")
+                failed += 1
+                if file == nil { unreadable += 1 }
                 continue
             }
+            transcribed += 1
             let offset = TimeInterval(track.offsetMs) / 1000
             merged += segments.map { seg in
                 let speaker: String
@@ -364,16 +608,11 @@ actor TranscriptionCoordinator {
                 )
             }
         }
-        merged.sort { $0.start_ms < $1.start_ms }
-
-        let transcript = Transcript(
-            engine: engine.name,
-            model: engine.model,
-            created_at: ISO8601DateFormatter().string(from: Date()),
-            segments: merged
-        )
-        try transcript.write(to: dir)
-        log(dir, "done — \(merged.count) segments")
+        guard transcribed > 0 else { throw NothingTranscribed(forGood: unreadable == meta.tracks.count) }
+        guard failed == 0 || !merged.isEmpty else {
+            throw NothingTranscribed(description: "a track could not be transcribed, and the rest held no speech")
+        }
+        return merged.sorted { $0.start_ms < $1.start_ms }
     }
 
     /// A dropped voice note: Output/<name>.txt and the audio into Done, or an
@@ -435,7 +674,10 @@ actor TranscriptionCoordinator {
         }
     }
 
-    private func log(_ dir: URL, _ message: String) {
+    private func log(_ dir: URL, _ message: String) { Self.appendLog(dir, message) }
+
+    /// A line in the session's transcribe.log.
+    static func appendLog(_ dir: URL, _ message: String) {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         let url = dir.appendingPathComponent("transcribe.log")
         if let handle = FileHandle(forWritingAtPath: url.path) {

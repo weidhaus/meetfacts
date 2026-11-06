@@ -59,7 +59,7 @@ extension ProFeature {
     /// "Automatic summaries are", "Calendar is".
     var isPlural: Bool {
         switch self {
-        case .autoSummary, .meetingAlerts: return true
+        case .summaries, .autoSummary, .meetingAlerts: return true
         case .autoName, .calendar: return false
         }
     }

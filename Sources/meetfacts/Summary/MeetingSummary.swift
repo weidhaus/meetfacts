@@ -51,6 +51,9 @@ struct MeetingSummary: Codable, Equatable {
     /// How much of the meeting the engine actually read, when it read less
     /// than all of it. Nil for a summary of the whole transcript.
     var coverage: Coverage? = nil
+    /// The host that wrote it when that was not this Mac (an oMLX server
+    /// elsewhere); nil for a summary written here.
+    var ranOn: String? = nil
 
     struct Coverage: Codable, Equatable {
         let coveredSeconds: Int
@@ -89,7 +92,7 @@ struct MeetingSummary: Codable, Equatable {
         out += "---\n\n"
         // The window's words, so the file and the page cannot disagree.
         if let coverage { out += "*\(SessionStore.coverageText(coverage)).*\n\n" }
-        out += "*Written by \(engine). Summaries can be wrong — transcript.md is the record.*\n"
+        out += "*Written by \(engine)\(ranOn.map { " on \($0)" } ?? ""). Summaries can be wrong — transcript.md is the record.*\n"
         return out
     }
 

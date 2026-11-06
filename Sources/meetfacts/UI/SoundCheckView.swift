@@ -21,6 +21,8 @@ final class SoundCheckView: NSView {
             label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingTail
             label.frame = NSRect(x: 20, y: top - 16, width: 226, height: 16)
+            // The bar below carries the row's name; read once, there.
+            label.setAccessibilityElement(false)
             addSubview(label)
 
             let bar = NSLevelIndicator(frame: NSRect(x: 20, y: top - 32, width: 226, height: 12))
@@ -31,6 +33,7 @@ final class SoundCheckView: NSView {
             bar.warningValue = 0.85
             bar.criticalValue = 0.97
             bar.isEditable = false
+            bar.setAccessibilityValueDescription(Self.levelDescription(0))
             addSubview(bar)
 
             labels.append(label)
@@ -42,8 +45,11 @@ final class SoundCheckView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    /// The row's text, which is also its bar's name to VoiceOver: an
+    /// unlabelled level indicator reads as "level indicator, 0.4".
     func setLabel(_ text: String, row: Int) {
         labels[row].stringValue = text
+        bars[row].setAccessibilityLabel(text)
     }
 
     /// Feed one RMS reading (0…~1), or nil when there is no source to read.
@@ -51,13 +57,25 @@ final class SoundCheckView: NSView {
         let target = rms.map(Self.meterFraction) ?? 0
         shown[row] = target >= shown[row] ? target : max(target, shown[row] * 0.8)
         bars[row].doubleValue = shown[row]
+        bars[row].setAccessibilityValueDescription(Self.levelDescription(shown[row]))
     }
 
     func reset() {
         for row in shown.indices {
             shown[row] = 0
             bars[row].doubleValue = 0
+            bars[row].setAccessibilityValueDescription(Self.levelDescription(0))
         }
+    }
+
+    /// The bar's value in words, as VoiceOver reads it.
+    nonisolated static func levelDescription(_ fraction: Double) -> String {
+        fraction <= 0 ? "silent" : "\(Int((fraction * 100).rounded())) percent"
+    }
+
+    /// What VoiceOver is told about a row's bar, for selftest.
+    func accessibility(row: Int) -> (label: String?, value: String?) {
+        (bars[row].accessibilityLabel(), bars[row].accessibilityValueDescription())
     }
 
     /// RMS on a 60 dB scale. Linear RMS puts ordinary speech in the bottom

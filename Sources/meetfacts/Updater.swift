@@ -63,6 +63,35 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         onUpdateFound?(version)
     }
 
+    /// Whether a recording is running; set by `AppController`.
+    var isRecording: () -> Bool = { false }
+
+    /// The relaunch an update is waiting to do, held back for a recording.
+    private var postponed: (() -> Void)?
+
+    /// Hold back `install` — Sparkle's quit and relaunch — while a recording
+    /// runs, and say whether it was held. Quitting mid-meeting to update
+    /// would end the recording there.
+    func postpone(_ install: @escaping () -> Void) -> Bool {
+        guard isRecording() else { return false }
+        FileHandle.standardError.write(Data("update ready — relaunching once the recording stops\n".utf8))
+        postponed = install
+        return true
+    }
+
+    /// The recording has stopped, or a start has failed: an update held back
+    /// for it installs now, unless another recording has already started.
+    ///
+    /// ponytail: a recording that starts after `install()` has fired is not
+    /// waited for — Sparkle's quit stops and saves it (`AppDelegate`), cut
+    /// short. Rare (seconds between the two); hold the quit in
+    /// `applicationShouldTerminate` if it ever bites.
+    func recordingStopped() {
+        guard !isRecording(), let install = postponed else { return }
+        postponed = nil
+        install()
+    }
+
 
     // MARK: - SPUUpdaterDelegate
 
@@ -76,6 +105,13 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// by modal sheet"). Meetfacts has Check for Updates inside its Settings
     /// sheet, so Install and Relaunch waited there until the window was
     /// closed. Sparkle calls this just before it asks for the quit.
+    func updater(
+        _ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
+        untilInvokingBlock installHandler: @escaping () -> Void
+    ) -> Bool {
+        postpone(installHandler)
+    }
+
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
         for window in NSApp.windows {
             if let sheet = window.attachedSheet { window.endSheet(sheet) }

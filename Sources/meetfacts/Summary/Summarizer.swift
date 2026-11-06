@@ -102,10 +102,16 @@ enum Summarizer {
     /// line like "Qwen 27B is not downloaded" next to a Generate button
     /// invites the reading that pressing it will reach out to something —
     /// which is the one thing this app never does.
-    static func plan() async -> String {
-        switch await resolveEngine() {
+    static func plan() async -> String { plan(for: await resolveEngine()) }
+
+    /// `plan()` for an engine already resolved. An oMLX server elsewhere is
+    /// named as the place the transcript goes, never as "this Mac".
+    static func plan(for resolution: Resolution) -> String {
+        switch resolution {
         case .engine(let engine, let skipped):
-            let head = "\(engine.name) will write it — on this Mac, offline."
+            let head = (engine as? OMLXEngine)?.ranOn.map {
+                "\(engine.name) on \($0) will write it — the transcript is sent there."
+            } ?? "\(engine.name) will write it — on this Mac, offline."
             // Only the first: a second skip means nothing could run, which is
             // the other branch entirely.
             guard let first = skipped.first else { return head }
@@ -126,15 +132,41 @@ enum Summarizer {
 
     /// Summarize a finished session in place, writing summary.md and
     /// summary.json beside the transcript.
+    ///
+    /// Every way in — the automatic one after a transcript, the window's
+    /// button, the command line — comes through here, so here is where the
+    /// outcome is kept for the window (`SummaryFailure`): why it failed, in
+    /// its words, or nothing once a summary lands.
     @discardableResult
     static func summarize(
         session dir: URL, onProgress: (@Sendable (Stage) -> Void)? = nil
+    ) async throws -> MeetingSummary {
+        try await keepingOutcome(in: dir) { try await write(session: dir, onProgress: onProgress) }
+    }
+
+    /// Run `work`, keeping why it failed beside the session in the window's
+    /// words (`SessionStore.summaryFailure`), or clearing that once it worked.
+    static func keepingOutcome(
+        in dir: URL, _ work: () async throws -> MeetingSummary
+    ) async throws -> MeetingSummary {
+        do {
+            let summary = try await work()
+            SummaryFailure.clear(in: dir)
+            return summary
+        } catch {
+            SummaryFailure.save(SessionStore.summaryFailure(error), in: dir)
+            throw error
+        }
+    }
+
+    private static func write(
+        session dir: URL, onProgress: (@Sendable (Stage) -> Void)?
     ) async throws -> MeetingSummary {
         // Pro, however it was asked for. Summarizing is the whole of what
         // Meetfacts adds on top of a recorder, so gating only the automatic half
         // would have been a gate anyone could walk around by pressing a
         // button. Recording, transcripts, speakers and search stay free.
-        guard LicenceStore.allowsPro else { throw SummaryError.needsPro }
+        guard ProFeature.summaries.isActive() else { throw SummaryError.needsPro }
         onProgress?(.starting)
         let transcript = try Transcript.read(from: dir)
 

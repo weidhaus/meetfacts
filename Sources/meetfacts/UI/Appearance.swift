@@ -125,6 +125,56 @@ struct ReadingLayout: Equatable {
 
 extension EnvironmentValues {
     @Entry var readingLayout = ReadingLayout.regular
+    @Entry var readingSize = ReadingSize.standard
+}
+
+/// The size transcripts and summaries are read at: 14, 15, 17 or 19 pt
+/// (art direction §3, spec §9), from View › Bigger, Smaller and Actual
+/// Size. Only the reading text; controls and the sidebar stay as they are.
+enum ReadingSize {
+    static let sizes: [CGFloat] = [14, 15, 17, 19]
+    static let standard: CGFloat = 15
+    static let defaultsKey = "meetfacts.readingSize"
+
+    /// 23 pt lines for 15 pt text (art direction §3), and the same
+    /// proportion at the other sizes.
+    static func lineHeight(_ size: CGFloat) -> CGFloat { (size * 23 / 15).rounded() }
+
+    /// The line height SwiftUI gives the system font at each size with no
+    /// spacing added, measured: 15 pt is 19, not the font's 17.7 or
+    /// AppKit's 18, so neither can be used to work it out.
+    /// ponytail: measured on macOS 26; the selftest measures the result at
+    /// every size and fails if a release changes it.
+    static let naturalLine: [CGFloat: CGFloat] = [14: 17, 15: 19, 17: 20, 19: 23]
+
+    /// What `.lineSpacing` adds to reach `lineHeight`. SwiftUI puts it on
+    /// top of the natural line height, which is why `23 - 15` measured
+    /// 27 pt lines.
+    static func lineSpacing(_ size: CGFloat) -> CGFloat {
+        lineHeight(size) - (naturalLine[size] ?? (size * 1.25).rounded())
+    }
+
+    /// One step up or down the list, stopping at either end.
+    static func step(_ size: CGFloat, by delta: Int) -> CGFloat {
+        let index = sizes.firstIndex(of: size) ?? 1
+        return sizes[min(max(index + delta, 0), sizes.count - 1)]
+    }
+
+    static func stored(_ defaults: UserDefaults = .standard) -> CGFloat {
+        let saved = CGFloat(defaults.double(forKey: defaultsKey))
+        return sizes.contains(saved) ? saved : standard
+    }
+
+    static func store(_ size: CGFloat, _ defaults: UserDefaults = .standard) {
+        defaults.set(Double(size), forKey: defaultsKey)
+    }
+}
+
+extension View {
+    /// Transcript and summary prose: the reading size, on its line height.
+    func readingText(_ size: CGFloat) -> some View {
+        font(.system(size: size)).lineSpacing(ReadingSize.lineSpacing(size))
+    }
 }
 
 /// A horizontal rule: decorative at ordinary contrast, the control-border

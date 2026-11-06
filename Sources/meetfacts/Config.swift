@@ -350,6 +350,28 @@ enum Config {
         return json
     }
 
+    /// Recordings folders to finish sessions in: `current` first, then those
+    /// sessions were made in before it, newest first (`rememberRoot`). A
+    /// folder changed in Settings › General still has its queued,
+    /// uncompressed or crash-cut sessions finished at the next launch; the
+    /// library shows the current one only.
+    static func recordingRoots(current: URL, _ defaults: UserDefaults = .standard) -> [URL] {
+        let known = (defaults.stringArray(forKey: rootsKey) ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
+        return ([current] + known).reduce(into: []) { roots, root in
+            if !roots.contains(where: { TranscriptionCoordinator.samePath($0, root) }) { roots.append(root) }
+        }
+    }
+
+    /// Remember `root` as the newest folder sessions are made in, keeping
+    /// the `rootsKept` most recent.
+    static func rememberRoot(_ root: URL, _ defaults: UserDefaults = .standard) {
+        let roots = recordingRoots(current: root, defaults).prefix(rootsKept)
+        defaults.set(roots.map(\.standardizedFileURL.path), forKey: rootsKey)
+    }
+
+    static let rootsKept = 5
+    private static let rootsKey = "recordings_roots"
+
     /// Resolve the recordings root from an optional CLI override.
     static func resolveRoot(cliOverride: String?) -> URL {
         if let cliOverride {
