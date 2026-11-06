@@ -30,6 +30,8 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// Titled when the menu opens, because what it does is a setting.
     private let commandQItem = NSMenuItem(
         title: "Quit Meetfacts", action: #selector(commandQ), keyEquivalent: "q")
+    /// The File and Controls menus' delegate: ⌘←, ⌘→ and ⌘⌫ go to text.
+    private let lineKeys = LineEditingKeys()
 
     /// Set by `meetfacts sessions`, which has nothing to do once the window is
     /// gone. The daemon leaves this nil — closing the window there must not
@@ -57,6 +59,15 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         model.player.pause()
         if let window { windowClosed(window) }
         onClose?()
+    }
+
+    /// Whether the library is open and not in the Dock, which is when the
+    /// app's activity changes are worth re-reading the sessions for.
+    var isOnScreen: Bool { window?.isVisible ?? false }
+
+    /// Changes while it was in the Dock were not read; read them now.
+    func windowDidDeminiaturize(_ notification: Notification) {
+        model.reload()
     }
 
     /// A licence activated in Settings unlocks the summary behind it the
@@ -191,6 +202,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
 
     private func fileMenu() -> NSMenu {
         let menu = NSMenu(title: "File")
+        menu.delegate = lineKeys
         menu.addItem(item("Rename…", #selector(renameSession)))
         menu.addItem(item("Copy Transcript", #selector(copyTranscript), "c", [.command, .option]))
         menu.addItem(item("Show in Finder", #selector(showInFinder), "R"))
@@ -243,6 +255,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
 
     private func controlsMenu() -> NSMenu {
         let menu = NSMenu(title: "Controls")
+        menu.delegate = lineKeys
         menu.addItem(item("Play", #selector(playPause)))
         menu.addItem(item("Back 15 Seconds", #selector(skipBack), Self.key(NSLeftArrowFunctionKey)))
         menu.addItem(item("Forward 15 Seconds", #selector(skipForward), Self.key(NSRightArrowFunctionKey)))
@@ -368,21 +381,44 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
     }
 }
 
-/// The library's window. One thing differs from NSWindow: ⌘←, ⌘→ and ⌘⌫
-/// go to the text being typed before the menu sees them.
+/// The library's window. Its own class so the menus can tell it from
+/// Settings and the sheets over it.
+final class SessionsWindow: NSWindow {}
+
+/// ⌘←, ⌘→ and ⌘⌫ belong to the text being typed, in any window.
 ///
-/// They are Back, Forward and Move to Trash in the menu, and in a text field
-/// they move to the start or end of the line and delete to its start. A menu
-/// key equivalent wins over a text field — even greyed out, it swallows the
-/// keystroke — so without this, ⌘⌫ in the title field would offer to trash
-/// the session instead of deleting what was typed.
-final class SessionsWindow: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if let text = firstResponder as? NSText, text.isEditable, Self.isLineEditingKey(event) {
-            text.keyDown(with: event)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+/// They are Back, Forward and Move to Trash in the menu bar, and in a text
+/// field they move to the start or end of the line and delete to its start.
+/// A menu key equivalent wins over a text field — even greyed out, it
+/// swallows the keystroke — so the File and Controls menus hand these three
+/// to an editable text with focus: a session's title, a speaker's name, the
+/// licence key, the oMLX address.
+@MainActor
+final class LineEditingKeys: NSObject, NSMenuDelegate {
+    /// The editable text with keyboard focus. Swappable for selftest.
+    var focusedText: () -> NSText? = {
+        guard let text = NSApp.keyWindow?.firstResponder as? NSText, text.isEditable else { return nil }
+        return text
+    }
+    private var pending: (text: NSText, event: NSEvent)?
+
+    /// Claims the keystroke and sends it on. Answering false is not enough:
+    /// AppKit then searches the menu's items itself and the item takes it.
+    func menuHasKeyEquivalent(
+        _ menu: NSMenu, for event: NSEvent, target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+        action: UnsafeMutablePointer<Selector?>
+    ) -> Bool {
+        guard Self.isLineEditingKey(event), let text = focusedText() else { return false }
+        pending = (text, event)
+        target.pointee = self
+        action.pointee = #selector(forward)
+        return true
+    }
+
+    @objc private func forward(_ sender: Any?) {
+        guard let (text, event) = pending else { return }
+        pending = nil
+        text.keyDown(with: event)
     }
 
     nonisolated static func isLineEditingKey(_ event: NSEvent) -> Bool {
@@ -452,7 +488,7 @@ final class SessionsModel {
         let serial: Int
     }
 
-    struct Failure {
+    struct Failure: Sendable {
         let title: String
         let message: String
     }
@@ -460,11 +496,15 @@ final class SessionsModel {
     init() {
         // A recording that stops, a transcript that lands, a summary that is
         // written: each re-reads the list, so the pane that was waiting for
-        // it fills in without the window being reopened.
+        // it fills in without the window being reopened. Only while the
+        // window is on screen; opening it, or bringing it back from the
+        // Dock, re-reads anyway.
         NotificationCenter.default.addObserver(
             forName: .sessionActivityChanged, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reload() }
+            MainActor.assumeIsolated {
+                if SessionsWindowController.shared.isOnScreen { self?.reload() }
+            }
         }
     }
 
@@ -510,19 +550,34 @@ final class SessionsModel {
         findRequest = FindRequest(step: step, serial: findRequest.serial + 1)
     }
 
-    /// Ask before trashing — or refuse, for a session still being recorded:
-    /// its folder is open for writing, and the Trash would take the files
-    /// out from under the recorder.
+    /// Ask before trashing — or refuse, for a session still being recorded
+    /// or transcribed: its folder is open for writing, and the Trash would
+    /// take the files out from under the recorder or the transcriber.
     func requestTrash(_ targets: [Session]) {
         guard !targets.isEmpty else { return }
-        if let live = targets.first(where: { activities[$0.id] == .recording }) {
-            failure = Failure(
-                title: "Stop the recording first",
-                message: "“\(live.listTitle)” is still being recorded. Stop it from the M in the "
-                    + "menu bar, then move it to the Trash.")
+        if let refusal = Self.trashRefusal(targets, activities: activities) {
+            failure = refusal
             return
         }
         pendingDelete = targets
+    }
+
+    nonisolated static func trashRefusal(
+        _ targets: [Session], activities: [Session.ID: SessionActivity]
+    ) -> Failure? {
+        if let live = targets.first(where: { activities[$0.id] == .recording }) {
+            return Failure(
+                title: "Stop the recording first",
+                message: "“\(live.listTitle)” is still being recorded. Stop it from the M in the "
+                    + "menu bar, then move it to the Trash.")
+        }
+        if let busy = targets.first(where: { activities[$0.id] == .transcribing }) {
+            return Failure(
+                title: "Wait for the transcript to finish",
+                message: "“\(busy.listTitle)” is being transcribed. Move it to the Trash once its "
+                    + "transcript is ready.")
+        }
+        return nil
     }
 
     /// Select one session by folder name, clearing a search that would hide
@@ -2290,6 +2345,17 @@ private struct SummaryPane: View {
     /// Each speaker's colour in this session's transcript, so an action
     /// item's owner wears the colour they speak in.
     @State private var slots: [String: Int] = [:]
+    /// summary.json and transcript.json as last read, by modification date.
+    /// `reloads` moves on every activity change in the app, most of which
+    /// touch neither file, and a long transcript is not free to parse.
+    @State private var readStamps: [Date?] = []
+
+    private static func stamps(_ dir: URL) -> [Date?] {
+        ["summary.json", "transcript.json"].map {
+            (try? dir.appendingPathComponent($0).resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate
+        }
+    }
 
     /// The app is writing this summary itself (automatic summaries).
     private var summarizingElsewhere: Bool {
@@ -2338,7 +2404,7 @@ private struct SummaryPane: View {
         // Summarized while the window was closed, or just now by the app:
         // the list is re-read either way.
         .onChange(of: session.hasSummary) { reread() }
-        .onChange(of: model.reloads) { if !generating { reread() } }
+        .onChange(of: model.reloads) { if !generating, Self.stamps(session.dir) != readStamps { reread() } }
         .confirmationDialog(
             "Summarize this meeting again?",
             isPresented: $regenerating, titleVisibility: .visible
@@ -2385,6 +2451,7 @@ private struct SummaryPane: View {
     }
 
     private func reread() {
+        readStamps = Self.stamps(session.dir)
         summary = SessionStore.summary(in: session.dir)
         let blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
         slots = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks))

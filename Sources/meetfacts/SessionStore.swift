@@ -471,15 +471,16 @@ enum SessionStore {
     }
 
     /// A summary that did not get written, as a sentence that says what to
-    /// do. Never the error's debug text: "summary engine unavailable:
-    /// \n  Apple Intelligence: …" is a log line.
+    /// do. Never the error's debug text.
     static func summaryFailure(_ error: Error) -> String {
         switch error as? SummaryError {
         case .needsPro?:
             return "Summaries are part of Meetfacts Pro, so nothing was written."
-        case .unavailable?:
-            return "No summary model is available right now, so nothing was written. "
-                + "Choose one in Settings › Summaries, then try again."
+        case .unavailable(let why)? where !why.isEmpty:
+            // Already sentences, one per line, naming each model and why it
+            // could not run (`Summarizer.noEngine`). The reason is the useful
+            // part; the banner wants it as one paragraph.
+            return why.split(separator: "\n").joined(separator: " ")
         case .badResponse?:
             return "The model’s reply could not be read, so the summary was not written. "
                 + "Try again; another model in Settings › Summaries may do better."

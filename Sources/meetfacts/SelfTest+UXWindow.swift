@@ -81,6 +81,12 @@ extension SelfTest {
             dir: dir, started: nil, duration: 60, meeting: nil,
             hasTranscript: false, hasSummary: false, hasSpeakers: false)
         c.expect(idleUntranscribed.rowSubtitle(activity: .idle), "1m · not transcribed", "row: idle without a transcript")
+        func refusal(_ activity: SessionActivity) -> String? {
+            SessionsModel.trashRefusal([done], activities: [done.id: activity])?.title
+        }
+        c.expect(refusal(.recording), "Stop the recording first", "trash: refused while recording")
+        c.expect(refusal(.transcribing), "Wait for the transcript to finish", "trash: refused while transcribing")
+        c.expect(refusal(.queued), nil, "trash: a queued session can go")
 
         typealias N = SessionStore.NoTranscript
         let cases: [(SessionActivity?, N, Bool, N.Shown, String)] = [
@@ -223,9 +229,12 @@ extension SelfTest {
     }
 
     private func summaryFailures(_ c: Checks) {
-        let unavailable = SessionStore.summaryFailure(SummaryError.unavailable("\n  Apple Intelligence: off"))
-        c.expect(unavailable.contains("Settings › Summaries"), true, "no engine: says where to fix it")
-        c.expect(unavailable.contains("Apple Intelligence:"), false, "no engine: not the engine's log line")
+        let unavailable = SessionStore.summaryFailure(SummaryError.unavailable(
+            "No model can write a summary on this Mac right now.\nApple Intelligence: Apple Intelligence is "
+                + "turned off.\nYou can choose a model under Settings › Summaries."))
+        c.expect(unavailable.contains("Apple Intelligence is turned off.") && unavailable.contains("Settings › Summaries"),
+            true, "no engine: keeps the reason each model could not run, and where to fix it")
+        c.expect(unavailable.contains("\n"), false, "no engine: one paragraph for the banner")
         c.expect(SessionStore.summaryFailure(SummaryError.needsPro).contains("Pro"), true, "needs Pro, said plainly")
         let generic = SessionStore.summaryFailure(CocoaError(.fileWriteNoPermission))
         c.expect(generic.contains("unchanged") && !generic.contains("Error Domain"), true,
@@ -244,6 +253,16 @@ extension SelfTest {
             false, "system audio that did not open is")
         c.expect(S.verdict(micPeak: 0, systemPeak: 0, micFailure: "Microphone not granted", systemFailure: nil).text
             .contains("microphone not granted"), true, "a microphone that did not open says why")
+        // While Meetfacts records, the check does not open a second set of
+        // devices — and does not get as far as asking for them.
+        let (done, said) = MainActor.assumeIsolated {
+            let check = S()
+            check.recording = { true }
+            check.start()
+            return (check.phase == .done && !check.isListening, check.verdict.text)
+        }
+        c.expect(done, true, "Sound Check during a recording: done at once, nothing opened")
+        c.expect(said, S.recordingStarted.text, "and says why")
     }
 
     private func lineEditingKeys(_ c: Checks) {
@@ -254,13 +273,73 @@ extension SelfTest {
                 context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 0)
         }
         let arrow = [NSEvent.ModifierFlags.command, .numericPad, .function]
-        c.expect(key(NSLeftArrowFunctionKey, NSEvent.ModifierFlags(arrow)).map(SessionsWindow.isLineEditingKey), true,
+        c.expect(key(NSLeftArrowFunctionKey, NSEvent.ModifierFlags(arrow)).map(LineEditingKeys.isLineEditingKey), true,
             "⌘← goes to the text being typed")
-        c.expect(key(NSDeleteCharacter, .command).map(SessionsWindow.isLineEditingKey), true, "⌘⌫ too")
-        c.expect(key(NSLeftArrowFunctionKey, [.command, .shift]).map(SessionsWindow.isLineEditingKey), false,
+        c.expect(key(NSDeleteCharacter, .command).map(LineEditingKeys.isLineEditingKey), true, "⌘⌫ too")
+        c.expect(key(NSLeftArrowFunctionKey, [.command, .shift]).map(LineEditingKeys.isLineEditingKey), false,
             "⇧⌘← is a selection, not ours")
-        c.expect(key(Int(("g" as Character).asciiValue!), .command).map(SessionsWindow.isLineEditingKey), false,
+        c.expect(key(Int(("g" as Character).asciiValue!), .command).map(LineEditingKeys.isLineEditingKey), false,
             "⌘G is the menu's")
+        menuYieldsToText(c)
+    }
+
+    /// The menus as the menu bar has them — Move to Trash on ⌘⌫ and Close
+    /// Window in File, Back on ⌘← in Controls, the delegate on both — fed
+    /// the events a keyboard makes. Any window's text field is the same to
+    /// them: the delegate only asks whether editable text has focus.
+    private func menuYieldsToText(_ c: Checks) {
+        struct Seen: Sendable { var editing: [String] = [], idle: [String] = [], typed: [String] = [] }
+        let seen: Seen = MainActor.assumeIsolated {
+            final class Item: NSObject {
+                var fired: [String] = []
+                @objc func trash(_ sender: Any?) { fired.append("trash") }
+                @objc func close(_ sender: Any?) { fired.append("close") }
+                @objc func back(_ sender: Any?) { fired.append("back") }
+            }
+            final class Field: NSTextView {
+                var typed: [String] = []
+                override func keyDown(with event: NSEvent) { typed.append(String(event.keyCode)) }
+            }
+            let items = Item(), field = Field(), keys = LineEditingKeys()
+            func menu(_ entries: [(Selector, Int)]) -> NSMenu {
+                let menu = NSMenu()
+                menu.delegate = keys
+                for (action, code) in entries {
+                    let item = NSMenuItem(title: "", action: action, keyEquivalent: String(Character(UnicodeScalar(code)!)))
+                    item.target = items
+                    menu.addItem(item)
+                }
+                return menu
+            }
+            let bar = NSMenu()
+            for sub in [
+                menu([(#selector(Item.trash), NSBackspaceCharacter), (#selector(Item.close), 0x77)]),
+                menu([(#selector(Item.back), NSLeftArrowFunctionKey)]),
+            ] {
+                let top = NSMenuItem()
+                top.submenu = sub
+                bar.addItem(top)
+            }
+            // ⌘⌫, ⌘W, ⌘←, from virtual key codes as a keyboard sends them.
+            func press(_ code: CGKeyCode) {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
+                event.flags = code == 123 ? [.maskCommand, .maskNumericPad, .maskSecondaryFn] : .maskCommand
+                _ = bar.performKeyEquivalent(with: NSEvent(cgEvent: event)!)
+            }
+            var seen = Seen()
+            keys.focusedText = { field }
+            for code: CGKeyCode in [51, 13, 123] { press(code) }
+            seen.editing = items.fired
+            seen.typed = field.typed
+            items.fired = []
+            keys.focusedText = { nil }
+            for code: CGKeyCode in [51, 123] { press(code) }
+            seen.idle = items.fired
+            return seen
+        }
+        c.expect(seen.typed, ["51", "123"], "typing: ⌘⌫ and ⌘← reach the text field")
+        c.expect(seen.editing, ["close"], "typing: Move to Trash and Back stay out of it, ⌘W still closes")
+        c.expect(seen.idle, ["trash", "back"], "not typing: ⌘⌫ and ⌘← are the menu's")
     }
 
     /// The reading surface, from the Studio tokens (art direction §3), as

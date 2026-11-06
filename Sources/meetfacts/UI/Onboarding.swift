@@ -17,6 +17,7 @@ struct OnboardingView: View {
 
     private var installer: ModelInstaller { .shared }
     @State private var asking = false
+    @State private var askedForNotifications = false
     /// Internal so a preview can open on the failed state.
     @State var systemAudioProblem: String?
     /// The closing Sound Check: owned here so it stops when the window does.
@@ -229,6 +230,9 @@ struct OnboardingView: View {
         case .microphone where micDenied: return "Continue Without Microphone"
         case .systemAudio where systemAudioProblem != nil: return "Continue Without System Audio"
         case .models where !modelsInstalled: return downloading ? "Continue While It Downloads" : "Not Now"
+        // Always a way on: macOS may never show its prompt (asked before,
+        // or Focus holding it back), and the answer is not needed to continue.
+        case .notifications: return "Not Now"
         case .tryIt where check.phase == .idle: return "Skip the Test"
         case .tryIt where check.phase == .done: return "Test Again"
         default: return nil
@@ -254,11 +258,20 @@ struct OnboardingView: View {
             advance()
         case .notifications:
             // Asked here, where what they are for has just been said, rather
-            // than at launch before anything has happened.
+            // than at launch before anything has happened. Pressed again
+            // after the wait below, it moves on without asking twice.
+            guard !askedForNotifications else { return advance() }
+            askedForNotifications = true
             asking = true
             Notifications.ask { _ in
+                guard page == .notifications else { return }
                 asking = false
                 advance()
+            }
+            // Whatever macOS does, Continue works again after a few seconds.
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                if page == .notifications { asking = false }
             }
         case .tryIt:
             if check.phase == .done { finish() } else { check.start() }
@@ -372,6 +385,18 @@ final class OnboardingSoundCheck {
     @ObservationIgnored private var systemPeak = 0.0
     @ObservationIgnored private var micFailure: String?
     @ObservationIgnored private var systemFailure: String?
+    @ObservationIgnored private var activityObserver: NSObjectProtocol?
+
+    /// Whether Meetfacts is recording. The check opens the same microphone
+    /// and tap a recording does, and two of each at once is asking for the
+    /// stall RecordingSession.start works around. Swappable for selftest.
+    @ObservationIgnored var recording: () -> Bool = {
+        guard let activity = SessionsWindowController.shared.activity else { return false }
+        return SessionStore.list().contains { activity($0.dir) == .recording }
+    }
+
+    nonisolated static let recordingStarted = Verdict(
+        text: "Stopped for the recording that just started. Test again once it has ended.", ok: false)
 
     init() {
         meter.setLabel("Microphone", row: 0)
@@ -385,6 +410,11 @@ final class OnboardingSoundCheck {
 
     func start() {
         stop()
+        guard !recording() else {
+            verdict = Self.recordingStarted
+            phase = .done
+            return
+        }
         micPeak = 0
         systemPeak = 0
         micFailure = nil
@@ -395,12 +425,15 @@ final class OnboardingSoundCheck {
         let check = SoundCheck()
         self.check = check
         check.start(micUID: Config.inputDeviceUID(), scope: Config.systemAudioScope()) { [weak self] opened in
-            Task { @MainActor in self?.opened(opened) }
+            Task { @MainActor in self?.opened(opened, by: check) }
         }
+        // Held at the full count until the devices are open: opening the
+        // tap can take a second or two, and those are not listening.
         phase = .listening(Self.seconds)
-        let began = Date()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick(since: began) }
+        activityObserver = NotificationCenter.default.addObserver(
+            forName: .sessionActivityChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stopIfRecording() }
         }
     }
 
@@ -409,9 +442,25 @@ final class OnboardingSoundCheck {
         timer = nil
         check?.stop()
         check = nil
+        if let activityObserver { NotificationCenter.default.removeObserver(activityObserver) }
+        activityObserver = nil
     }
 
-    private func opened(_ opened: SoundCheck.Opened) {
+    /// A recording started from the menu mid-check gets the devices.
+    private func stopIfRecording() {
+        guard check != nil, recording() else { return }
+        stop()
+        verdict = Self.recordingStarted
+        phase = .done
+    }
+
+    private func opened(_ opened: SoundCheck.Opened, by opener: SoundCheck) {
+        // Stopped while the devices were opening.
+        guard check === opener else { return }
+        let began = Date()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick(since: began) }
+        }
         switch opened.mic {
         case .success(let name): meter.setLabel("Microphone · \(name)", row: 0)
         case .failure(let failure):
