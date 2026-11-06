@@ -110,8 +110,9 @@ struct Run: ParsableCommand {
         app.setActivationPolicy(.accessory)
         // Before anything can post: the delegate has to be in place for a
         // banner to be shown at all, and asking once here is what puts meetfacts
-        // in System Settings → Notifications.
-        Notifications.prepare()
+        // in System Settings › Notifications. Not while the welcome window is
+        // still to come: it asks at its own step, where the question makes sense.
+        Notifications.prepare(ask: !AppController.onboardingPending())
         // Checks the feed on its own schedule; Sparkle asks permission before
         // the first one, so nothing reaches the network unannounced.
         Updater.shared.start()
@@ -795,6 +796,13 @@ final class AppController {
     /// Tell the window a session's `SessionActivity` changed.
     private func activityChanged() {
         NotificationCenter.default.post(name: .sessionActivityChanged, object: nil)
+    }
+
+    /// The welcome window will open at this launch, and ask about
+    /// notifications itself, in context (`Notifications.ask`). The same test
+    /// `OnboardingWindow.showIfNeeded` makes, read before it marks itself seen.
+    static func onboardingPending() -> Bool {
+        !Config.onboarded() && (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) == nil
     }
 
     /// The welcome window is open. Onboarding.swift keeps its window private,
