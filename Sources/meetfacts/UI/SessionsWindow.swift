@@ -85,7 +85,8 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     private func windowClosed(_ closing: NSWindow) {
         model.allowsPro = LicenceStore.allowsPro
         let open = [window, settings.window].contains { $0 != nil && $0 !== closing && $0!.isVisible }
-        if !open, onClose == nil { NSApp.setActivationPolicy(.accessory) }
+        // Onboarding keeps its own Dock tile, and hands it back when it closes.
+        if !open, onClose == nil, !OnboardingWindow.shared.isOpen { NSApp.setActivationPolicy(.accessory) }
     }
 
     /// Open the window on one session, by its folder name — a notification's

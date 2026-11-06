@@ -20,6 +20,8 @@ struct OnboardingView: View {
     @State private var askedForNotifications = false
     /// Internal so a preview can open on the failed state.
     @State var systemAudioProblem: String?
+    @State private var autoSummary = Config.summaryEnabled()
+    @State private var summaryFailure: SettingFailure?
     /// The closing Sound Check: owned here so it stops when the window does.
     @State private var check = OnboardingSoundCheck()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -36,7 +38,9 @@ struct OnboardingView: View {
         }
         .padding(.horizontal, Studio.Space.xxl)
         .padding(.bottom, Studio.Space.xl)
-        .frame(width: 560, height: 540)
+        // Tall enough for the last page with its verdict and the summaries
+        // choice, so nothing there is squeezed.
+        .frame(width: 560, height: 580)
         .background(Studio.canvas)
         .onDisappear { check.stop() }
         // A finished download moves on by itself.
@@ -113,9 +117,10 @@ struct OnboardingView: View {
                 .padding(.horizontal, Studio.Space.s)
                 .background(Studio.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
-                .accessibilityElement(children: .ignore)
+                // Each bar is its own element, named after its row and read
+                // as a level (`SoundCheckView`); the verdict is read below.
+                .accessibilityElement(children: .contain)
                 .accessibilityLabel("Sound Check levels")
-                .accessibilityValue(check.phase == .done ? check.verdict.text : "")
             if check.phase == .done {
                 Label(check.verdict.text, systemImage: check.verdict.ok ? "checkmark.circle" : "exclamationmark.triangle")
                     .font(.system(size: 12))
@@ -124,15 +129,38 @@ struct OnboardingView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 400)
             }
+            if LicenceStore.allowsPro { summariesChoice }
             VStack(spacing: Studio.Space.xs) {
-                Text("To record, click the M in the menu bar and choose Start Recording.")
-                Text("Recordings stop on their own once a meeting seems over. To ask everyone’s consent before each one, turn it on in Settings › Meetings.")
+                Text("To record, click the M in the menu bar and choose Start Recording. Your recordings, transcripts and summaries are under Open Meetfacts… in the same menu.")
+                Text("Recordings stop on their own once a meeting seems over. Consent before each one can be turned on in Settings › Meetings.")
             }
             .font(.system(size: 12))
             .foregroundStyle(Studio.textSecondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: 400)
+            .frame(maxWidth: 420)
+        }
+    }
+
+    /// The trial's main work, offered where it starts rather than left in
+    /// Settings for someone to find after the trial has run out.
+    private var summariesChoice: some View {
+        VStack(spacing: 2) {
+            Toggle(
+                "Summarize each meeting when its transcript is ready",
+                isOn: $autoSummary.saving(in: "Summaries", $summaryFailure) {
+                    try Config.set("summary_enabled", to: $0)
+                })
+                .toggleStyle(.checkbox)
+                .font(.system(size: 13))
+                .foregroundStyle(Studio.textPrimary)
+                .id(summaryFailure?.serial ?? 0)
+            Text(summaryFailure?.text ?? "Part of Pro, free during your trial. Change it any time in Settings › Summaries.")
+                .font(.system(size: 12))
+                .foregroundStyle(summaryFailure == nil ? Studio.textSecondary : Studio.errorInk)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 420)
         }
     }
 
@@ -504,14 +532,14 @@ final class OnboardingSoundCheck {
     ) -> Verdict {
         if let micFailure {
             return Verdict(
-                text: "The microphone did not open (\(micFailure.lowercased())). Pick another in the "
-                    + "menu’s Sound Check, then test again.",
+                text: "The microphone did not open (\(micFailure.lowercased())). Choose another under "
+                    + "Microphone in the M menu, then test again.",
                 ok: false)
         }
         guard micPeak >= heard else {
             return Verdict(
-                text: "The microphone bar stayed still. Check that it is on and not muted, or pick "
-                    + "another in the menu’s Sound Check.",
+                text: "The microphone bar stayed still. Check that it is on and not muted, or choose "
+                    + "another under Microphone in the M menu.",
                 ok: false)
         }
         if let systemFailure {
@@ -561,6 +589,11 @@ private struct PrimaryButtonStyle: ButtonStyle {
 final class OnboardingWindow {
     static let shared = OnboardingWindow()
     private var window: NSWindow?
+    /// What the app was before onboarding made it a regular one.
+    private var previousPolicy: NSApplication.ActivationPolicy?
+    private var closeObserver: NSObjectProtocol?
+
+    var isOpen: Bool { window?.isVisible ?? false }
 
     /// Once per install: marked as seen the moment it opens, so quitting
     /// halfway does not bring it back on every launch.
@@ -587,7 +620,44 @@ final class OnboardingWindow {
         window.setContentSize(host.fittingSize)
         window.center()
         self.window = window
+        becomeRegular(while: window)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// A Dock tile and a ⌘-Tab entry while onboarding is open. Three of its
+    /// pages send you to System Settings, and as a menu-bar agent the window
+    /// was then lost behind it with no way back. The library and Settings
+    /// windows do the same for themselves; this hands the policy back to
+    /// whatever it was when it closes, unless one of them still needs it.
+    private func becomeRegular(while window: NSWindow) {
+        if previousPolicy == nil { previousPolicy = NSApp.activationPolicy() }
+        NSApp.setActivationPolicy(.regular)
+        // ⌘W, ⌘Q and the Edit menu, as in any window.
+        SessionsWindowController.shared.installMainMenu()
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closed() }
+        }
+    }
+
+    private func closed() {
+        if let previousPolicy {
+            NSApp.setActivationPolicy(Self.policyAfterClosing(
+                previous: previousPolicy, othersOpen: SessionsWindowController.shared.hasOpenWindow))
+        }
+        previousPolicy = nil
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+        closeObserver = nil
+    }
+
+    /// Back to what it was — unless the library or Settings opened in the
+    /// meantime, which keeps its Dock tile until it closes.
+    nonisolated static func policyAfterClosing(
+        previous: NSApplication.ActivationPolicy, othersOpen: Bool
+    ) -> NSApplication.ActivationPolicy {
+        othersOpen ? .regular : previous
     }
 }
