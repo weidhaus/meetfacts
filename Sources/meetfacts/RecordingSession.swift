@@ -22,6 +22,8 @@ final class RecordingSession: @unchecked Sendable {
     var systemLevel: Float { system.level.value }
     /// False while the microphone has delivered nothing but digital zeros.
     var micHeardSignal: Bool { mic.level.heardSignal }
+    /// Seconds the microphone has carried sound, not just signal (`AudioLevel.soundSeconds`).
+    var micSoundSeconds: TimeInterval { mic.level.soundSeconds }
     var systemHeardSignal: Bool { system.level.heardSignal }
     /// Uptime at record start, the reference for "silent since".
     let startedUptime = MicRecorder.uptime

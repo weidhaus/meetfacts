@@ -612,6 +612,9 @@ final class AppController {
     private var autoStop = AutoStop.Facts(now: 0, lastSound: 0, callAppCapturing: false, micFault: false)
     /// Asking Core Audio which apps hold the mic every second is waste; every five is plenty.
     private var lastCallCheck: TimeInterval = 0
+    /// `micSoundSeconds` when the system track last carried signal: what the
+    /// mic has said since is how much of the others' silence you talked through.
+    private var micSoundWhenSystemHeard: TimeInterval = 0
     /// The session behind "Transcription failed", for the menu's Retry.
     private var failedTranscription: URL?
     /// The transcription queue's sessions as it last reported them, keyed by
@@ -1070,6 +1073,7 @@ final class AppController {
                     now: newSession.startedUptime, lastSound: newSession.startedUptime,
                     callAppCapturing: false, micFault: false)
                 self.lastCallCheck = 0
+                self.micSoundWhenSystemHeard = 0
                 self.menuBar.update(
                     recording: true, elapsed: "0:00", title: self.recordingTitle, mic: newSession.micName)
                 self.activityChanged()
@@ -1279,14 +1283,18 @@ final class AppController {
         // Never heard at all is the permission; heard, then gone, is the
         // call's audio going somewhere the recording isn't.
         let callActive = autoStop.callAppCapturing
-        if OneSideMissing.them(callActive: callActive, silentFor: systemZeros, stalled: systemStalled) {
-            let never = !session.systemHeardSignal
+        let never = !session.systemHeardSignal
+        if systemZeros < 1 { micSoundWhenSystemHeard = session.micSoundSeconds }
+        let micSpeech = (session.micSoundSeconds - micSoundWhenSystemHeard) / max(systemZeros, 1)
+        if OneSideMissing.them(
+            callActive: callActive, silentFor: systemZeros, stalled: systemStalled, heardBefore: !never,
+            micSpeech: micSpeech) {
             health.report(
                 "rec.system.silent", "No sound from your call is being recorded",
                 detail: never
                     ? "A call has been on for over a minute and nothing from other apps has been recorded. "
                         + "Allow Meetfacts under Privacy & Security › Screen & System Audio Recording."
-                    : "Nothing from other apps for over a minute while a call is on. Check Record System Audio "
+                    : "Nothing from other apps for minutes while a call is on. Check Record System Audio "
                         + "From includes your call app; Sound Check shows what is playing.",
                 settingsURL: never
                     ? "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"

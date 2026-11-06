@@ -9,15 +9,31 @@ import Foundation
 /// working source always has. A quiet room is not this, and neither is a
 /// listener who says nothing for a minute.
 enum OneSideMissing {
-    /// How long a call may go on with nothing from the other side before it is
-    /// said: long enough that nobody speaking is unlikely, short enough to fix.
-    static let callLimit: TimeInterval = 60
+    /// A system track that has never carried signal in a call: almost always
+    /// the Screen & System Audio Recording permission, so said within a minute.
+    static let neverHeardLimit: TimeInterval = 60
+    /// A system track that carried signal and went quiet may only mean the
+    /// others are muted, so it waits longer…
+    static let wentQuietLimit: TimeInterval = 180
+    /// …and while you are talking, longer still: when you present, the others
+    /// being silent is expected, and a push mid-presentation is worse than a
+    /// late alarm.
+    static let wentQuietWhileTalkingLimit: TimeInterval = 300
+    /// "You are talking": the microphone carried sound for at least this share
+    /// of the quiet stretch.
+    static let talkingShare = 0.3
 
-    /// Them: a call app holds the microphone, the system track is running, and
-    /// it has carried only digital silence for over `callLimit`. A stalled track
-    /// is `rec.system.stopped`'s, not this.
-    static func them(callActive: Bool, silentFor: TimeInterval, stalled: TimeInterval) -> Bool {
-        callActive && stalled < MicRecorder.stallLimit && silentFor > callLimit
+    /// Them: a call app holds the microphone, the system track is running (a
+    /// stalled one is `rec.system.stopped`'s), and it has carried only digital
+    /// silence for `silentFor`. `heardBefore`: it had signal earlier in this
+    /// recording. `micSpeech`: the share of that silent stretch in which the
+    /// microphone carried sound.
+    static func them(
+        callActive: Bool, silentFor: TimeInterval, stalled: TimeInterval, heardBefore: Bool, micSpeech: Double
+    ) -> Bool {
+        guard callActive, stalled < MicRecorder.stallLimit else { return false }
+        guard heardBefore else { return silentFor > neverHeardLimit }
+        return silentFor > (micSpeech < talkingShare ? wentQuietLimit : wentQuietWhileTalkingLimit)
     }
 
     /// You: digital silence for 10 s before the mic has ever sent signal, 30 s

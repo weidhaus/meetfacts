@@ -369,14 +369,23 @@ extension SelfTest {
     }
 
     /// One side missing: a call is on and a track carries only digital silence.
+    /// Never heard is the permission and is said in a minute; heard, then
+    /// quiet, waits 3 min, or 5 while you are the one talking.
     private func oneSideMissing(_ c: Checks) {
-        c.expect(OneSideMissing.them(callActive: true, silentFor: 61, stalled: 0), true,
-                 "one side: a call on, a minute of nothing from them — say so")
-        c.expect(OneSideMissing.them(callActive: true, silentFor: 59, stalled: 0), false, "one side: not before the minute")
-        c.expect(OneSideMissing.them(callActive: false, silentFor: 3_600, stalled: 0), false,
+        func them(_ silent: TimeInterval, heard: Bool = false, speech: Double = 0, call: Bool = true,
+                  stalled: TimeInterval = 0) -> Bool {
+            OneSideMissing.them(callActive: call, silentFor: silent, stalled: stalled, heardBefore: heard, micSpeech: speech)
+        }
+        c.expect([them(59), them(61)], [false, true],
+                 "one side: never heard in a call — said after a minute, not before (the permission)")
+        c.expect([them(179, heard: true), them(181, heard: true, speech: 0.29)], [false, true],
+                 "one side: heard, then quiet, you mostly silent — said after 3 min, not before")
+        c.expect([them(181, heard: true, speech: 0.3), them(299, heard: true, speech: 0.9),
+                  them(301, heard: true, speech: 0.9)], [false, false, true],
+                 "one side: heard, then quiet while you talk (≥ 30 %) — a presentation, so 5 min")
+        c.expect(them(3_600, call: false), false,
                  "one side: no call app on the mic — a meeting in the room has no other side to miss")
-        c.expect(OneSideMissing.them(callActive: true, silentFor: 600, stalled: 10), false,
-                 "one side: a stalled tap is rec.system.stopped's, not a second alarm")
+        c.expect(them(600, stalled: 10), false, "one side: a stalled tap is rec.system.stopped's, not a second alarm")
         c.expect(OneSideMissing.you(silentFor: 61, heardBefore: true, stalled: 0), true,
                  "one side: you, silent a minute while a call is on — said, and sooner (30 s once heard)")
         c.expect([9, 10, 29, 30].map { OneSideMissing.you(silentFor: $0, heardBefore: $0 < 20 ? false : true, stalled: 0) },
