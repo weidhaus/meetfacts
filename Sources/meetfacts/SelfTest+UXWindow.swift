@@ -229,9 +229,12 @@ extension SelfTest {
     }
 
     private func summaryFailures(_ c: Checks) {
-        let unavailable = SessionStore.summaryFailure(SummaryError.unavailable("\n  Apple Intelligence: off"))
-        c.expect(unavailable.contains("Settings › Summaries"), true, "no engine: says where to fix it")
-        c.expect(unavailable.contains("Apple Intelligence:"), false, "no engine: not the engine's log line")
+        let unavailable = SessionStore.summaryFailure(SummaryError.unavailable(
+            "No model can write a summary on this Mac right now.\nApple Intelligence: Apple Intelligence is "
+                + "turned off.\nYou can choose a model under Settings › Summaries."))
+        c.expect(unavailable.contains("Apple Intelligence is turned off.") && unavailable.contains("Settings › Summaries"),
+            true, "no engine: keeps the reason each model could not run, and where to fix it")
+        c.expect(unavailable.contains("\n"), false, "no engine: one paragraph for the banner")
         c.expect(SessionStore.summaryFailure(SummaryError.needsPro).contains("Pro"), true, "needs Pro, said plainly")
         let generic = SessionStore.summaryFailure(CocoaError(.fileWriteNoPermission))
         c.expect(generic.contains("unchanged") && !generic.contains("Error Domain"), true,
