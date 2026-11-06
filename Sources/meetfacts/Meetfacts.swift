@@ -144,7 +144,29 @@ struct NotifyCommand: ParsableCommand {
     @Flag(name: .long, help: "Send the meeting notification, with its Start Recording button.")
     var meeting: Bool = false
 
+    @Flag(name: .long, help: "Send a test push to the ntfy topic alerts go to.")
+    var push: Bool = false
+
     func run() throws {
+        if push {
+            guard let url = Config.alertsNtfyURL(),
+                  let request = Push.request(
+                    title: "Meetfacts — test", body: "Alerts reach this device.", urgent: false,
+                    url: url, token: Config.alertsNtfyToken())
+            else {
+                print("✗ no alerts_ntfy_url — set one with: meetfacts config --alerts-ntfy-url https://host/topic")
+                throw ExitCode(1)
+            }
+            let status = try runBlocking {
+                ((try await URLSession.shared.data(for: request)).1 as? HTTPURLResponse)?.statusCode ?? 0
+            }
+            guard (200..<300).contains(status) else {
+                print("✗ \(url.absoluteString) answered HTTP \(status)\(status == 401 || status == 403 ? " — check the token" : "")")
+                throw ExitCode(1)
+            }
+            print("✓ pushed to \(url.absoluteString)")
+            return
+        }
         guard test || meeting else {
             print("nothing to do — pass --test to send one")
             return
@@ -422,10 +444,36 @@ struct ConfigCommand: ParsableCommand {
     @Option(name: .long, help: "Set the recordings directory and save it to the config file.")
     var recordingsDir: String?
 
+    @Option(name: .long, help: "Also push every alert to this ntfy topic URL (https://host/topic); \"off\" removes it.")
+    var alertsNtfyUrl: String?
+
+    @Option(name: .long, help: "ntfy access token for that topic.")
+    var alertsNtfyToken: String?
+
     @Option(name: .long, help: "Transcribe audio dropped into ~/Transcribe/Inbox: on or off.")
     var voiceNotes: String?
 
     func run() throws {
+        if alertsNtfyUrl != nil || alertsNtfyToken != nil {
+            if let url = alertsNtfyUrl {
+                if url == "off" {
+                    try Config.remove("alerts_ntfy_url")
+                    try Config.remove("alerts_ntfy_token")
+                } else {
+                    guard let parsed = URL(string: url),
+                          Push.request(title: "", body: "", urgent: true, url: parsed, token: nil) != nil
+                    else {
+                        FileHandle.standardError.write(Data("not an ntfy topic URL: \(url)\n".utf8))
+                        throw ExitCode(1)
+                    }
+                    try Config.set("alerts_ntfy_url", to: url)
+                }
+            }
+            if let token = alertsNtfyToken { try Config.set("alerts_ntfy_token", to: token) }
+            print("alerts → \(Config.alertsNtfyURL()?.absoluteString ?? "this Mac only")")
+            print("Check it with: meetfacts notify --push")
+            return
+        }
         if let voiceNotes {
             try setVoiceNotes(voiceNotes)
             return
@@ -475,6 +523,7 @@ struct ConfigCommand: ParsableCommand {
         }
         print("  on_stop            \(Config.onStop() ?? "—")")
         print("  voice notes        \(Config.voiceNotesEnabled() ? "on · \(Config.voiceNotesFolder().path)" : "off")")
+        print("  alerts             \(Config.alertsNtfyURL().map { "Mac + \($0.absoluteString)" } ?? "Mac only")")
         print()
         print("`--out` on `meetfacts run` overrides recordings_dir for that run.")
     }
@@ -537,9 +586,12 @@ final class AppController {
     private let soundCheck = SoundCheck()
     /// The meter opened its own devices, so closing it must close them.
     private var soundCheckOwnsDevices = false
-    /// Set while the recording's microphone has delivered only digital zeros,
-    /// so the menu keeps saying so after the notification is gone.
-    private var silentMicWarning: String?
+    /// Everything currently wrong, and the one way the user hears of it.
+    private let health = Health()
+    /// The self-check and heartbeat, once a minute whether or not recording.
+    private var healthTimer: Timer?
+    /// Said once per recording: a forgotten one ran 71 hours over a weekend.
+    private var longRecordingNoted = false
     /// The Transcribe drop folder, while `voice_notes.enabled` is on.
     private var voiceNotes: VoiceNoteWatcher?
 
@@ -576,6 +628,33 @@ final class AppController {
                 body: "Choose “Update to \(version)” from the meetfacts menu to install it.")
         }
         menuBar.update(recording: false, elapsed: nil)
+        health.onChange = { [weak self] in self?.showHealth() }
+        // Picking a mic used to wait for the next recording, silently.
+        menuBar.onMicPicked = { [weak self] in self?.session?.useMic(Config.inputDeviceUID()) }
+        if let gone = Heartbeat.uncleanExit(Heartbeat.read()) {
+            FileHandle.standardError.write(Data("\(Health.stamp()) previous run ended unexpectedly\n".utf8))
+            // After Notifications.prepare has put its delegate in place, or
+            // the banner is never shown.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                alertUser(title: "Meetfacts stopped unexpectedly", body: gone)
+            }
+        }
+        beat(clean: false)
+        // Every orderly quit — the menu, Sparkle, logout — goes through
+        // terminate; a crash or a kill does not, which is what the next
+        // launch reads.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.beat(clean: true) } }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.refreshProblem() } }
+        healthTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshProblem()
+                self?.beat(clean: false)
+            }
+        }
         refreshProblem()
         refreshModels()
         OnboardingWindow.shared.showIfNeeded()
@@ -657,20 +736,49 @@ final class AppController {
     /// Put the first failing startup check in the menu, or clear it once it
     /// passes. Re-run whenever the menu opens: a permission granted in System
     /// Settings while meetfacts runs should not need a restart to take effect.
+    ///
+    /// Also once a minute and on wake: a permission switched off in System
+    /// Settings, a speech model deleted or a full disk is reported when it
+    /// happens, not when the menu is next opened or the next meeting fails.
+    /// Run inside the agent, so it checks the agent's own permissions.
     private func refreshProblem() {
-        let failed = DoctorReport.run(recordingsRoot: root).first {
-            if case .fail = $0.status { return true }
-            return false
-        }
-        guard let failed, case .fail(let detail) = failed.status else {
-            if let silentMicWarning {
-                menuBar.setProblem(silentMicWarning, settingsURL: nil)
-            } else {
-                menuBar.clearProblem()
+        for check in DoctorReport.run(recordingsRoot: root) {
+            let id = "doctor.\(check.name)"
+            switch check.status {
+            case .fail(let detail):
+                health.report(id, "\(check.name): \(detail)", settingsURL: check.settingsURL)
+            // Not a failure to the CLI, but every recording would stay
+            // untranscribed until someone noticed.
+            case .warn(let detail) where check.name == "transcription" && detail != "disabled in config":
+                health.report(id, "speech model: \(detail) — recordings won't be transcribed")
+            default:
+                health.clear(id, resolved: "\(check.name) is OK again")
             }
-            return
         }
-        menuBar.setProblem("\(failed.name): \(detail)", settingsURL: failed.settingsURL)
+        // About 1 GB per recorded hour before compression.
+        let free = (try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
+        if let free, free < 2_000_000_000 {
+            let gb = String(format: "%.1f", Double(free) / 1e9)
+            health.report("disk.space", "only \(gb) GB free — a long recording may not fit")
+        } else {
+            health.clear("disk.space", resolved: "disk space is OK again")
+        }
+    }
+
+    /// The menu says the oldest problem; the ⚠ beside the mark says there is one.
+    private func showHealth() {
+        if let first = health.problems.first {
+            let more = health.problems.count > 1 ? " (+\(health.problems.count - 1) more)" : ""
+            menuBar.setProblem(first.text + more, settingsURL: first.settingsURL)
+        } else {
+            menuBar.clearProblem()
+        }
+        menuBar.setAlerting(!health.problems.isEmpty)
+    }
+
+    private func beat(clean: Bool) {
+        Heartbeat.write(.init(at: Date(), clean: clean, recording: session?.dir.lastPathComponent))
     }
 
     /// Offer Settings › Models while the speech model the config uses is
@@ -830,6 +938,8 @@ final class AppController {
                     [weak self] _ in
                     MainActor.assumeIsolated { self?.tick() }
                 }
+                self.beat(clean: false)
+                self.refreshProblem()
             case .failure(let error):
                 FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
                 notifyUser(title: "Meetfacts — recording failed", body: "\(error)")
@@ -841,13 +951,23 @@ final class AppController {
 
     private func stopSession() {
         guard let session else { return }
+        let shortfalls = session.shortfalls()
         session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
-            "○ stopped · \(elapsed) · \(session.dir.path)\n".utf8
+            "\(Health.stamp()) ○ stopped · \(elapsed) · \(session.dir.path)\n".utf8
         ))
         self.session = nil
-        silentMicWarning = nil
+        health.clearAll("rec.")
+        longRecordingNoted = false
+        beat(clean: false)
+        // Right as the meeting ends — not at the next look at the transcript.
+        if !shortfalls.isEmpty {
+            FileHandle.standardError.write(Data("  incomplete: \(shortfalls.joined(separator: " "))\n".utf8))
+            alertUser(
+                title: "Meetfacts — \(session.dir.lastPathComponent) is incomplete",
+                body: shortfalls.joined(separator: " "))
+        }
         consent.close()
         ticker?.invalidate()
         ticker = nil
@@ -883,24 +1003,65 @@ final class AppController {
         guard let session else { return }
         let elapsed = Date().timeIntervalSince(session.startedAt)
         menuBar.update(recording: true, elapsed: Self.format(elapsed))
-        warnIfMicSilent(session, elapsed: elapsed)
+        watchRecording(session, elapsed: elapsed)
     }
 
-    /// Say so, once, when the microphone has sent nothing but zeros for the
-    /// first seconds of a recording. A muted headset or a dongle with no
-    /// headset paired behaves exactly like that, and so does capture macOS
-    /// has not allowed; none of them is an error anywhere, so without this
-    /// the first anyone learns of it is a transcript with no "me" in it.
-    private func warnIfMicSilent(_ session: RecordingSession, elapsed: TimeInterval) {
-        guard silentMicWarning == nil, elapsed >= 10, !session.micHeardSignal else { return }
-        let name = session.micName
-        let warning = "\(name) is sending no sound — you are not being recorded"
-        silentMicWarning = warning
-        FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
-        menuBar.setProblem(warning, settingsURL: nil)
-        notifyUser(
-            title: "Meetfacts — your microphone is silent",
-            body: "\(name) has sent no sound since recording started. Check it is connected and unmuted.")
+    /// Once a second while recording: every way this meeting can be going
+    /// unrecorded right now, raised within seconds and cleared when it is
+    /// over. Each one is the pattern of a meeting that was actually lost.
+    private func watchRecording(_ session: RecordingSession, elapsed: TimeInterval) {
+        let (micStalled, micZeros, systemStalled) = session.keepAlive()
+        let mic = session.micName
+
+        // 11.05: the engine stopped 1.4 s in; the rest of a 72-minute call was lost.
+        if micStalled >= 10 {
+            health.report(
+                "rec.mic.stopped", "\(mic) stopped sending audio — you are not being recorded",
+                detail: "Nothing from \(mic) for \(Int(micStalled))s. Meetfacts keeps retrying; check the mic is connected.")
+        } else {
+            health.clear("rec.mic.stopped", resolved: "recording you again from \(mic)")
+        }
+
+        // 10.13, 10.30: buffers kept coming, every sample exactly zero — a
+        // muted or switched-off headset, or no permission. A live mic never
+        // sends exact zeros for this long; a quiet room is not this.
+        if micStalled < MicRecorder.stallLimit, micZeros >= (session.micHeardSignal ? 30 : 10) {
+            let cause = session.micIsLidMuted
+                ? "The lid is closed, which switches the built-in mic off. Pick another mic in the Meetfacts menu."
+                : "Is it muted, switched off or out of range?"
+            health.report(
+                "rec.mic.zeros", "\(mic) is sending no signal — you are not being recorded",
+                detail: "\(mic) has sent only digital silence for \(Int(micZeros))s. \(cause)")
+        } else if micZeros < 1 {
+            health.clear("rec.mic.zeros", resolved: "\(mic) is sending sound again")
+        }
+
+        // 09.09, 09.24: the other side came out empty; 10.12, 10.23: it began half a minute late.
+        if systemStalled >= 10 {
+            health.report(
+                "rec.system.stopped", "other apps' audio stopped recording",
+                detail: "Nothing from the system audio tap for \(Int(systemStalled))s; Meetfacts keeps reopening it.")
+        } else {
+            health.clear("rec.system.stopped", resolved: "other apps' audio is recording again")
+        }
+        if session.systemHeardSignal {
+            health.clear("rec.system.silent", resolved: "your call's audio is recording")
+        } else if elapsed >= 180, !AudioProcesses.capturingBundleIDs().isEmpty {
+            health.report(
+                "rec.system.silent", "no sound from your call is being recorded",
+                detail: "Three minutes into a call and nothing from other apps has been recorded. Check Screen & System Audio Recording for Meetfacts.",
+                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        }
+
+        if let error = session.writeError {
+            health.report("rec.write", "the recording can't be saved: \(error)")
+        }
+        if elapsed >= 3 * 3600, !longRecordingNoted {
+            longRecordingNoted = true
+            alertUser(
+                title: "Meetfacts — still recording after 3 hours",
+                body: "Stop it from the menu if the meeting is over.")
+        }
     }
 
     private static func format(_ interval: TimeInterval) -> String {

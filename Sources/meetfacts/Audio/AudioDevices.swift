@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import IOKit
 
 /// Enumerate and resolve microphone input devices.
 ///
@@ -39,6 +40,19 @@ enum AudioDevices {
         let haystack = uid + " " + name
         return ["CADefaultDeviceAggregate", "meetfacts-tap", "holdfn-tap"]
             .contains { haystack.localizedCaseInsensitiveContains($0) }
+    }
+
+    /// A MacBook cuts its built-in microphone in hardware while the lid is
+    /// shut, and the mic then sends exact zeros — on a desk with an external
+    /// display, that is most of the time. Read from the power-management
+    /// root; a Mac without a lid reads as open.
+    static func isLidClosed() -> Bool {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        let value = IORegistryEntryCreateCFProperty(
+            root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+        return (value as? Bool) ?? false
     }
 
     static func defaultInput() -> Device? {

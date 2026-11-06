@@ -41,6 +41,11 @@ final class MicRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var _file: AVAudioFile?
     private var _firstBufferAt: Date?
+    private var _firstBufferUptime: TimeInterval?
+    private var _lastBufferUptime: TimeInterval?
+    private var _writeError: String?
+    private var _padPending = false
+    private var _padded: TimeInterval = 0
 
     private var file: AVAudioFile? {
         get { lock.lock(); defer { lock.unlock() }; return _file }
@@ -58,16 +63,103 @@ final class MicRecorder: @unchecked Sendable {
     /// used to offset-align the two tracks' transcript timestamps.
     private(set) var firstBufferAt: Date? {
         get { lock.lock(); defer { lock.unlock() }; return _firstBufferAt }
-        set { lock.lock(); defer { lock.unlock() }; _firstBufferAt = newValue }
+        set {
+            lock.lock(); defer { lock.unlock() }
+            _firstBufferAt = newValue
+            if newValue == nil { _firstBufferUptime = nil }
+        }
     }
 
-    /// Stamp the first buffer's arrival exactly once, without racing a second
-    /// callback that read nil at the same moment.
-    private func markFirstBuffer() {
+    /// Liveness runs on `systemUptime`, not `Date()`: it stands still while
+    /// the Mac sleeps — as the system track does — and ignores clock changes.
+    /// On the wall clock, an hour with the lid shut read as an hour-long mic
+    /// stall: a false alarm on wake and an hour of padding the other track
+    /// never got.
+    static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    /// When the latest buffer arrived — or recording started, before any has.
+    private var lastBufferUptime: TimeInterval? {
+        get { lock.lock(); defer { lock.unlock() }; return _lastBufferUptime }
+        set { lock.lock(); defer { lock.unlock() }; _lastBufferUptime = newValue }
+    }
+
+    private var firstBufferUptime: TimeInterval? {
+        lock.lock(); defer { lock.unlock() }; return _firstBufferUptime
+    }
+
+    /// The first failed write, for the user: a full disk otherwise shows up
+    /// only as one stderr line per buffer.
+    private(set) var writeError: String? {
+        get { lock.lock(); defer { lock.unlock() }; return _writeError }
+        set { lock.lock(); defer { lock.unlock() }; if _writeError == nil { _writeError = newValue } }
+    }
+
+    /// Stamp every buffer's arrival, and the first one's exactly once, without
+    /// racing a second callback that read nil at the same moment.
+    private func markBuffer() {
         lock.lock()
         defer { lock.unlock() }
-        if _firstBufferAt == nil { _firstBufferAt = Date() }
+        let now = Self.uptime
+        if _firstBufferAt == nil {
+            _firstBufferAt = Date()
+            _firstBufferUptime = now
+        }
+        _lastBufferUptime = now
     }
+
+    /// No buffer for this long means capture has stopped, not that the room
+    /// went quiet: a live input delivers buffers of silence ~10 times a second.
+    static let stallLimit: TimeInterval = 3
+
+    /// The longest wait between attempts while a device stays dead. Doubling
+    /// from `stallLimit`, so a missing headset is not reopened every 3 s all
+    /// meeting, but one that comes back is picked up within half a minute.
+    static let maxRetryInterval: TimeInterval = 30
+
+    /// When capture was last rebuilt, and how many rebuilds in a row brought
+    /// no audio. Main thread only, like `restart`.
+    private var attachedAt: TimeInterval = 0
+    private var failedRestarts = 0
+    private var configObserver: NSObjectProtocol?
+
+    /// Total silence written into gaps, for the after-meeting check.
+    var paddedSeconds: TimeInterval {
+        lock.lock(); defer { lock.unlock() }; return _padded
+    }
+
+    /// How long the microphone has gone without a buffer right now.
+    var stalledSeconds: TimeInterval {
+        guard isRecording, let last = lastBufferUptime else { return 0 }
+        return Self.uptime - last
+    }
+
+    /// After a restart, the first buffer pads the gap up to its own arrival,
+    /// so the new engine's start-up time — up to a second, measured — becomes
+    /// silence too instead of quietly shifting everything after it earlier.
+    private func padIfPending(_ file: AVAudioFile) {
+        lock.lock()
+        let pending = _padPending
+        _padPending = false
+        let started = _firstBufferUptime
+        lock.unlock()
+        guard pending, let started else { return }
+        do {
+            let frames = try Self.padSilence(file, to: Self.uptime - started)
+            lock.lock()
+            _padded += Double(frames) / file.processingFormat.sampleRate
+            lock.unlock()
+        } catch {
+            FileHandle.standardError.write(Data("mic gap padding failed: \(error)\n".utf8))
+        }
+    }
+
+    /// Called around a restart. The session closes the system tap in
+    /// `willRestart` and reopens it in `didRestart`: opening an input device
+    /// while a process tap runs costs CoreAudio tens of seconds and freezes
+    /// the Mac's audio (RecordingSession.start), so a restart takes the order
+    /// that is known to be fast — microphone first, then the tap.
+    var willRestart: (() -> Void)?
+    var didRestart: (() -> Void)?
 
     // Liveness check state (voice-processing path only). Written from the tap
     // callback, read on main when deciding to fall back.
@@ -87,16 +179,134 @@ final class MicRecorder: @unchecked Sendable {
         self.url = url
         try attach(voiceProcessing: url != nil && Config.micVoiceProcessing())
         isRecording = true
+        guard url != nil else { return }
+        lastBufferUptime = Self.uptime
+        // AVAudioEngine stops itself whenever the audio hardware changes — a
+        // headset connecting, Meet taking the mic, the default input or output
+        // switching — and never starts again on its own. Unhandled, a change
+        // two seconds into a meeting left a 1.4 s mic track for a 72-minute call.
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, (note.object as AnyObject?) === self.engine else { return }
+            // A Bluetooth reconnect publishes several changes within
+            // milliseconds; one rebuild answers them all, and keepAlive
+            // catches anything this skips.
+            guard Self.uptime - self.attachedAt > 0.3 else { return }
+            self.restart("audio configuration changed")
+        }
     }
 
     /// Stop capturing and finalize the file. Idempotent.
     func stop() {
         guard isRecording else { return }
         isRecording = false
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = nil
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         file = nil
         level.reset()
+    }
+
+    /// Seconds the microphone has gone without delivering audio — since
+    /// recording started, if it never has. Called once a second while
+    /// recording; it also restarts capture once that passes the retry
+    /// interval, which catches any stop the configuration-change notification
+    /// did not announce.
+    func keepAlive(now: TimeInterval = MicRecorder.uptime) -> TimeInterval {
+        guard isRecording, url != nil, let last = lastBufferUptime else { return 0 }
+        if last > attachedAt { failedRestarts = 0 }
+        if now - max(last, attachedAt) > Self.retryInterval(afterFailures: failedRestarts) {
+            failedRestarts += 1
+            restart("the microphone delivered nothing for \(Int(now - last))s")
+        }
+        return now - last
+    }
+
+    /// 3, 6, 12, 24, then every 30 s.
+    static func retryInterval(afterFailures failures: Int) -> TimeInterval {
+        min(stallLimit * pow(2, Double(min(failures, 8))), maxRetryInterval)
+    }
+
+    /// Use another microphone from now on, mid-recording included.
+    func switchDevice(to uid: String?) {
+        guard uid != preferredDeviceUID else { return }
+        preferredDeviceUID = uid
+        restart("microphone changed in the menu")
+    }
+
+    /// Rebuild capture onto the same track. Main thread only.
+    ///
+    /// Always raw: the voice-processing liveness check deletes the track when
+    /// it hears zeros, which on a restart would throw away the whole meeting.
+    private func restart(_ why: String) {
+        guard isRecording, url != nil else { return }
+        FileHandle.standardError.write(Data(
+            "\(Health.stamp()) warning: \(why) — restarting mic capture\n".utf8))
+        attachedAt = Self.uptime
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        willRestart?()
+        defer { didRestart?() }
+        // Silence for the time nothing was captured, so what is said after the
+        // restart still lines up with the system track; see `padIfPending`.
+        lock.lock()
+        _padPending = true
+        lock.unlock()
+        do {
+            try attach(voiceProcessing: false)
+        } catch {
+            FileHandle.standardError.write(Data("mic restart failed: \(error) — retrying\n".utf8))
+        }
+    }
+
+    /// Write zeros until `file` holds `seconds` of audio, returning how many
+    /// frames that took. Chunked: a gap can be an hour long, and one buffer
+    /// that size would be gigabytes. Every channel buffer is zeroed, so it
+    /// serves the stereo system track too.
+    @discardableResult
+    static func padSilence(_ file: AVAudioFile, to seconds: TimeInterval) throws -> AVAudioFramePosition {
+        let format = file.processingFormat
+        let chunk = AVAudioFrameCount(format.sampleRate)
+        guard let zeros = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else { return 0 }
+        zeros.frameLength = chunk
+        for buffer in UnsafeMutableAudioBufferListPointer(zeros.mutableAudioBufferList) {
+            if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+        }
+        let missing = AVAudioFramePosition(seconds * format.sampleRate) - file.length
+        var left = missing
+        while left > 0 {
+            zeros.frameLength = AVAudioFrameCount(min(left, AVAudioFramePosition(chunk)))
+            try file.write(from: zeros)
+            left -= AVAudioFramePosition(zeros.frameLength)
+        }
+        return max(missing, 0)
+    }
+
+    /// Downmix one tapped buffer to the track's format, resampling when a
+    /// restart landed on a device at another rate. The input-block form,
+    /// because the one-shot `convert(to:from:)` cannot change sample rate.
+    static func convert(
+        _ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter
+    ) throws -> AVAudioPCMBuffer? {
+        let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
+        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 16
+        guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity)
+        else { return nil }
+        var fed = false
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, inputStatus in
+            if fed {
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            fed = true
+            inputStatus.pointee = .haveData
+            return buffer
+        }
+        if status == .error { throw error ?? RecorderError.formatUnsupported(converter.inputFormat) }
+        return out
     }
 
     // MARK: -
@@ -119,6 +329,10 @@ final class MicRecorder: @unchecked Sendable {
             }.joined(separator: " · ")
             FileHandle.standardError.write(Data("  mic: \(breakdown)\n".utf8))
         }
+
+        // A restart keeps writing the track it already has: reopening the URL
+        // for writing would truncate everything recorded so far.
+        let track = file
 
         engine = AVAudioEngine()
         let input = engine.inputNode
@@ -172,8 +386,9 @@ final class MicRecorder: @unchecked Sendable {
         // Voice I/O boundary format on both sides of the duplex unit — never
         // accept the inherited multichannel route format (a 9-channel device
         // yielded digital silence). Raw capture downmixes to the same shape;
-        // speech models want one channel anyway.
-        guard let monoFormat = AVAudioFormat(
+        // speech models want one channel anyway. A restart converts to the
+        // track's existing format, whatever rate the new device runs at.
+        guard let monoFormat = track?.processingFormat ?? AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: inputFormat.sampleRate,
             channels: 1,
@@ -195,17 +410,19 @@ final class MicRecorder: @unchecked Sendable {
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false,
         ]
-        do {
-            file = try url.map {
-                try AVAudioFile(
-                    forWriting: $0,
-                    settings: settings,
-                    commonFormat: monoFormat.commonFormat,
-                    interleaved: monoFormat.isInterleaved
-                )
+        if track == nil {
+            do {
+                file = try url.map {
+                    try AVAudioFile(
+                        forWriting: $0,
+                        settings: settings,
+                        commonFormat: monoFormat.commonFormat,
+                        interleaved: monoFormat.isInterleaved
+                    )
+                }
+            } catch {
+                throw RecorderError.fileCreationFailed(error)
             }
-        } catch {
-            throw RecorderError.fileCreationFailed(error)
         }
         mark("open file")
 
@@ -230,7 +447,7 @@ final class MicRecorder: @unchecked Sendable {
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
-            file = nil
+            if track == nil { file = nil }
             throw RecorderError.engineStartFailed(error)
         }
         // The one that matters: AVAudioEngine starts its output unit on the
@@ -255,7 +472,8 @@ final class MicRecorder: @unchecked Sendable {
             guard let self else { return }
             self.level.push(buffer)
             guard let file = self.file else { return }
-            self.markFirstBuffer()
+            self.markBuffer()
+            self.padIfPending(file)
 
             if !self.livenessSettled {
                 let frames = Int(buffer.frameLength)
@@ -277,13 +495,14 @@ final class MicRecorder: @unchecked Sendable {
             do {
                 try file.write(from: buffer)
             } catch {
+                self.writeError = error.localizedDescription
                 FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
             }
         }
     }
 
-    /// Raw path: tap at the device's native format and downmix to mono. Same
-    /// sample rate on both sides, so the one-shot convert applies.
+    /// Raw path: tap at the device's native format and downmix to mono —
+    /// resampled too, after a restart onto a device at another rate.
     private func installRawTap(
         on input: AVAudioInputNode,
         inputFormat: AVAudioFormat,
@@ -296,16 +515,14 @@ final class MicRecorder: @unchecked Sendable {
             guard let self else { return }
             // No file is the Sound Check: convert and measure, write nothing.
             let file = self.file
-            if file != nil { self.markFirstBuffer() }
-            guard let mono = AVAudioPCMBuffer(
-                pcmFormat: monoFormat,
-                frameCapacity: buffer.frameCapacity
-            ) else { return }
+            if file != nil { self.markBuffer() }
             do {
-                try converter.convert(to: mono, from: buffer)
+                guard let mono = try Self.convert(buffer, with: converter) else { return }
                 self.level.push(mono)
+                if let file { self.padIfPending(file) }
                 try file?.write(from: mono)
             } catch {
+                self.writeError = error.localizedDescription
                 FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
             }
         }
@@ -326,6 +543,9 @@ final class MicRecorder: @unchecked Sendable {
         if let url {
             try? FileManager.default.removeItem(at: url)
         }
+        // The tap is running by now: same slow path as `restart`, same cure.
+        willRestart?()
+        defer { didRestart?() }
         do {
             try attach(voiceProcessing: false)
         } catch {

@@ -72,6 +72,8 @@ final class MenuBarController: NSObject {
         title: "Change folder…", action: #selector(MenuBarController.changeVoiceNotesFolder), keyEquivalent: "")
     /// Voice notes were switched on or off, or their folder moved.
     var onVoiceNotesChanged: (() -> Void)?
+    /// A microphone was chosen in the menu — applied to a recording in progress too.
+    var onMicPicked: (() -> Void)?
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -388,6 +390,13 @@ final class MenuBarController: NSObject {
         problemItem.isHidden = true
     }
 
+    /// A ⚠ beside the mark while anything is wrong, so a problem stays in
+    /// sight after its notification is gone.
+    func setAlerting(_ alerting: Bool) {
+        statusItem.button?.title = alerting ? "⚠" : ""
+        statusItem.button?.imagePosition = alerting ? .imageLeading : .imageOnly
+    }
+
     /// Attribution has to reach the user — Apache-2.0 and CC-BY-4.0 both
     /// require it — so it is a menu item, not a file in the repository.
     @objc private func openProblemSettings() {
@@ -666,6 +675,7 @@ extension MenuBarController: NSMenuDelegate {
             FileHandle.standardError.write(Data("could not save microphone: \(error)\n".utf8))
         }
         rebuildAudioMenus()
+        onMicPicked?()
     }
 
     @objc private func systemAudioPicked(_ sender: NSMenuItem) {

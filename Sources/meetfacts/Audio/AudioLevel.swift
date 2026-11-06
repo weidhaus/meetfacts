@@ -7,6 +7,25 @@ final class AudioLevel: @unchecked Sendable {
     private let lock = NSLock()
     private var rms: Float = 0
     private var heard = false
+    private var lastSignal: TimeInterval?
+    private var zeros: TimeInterval = 0
+
+    /// When the last sample that was not exactly zero arrived (system uptime,
+    /// so sleep does not count), or nil if none has. `heardSignal` turns true
+    /// once and stays true, which cannot see a mic that worked for a minute
+    /// and then sent zeros for the rest of the meeting; this can.
+    var lastSignalUptime: TimeInterval? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastSignal
+    }
+
+    /// Seconds of buffers that held nothing but exact zeros since the last reset.
+    var zeroSeconds: TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return zeros
+    }
 
     var value: Float {
         lock.lock()
@@ -38,20 +57,29 @@ final class AudioLevel: @unchecked Sendable {
             sum += data[i] * data[i]
             if data[i] != 0 { nonZero = true }
         }
-        set((sum / Float(count)).squareRoot(), heard: nonZero)
+        set(
+            (sum / Float(count)).squareRoot(), heard: nonZero,
+            seconds: Double(buffer.frameLength) / buffer.format.sampleRate)
     }
 
     func reset() {
         lock.lock()
         rms = 0
         heard = false
+        lastSignal = nil
+        zeros = 0
         lock.unlock()
     }
 
-    private func set(_ value: Float, heard nonZero: Bool) {
+    private func set(_ value: Float, heard nonZero: Bool, seconds: TimeInterval) {
         lock.lock()
         rms = value
-        if nonZero { heard = true }
+        if nonZero {
+            heard = true
+            lastSignal = MicRecorder.uptime
+        } else {
+            zeros += seconds
+        }
         lock.unlock()
     }
 }
