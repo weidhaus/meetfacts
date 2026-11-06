@@ -244,6 +244,16 @@ extension SelfTest {
             false, "system audio that did not open is")
         c.expect(S.verdict(micPeak: 0, systemPeak: 0, micFailure: "Microphone not granted", systemFailure: nil).text
             .contains("microphone not granted"), true, "a microphone that did not open says why")
+        // While Meetfacts records, the check does not open a second set of
+        // devices — and does not get as far as asking for them.
+        let (done, said) = MainActor.assumeIsolated {
+            let check = S()
+            check.recording = { true }
+            check.start()
+            return (check.phase == .done && !check.isListening, check.verdict.text)
+        }
+        c.expect(done, true, "Sound Check during a recording: done at once, nothing opened")
+        c.expect(said, S.recordingStarted.text, "and says why")
     }
 
     private func lineEditingKeys(_ c: Checks) {
