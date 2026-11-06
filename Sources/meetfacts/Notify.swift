@@ -143,6 +143,12 @@ enum Notifications {
     /// anything but yes. An unanswered request is not a denial — but it took
     /// the same branch, so every notification came out wearing Script Editor's
     /// icon and nothing ever said why.
+    /// Ask macOS for permission now, from onboarding, in context rather than
+    /// at launch. Calls back on the main queue with whether alerts may show.
+    static func ask(_ done: @escaping @MainActor (Bool) -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { done(isAuthorized) } }
+    }
+
     static func prepare() {
         guard isBundled else {
             FileHandle.standardError.write(Data(

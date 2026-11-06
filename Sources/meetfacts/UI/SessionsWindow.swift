@@ -42,6 +42,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// nil and the window says when the recording will be tried again instead
     /// of offering a button that cannot work.
     var onRetryTranscription: ((URL) -> Void)?
+    /// What the app is doing with a session folder right now (`SessionActivity`).
+    /// Nil in `meetfacts sessions`, which has no app behind it: everything is idle.
+    var activity: ((URL) -> SessionActivity)?
 
     func windowWillClose(_ notification: Notification) {
         // Nothing to see it by and nothing to stop it with: audio carrying on

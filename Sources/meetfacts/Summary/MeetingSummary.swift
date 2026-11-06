@@ -48,6 +48,14 @@ struct MeetingSummary: Codable, Equatable {
     /// transcript — one is a record, the other is a guess.
     var engine: String = ""
     var generatedAt: Date = Date()
+    /// How much of the meeting the engine actually read, when it read less
+    /// than all of it. Nil for a summary of the whole transcript.
+    var coverage: Coverage? = nil
+
+    struct Coverage: Codable, Equatable {
+        let coveredSeconds: Int
+        let totalSeconds: Int
+    }
 
     /// A title alone is not a summary: it is one line a model guessed, and
     /// showing a page for it would be showing nothing.
