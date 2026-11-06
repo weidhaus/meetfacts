@@ -28,6 +28,8 @@ final class SessionPlayer: ObservableObject {
     private var you: AVAudioPlayer?
     private var them: AVAudioPlayer?
     private var ticker: Timer?
+    /// The session whose audio is open.
+    private(set) var dir: URL?
 
     var hasYou: Bool { you != nil }
     var hasThem: Bool { them != nil }
@@ -38,11 +40,20 @@ final class SessionPlayer: ObservableObject {
     /// the window, it just has nothing to play.
     func load(_ dir: URL) {
         stop()
+        self.dir = dir
         trouble = nil
         you = open(dir.appendingPathComponent("mic.caf"))
         them = open(dir.appendingPathComponent("system.caf"))
         duration = max(you?.duration ?? 0, them?.duration ?? 0)
         applyVolume()
+    }
+
+    /// Open a session's audio unless it is the one already open, which keeps
+    /// its place: the window closing and opening again is not a reason to
+    /// start the recording over.
+    func open(_ dir: URL) {
+        guard dir != self.dir else { return }
+        load(dir)
     }
 
     func toggle() {
@@ -79,6 +90,7 @@ final class SessionPlayer: ObservableObject {
 
     func stop() {
         pause()
+        dir = nil
         you = nil
         them = nil
         duration = 0
@@ -148,12 +160,16 @@ final class SessionPlayer: ObservableObject {
 
 /// The transport, under the session's title.
 ///
-/// A quiet strip on the reading surface rather than a floating card: it
-/// belongs to the document, like the date above it. It disappears entirely
-/// when there is nothing to play — an empty transport is a control that
-/// teaches you it does not work.
+/// A raised strip on the reading surface, lifted by one soft shadow rather
+/// than outlined by a hairline: it is a control sitting on the document, not
+/// a box drawn round part of it. It disappears entirely when there is nothing
+/// to play — an empty transport is a control that teaches you it does not
+/// work — and settles in and out on a spring with no overshoot, or simply
+/// appears with Reduce Motion.
 struct PlayerBar: View {
     @ObservedObject var player: SessionPlayer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     /// Non-nil while the scrubber is being dragged. The player is left alone
     /// until the drag ends: seeking on every frame restarts both tracks
@@ -161,7 +177,15 @@ struct PlayerBar: View {
     @State private var scrub: Double?
 
     var body: some View {
-        if !player.isEmpty {
+        VStack(spacing: 0) {
+            if !player.isEmpty {
+                bar.transition(.opacity)
+            }
+        }
+        .animation(Motion.spring(reduceMotion), value: player.duration)
+    }
+
+    private var bar: some View {
             VStack(alignment: .leading, spacing: Studio.Space.xs) {
                 HStack(spacing: Studio.Space.m) {
                     transport
@@ -178,14 +202,17 @@ struct PlayerBar: View {
             }
             .padding(.horizontal, Studio.Space.m)
             .padding(.vertical, Studio.Space.s)
-            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10).stroke(Studio.lineSubtle, lineWidth: 1))
+            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            // One diffuse shadow, the art direction's limit for a floating
+            // surface. Stronger in dark mode, where the raised grey alone is
+            // only a step lighter than the page.
+            .shadow(
+                color: .black.opacity(colorScheme == .dark ? 0.32 : 0.08),
+                radius: colorScheme == .dark ? 10 : 12, y: 3)
             .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.horizontal, Studio.Space.xl)
             .padding(.bottom, Studio.Space.m)
-        }
     }
 
     private var transport: some View {
@@ -199,7 +226,7 @@ struct PlayerBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(player.playing ? "Pause" : "Play")
+            .help(player.playing ? "Pause (Space)" : "Play (Space)")
             .accessibilityLabel(player.playing ? "Pause" : "Play")
             button("goforward.15", "Forward 15 seconds") { player.skip(15) }
         }
@@ -270,7 +297,8 @@ struct PlayerBar: View {
                     on.wrappedValue ? Studio.accentInk.opacity(0.12) : .clear, in: Capsule())
                 .overlay(
                     Capsule().stroke(
-                        on.wrappedValue ? .clear : Studio.lineSubtle, lineWidth: 1))
+                        on.wrappedValue ? .clear : Studio.controlBorder.opacity(0.6), lineWidth: 1))
+                .animation(Motion.spring(reduceMotion), value: on.wrappedValue)
         }
         .buttonStyle(.plain)
         .help(on.wrappedValue ? "Mute the \(name.lowercased()) track" : "Play the \(name.lowercased()) track")

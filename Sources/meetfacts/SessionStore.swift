@@ -331,12 +331,17 @@ enum SessionStore {
     /// boundaries were a property of how the model chunked the audio, not
     /// anything a reader chose, and preserving them would mean guessing which
     /// edited words belong to which fragment.
+    ///
+    /// Throws rather than returning quietly when the paragraph no longer
+    /// lines up with the file — a transcript renamed or merged underneath an
+    /// open editor. A quiet return there looked exactly like a save that the
+    /// window then undid.
     static func correct(_ block: TranscriptBlock, to text: String, in dir: URL) throws {
         var transcript = try Transcript.read(from: dir)
         let range = block.segments
         guard range.lowerBound >= 0, range.upperBound <= transcript.segments.count,
             !range.isEmpty
-        else { return }
+        else { throw CorrectionError.transcriptChanged }
 
         let first = transcript.segments[range.lowerBound]
         let last = transcript.segments[range.upperBound - 1]
@@ -347,6 +352,36 @@ enum SessionStore {
             text: text.trimmingCharacters(in: .whitespacesAndNewlines))
         transcript.segments.replaceSubrange(range, with: [replacement])
         try transcript.write(to: dir)
+    }
+
+    enum CorrectionError: Error {
+        /// The paragraph being edited is no longer where it was in the file.
+        case transcriptChanged
+    }
+
+    /// What to tell someone whose correction did not save. Their text stays
+    /// in the editor either way; this says why, and that nothing changed.
+    static func correctionFailure(_ error: Error) -> String {
+        if case CorrectionError.transcriptChanged = error {
+            return "The transcript changed while you were editing, so this correction was not saved. "
+                + "Copy your text, cancel, and edit the paragraph again."
+        }
+        return "This correction could not be saved, and the transcript still has the old wording. "
+            + "Your text is still here; try Save again."
+    }
+
+    /// What to say when renaming or merging a speaker fails, as a sentence
+    /// rather than the error's debug text. Both write the transcript last,
+    /// so whatever failed, the transcript on disk is as it was.
+    static func speakerChangeFailure(_ error: Error, speaker: String, merging: Bool) -> String {
+        if case SpeakerNaming.NamingError.unknownLabel = error {
+            return "“\(speaker)” is no longer in this transcript; it may have been renamed or "
+                + "merged in the meantime. Close this and try again."
+        }
+        return (merging
+            ? "These speakers could not be merged, and the transcript is unchanged."
+            : "The name could not be saved, and the transcript is unchanged.")
+            + " Try again; if it keeps failing, check that the session’s folder still exists."
     }
 
     /// Distinct speakers in reading order, for the bar above the transcript.
@@ -433,6 +468,49 @@ enum SessionStore {
         return attributed
     }
 
+    /// Why a session has no transcript, read from what is on disk.
+    ///
+    /// The window does not see the transcription queue, so it does not claim
+    /// to: "waiting" covers queued, in progress, and not yet picked up. The
+    /// two states with a remedy — models missing, and a failed run — are
+    /// what the coordinator writes to transcribe.log, and are told apart from
+    /// its last line.
+    enum NoTranscript: Equatable {
+        /// Transcription is switched off in the config.
+        case off
+        case waiting
+        /// The speech models are not installed (Settings › Models).
+        case modelsMissing
+        /// The last attempt failed; it can be retried.
+        case failed
+
+        static func reason(logTail: String?, modelsReady: Bool, transcriptionEnabled: Bool)
+            -> NoTranscript
+        {
+            guard transcriptionEnabled else { return .off }
+            guard modelsReady else { return .modelsMissing }
+            // "not transcribed: …" is the models case, which is over once
+            // they are installed — the recording is queued again then.
+            if let logTail, logTail.contains("transcription failed:") { return .failed }
+            return .waiting
+        }
+
+        static func reason(in dir: URL) -> NoTranscript {
+            let log = try? String(
+                contentsOf: dir.appendingPathComponent("transcribe.log"), encoding: .utf8)
+            let tail = log?.split(whereSeparator: \.isNewline).last.map(String.init)
+            let speech = ModelsCommand.wanted()[0]
+            return reason(
+                logTail: tail,
+                modelsReady: (try? LocalModelStore.standard.ready(speech)) != nil,
+                transcriptionEnabled: Config.transcriptionEnabled())
+        }
+    }
+
+    /// No longer used by the window, whose speaker colours now go by order
+    /// of appearance (`SpeakerPalette.slots`). Kept until its SelfTest.swift
+    /// check is removed with it.
+    ///
     /// A stable colour per speaker, so a transcript can be skimmed by who is
     /// talking rather than read line by line.
     ///
