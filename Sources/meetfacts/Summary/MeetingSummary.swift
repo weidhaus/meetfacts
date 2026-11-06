@@ -87,11 +87,8 @@ struct MeetingSummary: Codable, Equatable {
             out += "\n"
         }
         out += "---\n\n"
-        if let coverage {
-            func minutes(_ s: Int) -> Int { max(1, Int((Double(s) / 60).rounded())) }
-            out += "*Covers the first \(minutes(coverage.coveredSeconds)) of \(minutes(coverage.totalSeconds)) min "
-                + "of the meeting.*\n\n"
-        }
+        // The window's words, so the file and the page cannot disagree.
+        if let coverage { out += "*\(SessionStore.coverageText(coverage)).*\n\n" }
         out += "*Written by \(engine). Summaries can be wrong — transcript.md is the record.*\n"
         return out
     }
