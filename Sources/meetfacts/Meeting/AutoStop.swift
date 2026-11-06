@@ -24,12 +24,12 @@ enum AutoStop {
 
     enum Decision: Equatable {
         case wait
-        /// Ask: "Meeting seems over — stopping in 60 s".
+        /// Ask: "Meeting seems over, stopping in 60 s".
         case prompt
         /// Nobody answered and nothing was heard: stop.
         case stop
-        /// Sound came back, a call app took the mic again, or the mic has a
-        /// fault: take the question back.
+        /// Sound came back, a call app took the mic again, the mic has a
+        /// fault, or auto-stop was switched off: take the question back.
         case withdraw
     }
 
@@ -46,6 +46,8 @@ enum AutoStop {
         var micFault: Bool
         var promptedAt: TimeInterval?
         var snoozedUntil: TimeInterval?
+        /// Settings' `auto_stop`. Off, it never asks, and takes back a question already out.
+        var enabled = true
     }
 
     /// How long the quiet must last: two minutes when a call app let go
@@ -56,6 +58,7 @@ enum AutoStop {
     }
 
     static func decide(_ f: Facts) -> Decision {
+        guard f.enabled else { return f.promptedAt == nil ? .wait : .withdraw }
         if let prompted = f.promptedAt {
             if f.lastSound > prompted || f.callAppCapturing || f.micFault { return .withdraw }
             return f.now - prompted >= grace ? .stop : .wait

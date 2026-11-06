@@ -22,18 +22,23 @@ final class RecordingSession: @unchecked Sendable {
     var systemLevel: Float { system.level.value }
     /// False while the microphone has delivered nothing but digital zeros.
     var micHeardSignal: Bool { mic.level.heardSignal }
+    /// Seconds the microphone has carried sound, not just signal (`AudioLevel.soundSeconds`).
+    var micSoundSeconds: TimeInterval { mic.level.soundSeconds }
     var systemHeardSignal: Bool { system.level.heardSignal }
     /// Uptime at record start, the reference for "silent since".
     let startedUptime = MicRecorder.uptime
 
     /// Once a second while recording: restarts whichever track has stalled
-    /// and says how long each has gone without buffers, and how long the mic
-    /// has sent nothing but exact zeros while buffers did arrive.
-    func keepAlive() -> (micStalled: TimeInterval, micZeros: TimeInterval, systemStalled: TimeInterval) {
+    /// and says how long each has gone without buffers, and how long each has
+    /// carried nothing but exact zeros (or nothing at all) since its last signal.
+    func keepAlive() -> (
+        micStalled: TimeInterval, micZeros: TimeInterval, systemStalled: TimeInterval, systemZeros: TimeInterval
+    ) {
         let micStalled = mic.keepAlive()
         let systemStalled = system.keepAlive()
-        let micZeros = MicRecorder.uptime - (mic.level.lastSignalUptime ?? startedUptime)
-        return (micStalled, micZeros, systemStalled)
+        let now = MicRecorder.uptime
+        return (micStalled, now - (mic.level.lastSignalUptime ?? startedUptime),
+                systemStalled, now - (system.level.lastSignalUptime ?? startedUptime))
     }
 
     var writeError: String? { mic.writeError ?? system.writeError }

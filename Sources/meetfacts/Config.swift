@@ -177,7 +177,12 @@ enum Config {
 
     /// Whether calendar lookup actually runs. Pro, and gated in one place so
     /// no caller has to remember to ask.
-    static func calendarActive() -> Bool { calendarEnabled() && LicenceStore.allowsPro }
+    static func calendarActive() -> Bool { ProFeature.calendar.isActive() }
+
+    /// Whether a recording the meeting has left is stopped, after asking
+    /// (`AutoStop`). On unless switched off in Settings; read every second,
+    /// so switching it off reaches a recording already running.
+    static func autoStopEnabled() -> Bool { load()?["auto_stop"] as? Bool ?? true }
 
     /// Whether to notice a meeting has started and offer to record it.
     static func meetingRemindersEnabled() -> Bool {
