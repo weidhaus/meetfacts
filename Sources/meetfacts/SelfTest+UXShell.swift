@@ -593,6 +593,18 @@ extension SelfTest {
         c.expect(update, ["true", "0", "1", "false"],
                  "update: a relaunch waits while recording, even past a stop a back-to-back recording followed; "
                     + "installs once it stops, once; and goes at once with nothing recording")
+        let failedStart: [Int] = MainActor.assumeIsolated {
+            let updater = Updater()
+            var starting = true, installs = 0
+            updater.isRecording = { starting }
+            _ = updater.postpone { installs += 1 }
+            let held = installs
+            starting = false
+            updater.recordingStopped()
+            return [held, installs]
+        }
+        c.expect(failedStart, [0, 1],
+                 "update: a relaunch held for a start that then failed goes ahead, not at some later recording's stop")
     }
 
     /// Mid-run, a folder without meta.json is a recording, not a crash: it

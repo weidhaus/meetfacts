@@ -1225,6 +1225,10 @@ final class AppController {
                 self.health.report("rec.start", "Recording didn’t start", detail: why.detail, settingsURL: why.link)
                 self.consent.close()
                 self.menuBar.update(recording: false, elapsed: nil)
+                // The start counted as recording (`isRecording`), so an update
+                // may be waiting on it; with nothing recording, nothing else
+                // would let it go until some later recording stopped.
+                self.releaseHeldUpdate()
             }
         }
     }
@@ -1277,11 +1281,7 @@ final class AppController {
         menuBar.update(recording: false, elapsed: nil)
 
         meetingWatcher.start()
-        // An update's relaunch held back for this recording goes ahead — a
-        // moment later, so the alerts above go out first.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            MainActor.assumeIsolated { Updater.shared.recordingStopped() }
-        }
+        releaseHeldUpdate()
 
         // On the main actor: the coordinator's snapshot of the enqueue is on
         // the main queue ahead of this continuation, so the hand-over ends
@@ -1290,6 +1290,15 @@ final class AppController {
             await transcription.enqueue(dir)
             self?.handingOver.remove(key)
             self?.activityChanged()
+        }
+    }
+
+    /// An update's relaunch held back for a recording, or for a start that
+    /// then failed, goes ahead — a moment later, so the alerts just raised
+    /// go out first.
+    private func releaseHeldUpdate() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            MainActor.assumeIsolated { Updater.shared.recordingStopped() }
         }
     }
 
