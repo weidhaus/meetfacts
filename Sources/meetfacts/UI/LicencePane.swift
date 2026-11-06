@@ -65,6 +65,8 @@ struct LicencePane: View {
             HStack(spacing: Studio.Space.s) {
                 Image(systemName: symbol)
                     .foregroundStyle(entitlement.allowsPro ? Studio.accentInk : Studio.textSecondary)
+                    // The headline beside it says it in words.
+                    .accessibilityHidden(true)
                 Text(headline)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Studio.textPrimary)
@@ -127,7 +129,9 @@ struct LicencePane: View {
             note: "Your key is in the confirmation email and in your Polar customer portal. "
                 + "Activating it tells Polar that this Mac is one of yours."
         ) {
-            TextField("XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX", text: $typed)
+            TextField("Licence key", text: $typed, prompt: Text("XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"))
+                // Outside a Form the title is neither drawn nor read out.
+                .accessibilityLabel("Licence key")
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12).monospaced())
                 .disabled(busy)
@@ -140,7 +144,10 @@ struct LicencePane: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .frame(width: 92, alignment: .leading)
+                    // The field's own name, so it is said once, with the field.
+                    .accessibilityHidden(true)
                 TextField("This Mac", text: $label)
+                    .accessibilityLabel("This Mac")
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
                     .disabled(busy)

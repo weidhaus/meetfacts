@@ -120,14 +120,19 @@ struct Session: Identifiable, Equatable {
     /// What the row marks about this session while the app is not busy
     /// with it. Only what the files and the app say: a failed run, missing
     /// models, a transcript with no words, a recording nobody queued.
-    func mark(activity: SessionActivity, modelsReady: Bool, transcriptionOn: Bool) -> SessionMark? {
+    ///
+    /// A speech model that is downloading is on its way, and the recording
+    /// is transcribed the moment it lands: waiting, not something to do.
+    func mark(
+        activity: SessionActivity, modelsReady: Bool, modelDownloading: Bool = false, transcriptionOn: Bool
+    ) -> SessionMark? {
         guard activity == .idle else { return nil }
         if hasTranscript { return nothingSaid ? .nothingSaid : nil }
         switch SessionStore.NoTranscript.reason(
             logTail: logTail, modelsReady: modelsReady, transcriptionEnabled: transcriptionOn)
         {
         case .off: return .audioOnly
-        case .modelsMissing: return .needsModel
+        case .modelsMissing: return modelDownloading ? .waitingForModel : .needsModel
         case .failed: return .failed
         case .waiting: return .notTranscribed
         }
@@ -140,11 +145,14 @@ enum SessionMark: Equatable {
     case failed, needsModel, notTranscribed, nothingSaid
     /// Transcription is switched off: audio kept on purpose.
     case audioOnly
+    /// The speech model it needs is downloading right now.
+    case waitingForModel
 
     var label: String {
         switch self {
         case .failed: return "Failed"
         case .needsModel: return "Needs speech model"
+        case .waitingForModel: return "Waiting for speech model"
         case .notTranscribed, .audioOnly: return "Not transcribed"
         case .nothingSaid: return "Nothing said"
         }
@@ -154,15 +162,15 @@ enum SessionMark: Equatable {
     var symbol: String {
         switch self {
         case .failed: return "exclamationmark.triangle.fill"
-        case .needsModel: return "arrow.down.circle"
+        case .needsModel, .waitingForModel: return "arrow.down.circle"
         case .notTranscribed, .audioOnly: return "text.badge.xmark"
         case .nothingSaid: return "speaker.slash"
         }
     }
 
     /// Something to do about it. Audio kept with transcription off was a
-    /// choice, not a problem.
-    var needsAttention: Bool { self != .audioOnly }
+    /// choice, not a problem, and a model on its way needs only waiting for.
+    var needsAttention: Bool { self != .audioOnly && self != .waitingForModel }
 }
 
 extension SessionActivity {
@@ -648,7 +656,8 @@ enum SessionStore {
         ranges(of: needle, in: haystack).count
     }
 
-    /// The same text with every match marked, for display.
+    /// The same text with every match marked, for display: filled, and
+    /// underlined, so a match is not told by its colour alone.
     static func highlighted(
         _ text: String, matching needle: String, tint: Color
     ) -> AttributedString {
@@ -658,6 +667,7 @@ enum SessionStore {
                 let upper = AttributedString.Index(range.upperBound, within: attributed)
             else { continue }
             attributed[lower..<upper].backgroundColor = tint
+            attributed[lower..<upper].swiftUI.underlineStyle = .single
         }
         return attributed
     }

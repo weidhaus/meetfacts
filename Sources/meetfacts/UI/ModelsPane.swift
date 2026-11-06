@@ -305,6 +305,7 @@ struct ModelsPane: View {
             } else {
                 if state.installed {
                     Button("Verify") { installer.verify(model) }
+                        .accessibilityLabel("Verify \(Self.name(model))")
                 } else {
                     Button("Download (\(model.approximateSize.replacingOccurrences(of: "~", with: "")))") {
                         installer.download(model)

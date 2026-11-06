@@ -25,6 +25,9 @@ struct OnboardingView: View {
     /// The closing Sound Check: owned here so it stops when the window does.
     @State private var check = OnboardingSoundCheck()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// VoiceOver on the new page's title once it slides in: the button it
+    /// was on stays put, and would otherwise be all it said.
+    @AccessibilityFocusState private var titleFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -104,6 +107,7 @@ struct OnboardingView: View {
                 .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused($titleFocused)
             Text("Say something while a little sound plays on your Mac — a video will do. Both bars should move.")
                 .font(.system(size: 14))
                 .foregroundStyle(Studio.textSecondary)
@@ -169,10 +173,13 @@ struct OnboardingView: View {
     ) -> some View {
         VStack(spacing: Studio.Space.l) {
             hero.frame(height: 96).padding(.bottom, Studio.Space.s)
+                // The picture says what the title says; read once.
+                .accessibilityHidden(true)
             Text(title)
                 .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused($titleFocused)
             Text(body)
                 .font(.system(size: 14))
                 .foregroundStyle(Studio.textSecondary)
@@ -223,7 +230,10 @@ struct OnboardingView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(asking || downloading || check.isListening)
             // Always there, so the button above never moves between screens.
+            // Esc where it means "not now" — the download, the test — and
+            // nowhere it would start a test again or give up a permission.
             Button(secondaryTitle ?? " ", action: secondary)
+                .keyboardShortcut(Self.escapes(secondaryTitle) ? .cancelAction : nil)
                 .buttonStyle(.plain)
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
@@ -251,6 +261,11 @@ struct OnboardingView: View {
             case .done: return "Start Using Meetfacts"
             }
         }
+    }
+
+    /// The secondary buttons Esc presses.
+    nonisolated static func escapes(_ title: String?) -> Bool {
+        title == "Not Now" || title == "Skip the Test"
     }
 
     private var secondaryTitle: String? {
@@ -333,6 +348,8 @@ struct OnboardingView: View {
     private func advance() {
         guard let next = Page(rawValue: page.rawValue + 1) else { return finish() }
         withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .easeInOut(duration: 0.35)) { page = next }
+        AccessibilityNotification.Announcement("Step \(next.rawValue + 1) of \(Page.allCases.count)").post()
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.2 : 0.4)) { titleFocused = true }
     }
 
     // MARK: - System audio
@@ -402,7 +419,13 @@ final class OnboardingSoundCheck {
 
     static let seconds = 5
 
-    private(set) var phase = Phase.idle
+    /// The verdict is said as it appears: the bars stop and the text below
+    /// them changes, and neither is where VoiceOver is.
+    private(set) var phase = Phase.idle {
+        didSet {
+            if phase == .done, oldValue != .done { AccessibilityNotification.Announcement(verdict.text).post() }
+        }
+    }
     private(set) var verdict = Verdict(text: "", ok: false)
     var isListening: Bool { if case .listening = phase { return true } else { return false } }
 
