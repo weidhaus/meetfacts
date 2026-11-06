@@ -16,6 +16,7 @@ extension SelfTest {
         try playerReloads(c)
         speakerChangeFailures(c)
         roundTwo(c)
+        try roundThree(c)
     }
 
     /// UX round 2, window half: the pure parts of each item.
@@ -75,18 +76,19 @@ extension SelfTest {
         c.expect(done.rowSubtitle(activity: .transcribing), "47m · Transcribing…", "row: duration, then what is running")
         c.expect(done.rowSubtitle(activity: .summarizing), "47m · Summarizing…", "row: summarizing")
         c.expect(done.rowSubtitle(activity: .idle), "47m", "row: idle and transcribed is just the length")
-        c.expect(fresh.rowSubtitle(activity: .idle), "not transcribed",
+        c.expect(fresh.rowSubtitle(activity: .idle, mark: .notTranscribed), "Not transcribed",
             "row: once the recording has stopped, a missing transcript is said again")
         let idleUntranscribed = Session(
             dir: dir, started: nil, duration: 60, meeting: nil,
             hasTranscript: false, hasSummary: false, hasSpeakers: false)
-        c.expect(idleUntranscribed.rowSubtitle(activity: .idle), "1m · not transcribed", "row: idle without a transcript")
+        c.expect(idleUntranscribed.rowSubtitle(activity: .idle, mark: .notTranscribed), "1m · Not transcribed",
+            "row: idle without a transcript")
         func refusal(_ activity: SessionActivity) -> String? {
             SessionsModel.trashRefusal([done], activities: [done.id: activity])?.title
         }
         c.expect(refusal(.recording), "Stop the recording first", "trash: refused while recording")
         c.expect(refusal(.transcribing), "Wait for the transcript to finish", "trash: refused while transcribing")
-        c.expect(refusal(.queued), nil, "trash: a queued session can go")
+        c.expect(refusal(.queued), "Wait for the transcript to finish", "trash: refused while queued")
 
         typealias N = SessionStore.NoTranscript
         let cases: [(SessionActivity?, N, Bool, N.Shown, String)] = [
@@ -590,5 +592,314 @@ extension SelfTest {
         c.expect(
             rename.contains("Error Domain") || merge.contains("Error Domain"), false,
             "neither shows the raw error")
+    }
+
+    // MARK: - Round 3
+
+    /// UX round 3, window half: the pure parts of each item.
+    private func roundThree(_ c: Checks) throws {
+        print("\nUX · window, round 3")
+        try nothingSaid(c)
+        trashRefusals(c)
+        statusMarks(c)
+        failureReasons(c)
+        summaryProvenance(c)
+        summaryEmptyStates(c)
+        lineHeights(c)
+        readingSizes(c)
+        try searchCache(c)
+        settingsPanes(c)
+        onboardingPolicy(c)
+        meterAccessibility(c)
+    }
+
+    private func scratchDir() throws -> URL {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-uxwindow-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Item 1: a transcript with no words is "Nothing said", not "Not
+    /// Transcribed Yet", and nothing offers to summarize it.
+    private func nothingSaid(_ c: Checks) throws {
+        let dir = try scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Transcript(engine: "test", model: "test", created_at: "now", segments: []).write(to: dir)
+        let empty = SessionStore.load(dir: dir)
+        c.expect(empty.hasTranscript && empty.nothingSaid, true, "nobody spoke: a transcript, and nothing said")
+        c.expect(empty.mark(activity: .idle, modelsReady: true, transcriptionOn: true), .nothingSaid,
+            "nobody spoke: marked Nothing said, not Not transcribed")
+        c.expect(SessionMark.nothingSaid.label, "Nothing said", "in those words")
+        try Transcript(
+            engine: "test", model: "test", created_at: "now",
+            segments: [.init(speaker: "me", start_ms: 0, end_ms: 900, text: "  ")]
+        ).write(to: dir)
+        c.expect(SessionStore.load(dir: dir).nothingSaid, true, "segments of blank text are nothing said too")
+        try Transcript(
+            engine: "test", model: "test", created_at: "now",
+            segments: [.init(speaker: "me", start_ms: 0, end_ms: 900, text: "Hallo.")]
+        ).write(to: dir)
+        let spoken = SessionStore.load(dir: dir)
+        c.expect(spoken.nothingSaid, false, "one word is something said")
+        c.expect(spoken.mark(activity: .idle, modelsReady: true, transcriptionOn: true), nil,
+            "and a transcribed session carries no mark")
+        let state = SummaryEmptyState(
+            hasTranscript: true, nothingSaid: true, allowsPro: true, noEngine: false, lastFailure: nil,
+            plan: "Apple will write it.")
+        c.expect(state.action, .none, "nothing said: no Generate Summary")
+        c.expect(state.message.hasPrefix("Nothing was said"), true, "and the summary pane says why")
+    }
+
+    /// Item 2: nothing the app is working on goes to the Trash, each with
+    /// its own reason; idle sessions do.
+    private func trashRefusals(_ c: Checks) {
+        let done = Session(
+            dir: URL(fileURLWithPath: "/tmp/2026.11.06-1403"), started: nil, duration: 60, meeting: nil,
+            hasTranscript: true, hasSummary: false, hasSpeakers: false)
+        func refusal(_ activity: SessionActivity) -> SessionsModel.Failure? {
+            SessionsModel.trashRefusal([done], activities: [done.id: activity])
+        }
+        c.expect(refusal(.recording)?.title, "Stop the recording first", "trash: recording refused")
+        c.expect(refusal(.queued)?.message.contains("waiting to be transcribed"), true,
+            "trash: queued refused, saying it is waiting")
+        c.expect(refusal(.transcribing)?.message.contains("being transcribed"), true, "trash: transcribing refused")
+        c.expect(refusal(.summarizing)?.title, "Wait for the summary to finish", "trash: summarizing refused")
+        c.expect(refusal(.idle)?.title, nil, "trash: an idle session can go")
+        c.expect(SessionsModel.trashRefusal([done], activities: [:])?.title, nil, "trash: no activity at all can go")
+    }
+
+    /// Items 3 and 4: what each row says, correctly cased, and which marks
+    /// the Needs Attention filter keeps.
+    private func statusMarks(_ c: Checks) {
+        let failedLog = "2026-11-04T16:21:00Z transcription failed: The operation couldn’t be completed."
+        func session(transcript: Bool = false, nothingSaid: Bool = false, log: String? = nil) -> Session {
+            var s = Session(
+                dir: URL(fileURLWithPath: "/tmp/2026.11.04-1100"), started: nil, duration: 600, meeting: nil,
+                hasTranscript: transcript, hasSummary: false, hasSpeakers: false)
+            s.nothingSaid = nothingSaid
+            s.logTail = log
+            return s
+        }
+        typealias M = SessionMark
+        let cases: [(Session, SessionActivity, Bool, Bool, M?, String)] = [
+            (session(log: failedLog), .idle, true, true, .failed, "a failed run"),
+            (session(), .idle, false, true, .needsModel, "no speech model"),
+            (session(log: failedLog), .idle, false, true, .needsModel, "no model wins over an old failure"),
+            (session(), .idle, true, true, .notTranscribed, "idle and never queued"),
+            (session(), .idle, true, false, .audioOnly, "transcription switched off"),
+            (session(transcript: true, nothingSaid: true), .idle, true, true, .nothingSaid, "nothing said"),
+            (session(transcript: true), .idle, true, true, nil, "transcribed"),
+            (session(log: failedLog), .queued, true, true, nil, "queued: the activity speaks, not a mark"),
+            (session(), .transcribing, false, true, nil, "transcribing"),
+        ]
+        for (s, activity, ready, on, expected, what) in cases {
+            c.expect(s.mark(activity: activity, modelsReady: ready, transcriptionOn: on), expected, "mark: \(what)")
+        }
+        c.expect([M.failed, .needsModel, .notTranscribed, .nothingSaid, .audioOnly].map(\.label),
+            ["Failed", "Needs speech model", "Not transcribed", "Nothing said", "Not transcribed"],
+            "row labels, sentence-cased")
+        c.expect([M.failed, .needsModel, .notTranscribed, .nothingSaid, .audioOnly].map(\.needsAttention),
+            [true, true, true, true, false], "Needs Attention keeps all but audio kept on purpose")
+        c.expect(session(log: failedLog).rowSubtitle(activity: .idle, mark: .failed), "10m · Failed",
+            "row: duration, then Failed")
+        c.expect(session().rowSubtitle(activity: .queued, mark: .failed), "10m · Queued",
+            "row: what the app is doing wins over the mark")
+    }
+
+    /// Item 3: the reason a run failed, from transcribe.log, in words.
+    private func failureReasons(_ c: Checks) {
+        let reason = SessionStore.NoTranscript.failureReason
+        let stamp = "2026-11-04T16:21:00Z transcription failed: "
+        c.expect(reason(stamp + "The operation couldn’t be completed."), "The operation couldn’t be completed.",
+            "a sentence is kept, without the timestamp")
+        c.expect(reason(stamp + "Error Domain=NSCocoaErrorDomain Code=513 \"You don’t have permission to save the file.\" UserInfo={NSFilePath=/x}"),
+            "You don’t have permission to save the file.", "NSError: its sentence, not its domain and code")
+        c.expect(reason(stamp + "can't parse /Users/x/Recordings/2026.11.04-1100/meta.json"),
+            "The file that lists the recording’s tracks (meta.json) could not be read.", "an unreadable meta.json, in words")
+        c.expect(reason(stamp + "unreadable or empty audio mic.caf"), "Unreadable or empty audio mic.caf.",
+            "a lowercase description: capitalised and finished")
+        c.expect(reason(stamp + "notPrepared"), nil, "an enum case is not words")
+        c.expect(reason(stamp + "unreadable(file:///x/mic.caf)"), nil, "nor is one with its payload")
+        c.expect(reason(stamp + "Error Domain=NSOSStatusErrorDomain Code=-50 \"(null)\""), nil, "nor “(null)”")
+        c.expect(reason("2026-11-04T16:21:00Z done — 12 segments"), nil, "a line that is not a failure has no reason")
+        c.expect(reason(nil), nil, "no log, no reason")
+    }
+
+    /// Contract 1: where a summary was written, from `ranOn`, and where one
+    /// would be from the configured engine.
+    private func summaryProvenance(_ c: Checks) {
+        c.expect(SessionStore.provenance(engine: "Apple on-device model", ranOn: nil),
+            "Local summary · Apple on-device model", "written here: Local summary")
+        c.expect(SessionStore.provenance(engine: "oMLX (qwen)", ranOn: "studio.local"),
+            "Written on studio.local · oMLX (qwen)", "written elsewhere: says where")
+        c.expect(SessionStore.provenance(engine: "", ranOn: "studio.local"), "Written on studio.local",
+            "no engine name: just where")
+        let studio = URL(string: "https://studio.local:8000")!
+        c.expect(SessionStore.summaryHost(choice: nil, host: studio), "studio.local", "a remote oMLX is elsewhere")
+        c.expect(SessionStore.summaryHost(choice: "qwen", host: URL(string: "http://127.0.0.1:8000")!), nil,
+            "loopback oMLX is this Mac")
+        c.expect(SessionStore.summaryHost(choice: Summarizer.appleChoice, host: studio), nil,
+            "Apple pinned: this Mac, wherever oMLX is")
+        let here = MainActor.assumeIsolated { SummarySettingsNotes.automatic(elsewhere: nil) }
+        let there = MainActor.assumeIsolated { SummarySettingsNotes.automatic(elsewhere: "studio.local") }
+        c.expect(here.contains("on this Mac"), true, "Settings: automatic summaries on this Mac, said so")
+        c.expect(there.contains("studio.local") && !there.contains("on this Mac"), true,
+            "Settings: on a remote server, named, and no claim about this Mac")
+    }
+
+    /// Contract 2: a failed summary's reason, with Try Again, where the
+    /// plan used to promise one.
+    private func summaryEmptyStates(_ c: Checks) {
+        func state(transcript: Bool = true, pro: Bool = true, noEngine: Bool = false, failure: String? = nil)
+            -> SummaryEmptyState
+        {
+            SummaryEmptyState(
+                hasTranscript: transcript, nothingSaid: false, allowsPro: pro, noEngine: noEngine,
+                lastFailure: failure, plan: "Apple on-device model will write it.")
+        }
+        let failed = state(failure: "The model’s reply could not be read.")
+        c.expect(failed.message, "The model’s reply could not be read.", "a failed summary: its reason, not the plan")
+        c.expect(failed.action, .tryAgain, "with Try Again")
+        c.expect(failed.title, "Summary Not Written", "titled as what happened")
+        c.expect(state(noEngine: true, failure: "No model.").action, .openSettings,
+            "failed with no engine: the way to one, not a retry that fails")
+        c.expect(state().action, .generate, "no failure: Generate")
+        c.expect(state().message, "Apple on-device model will write it.", "and the plan")
+        c.expect(state(pro: false, failure: "x").action, .buyPro, "free: Pro first, whatever failed")
+        c.expect(state(transcript: false).action, .none, "no transcript: nothing to offer")
+    }
+
+    /// Item 11: transcript and summary lines measured at 23 pt for 15 pt
+    /// text (art direction §3), and in proportion at the other sizes.
+    private func lineHeights(_ c: Checks) {
+        let measured: [(CGFloat, CGFloat)] = MainActor.assumeIsolated {
+            ReadingSize.sizes.map { ($0, Self.measuredLine($0)) }
+        }
+        for (size, line) in measured {
+            c.expect(abs(line - ReadingSize.lineHeight(size)) < 0.5, true,
+                "\(Int(size)) pt reading text: lines measure " + String(format: "%.2f", line)
+                    + " pt (wanted \(Int(ReadingSize.lineHeight(size))))")
+        }
+        c.expect(ReadingSize.lineHeight(15), 23, "15 pt text on 23 pt lines")
+    }
+
+    /// Baseline to baseline, as SwiftUI lays the reading text out: five
+    /// lines less one, over four.
+    @MainActor
+    private static func measuredLine(_ size: CGFloat) -> CGFloat {
+        func height(_ lines: Int) -> CGFloat {
+            let text = Array(repeating: "Line", count: lines).joined(separator: "\n")
+            return NSHostingView(rootView: Text(text).readingText(size).fixedSize()).fittingSize.height
+        }
+        return (height(5) - height(1)) / 4
+    }
+
+    /// Item 11: View › Bigger, Smaller and Actual Size step through 14, 15,
+    /// 17 and 19 pt, stop at the ends, and are remembered.
+    private func readingSizes(_ c: Checks) {
+        c.expect(ReadingSize.step(15, by: 1), 17, "Bigger from 15: 17")
+        c.expect(ReadingSize.step(17, by: 1), 19, "then 19")
+        c.expect(ReadingSize.step(19, by: 1), 19, "and stops at 19")
+        c.expect(ReadingSize.step(15, by: -1), 14, "Smaller from 15: 14")
+        c.expect(ReadingSize.step(14, by: -1), 14, "and stops at 14")
+        c.expect(ReadingSize.step(16, by: 1), 17, "an unknown size steps from the standard one")
+        guard let defaults = UserDefaults(suiteName: "meetfacts.selftest.\(UUID().uuidString)") else { return }
+        c.expect(ReadingSize.stored(defaults), 15, "nothing stored: 15 pt")
+        ReadingSize.store(19, defaults)
+        c.expect(ReadingSize.stored(defaults), 19, "remembered")
+        ReadingSize.store(30, defaults)
+        c.expect(ReadingSize.stored(defaults), 15, "a stored size off the list: back to 15")
+    }
+
+    /// Item 14: a transcript rewritten after it was searched is searched
+    /// again, not served from the cache.
+    private func searchCache(_ c: Checks) throws {
+        let dir = try scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func write(_ text: String, at date: Date) throws {
+            try Transcript(
+                engine: "test", model: "test", created_at: "now",
+                segments: [.init(speaker: "me", start_ms: 0, end_ms: 900, text: text)]
+            ).write(to: dir)
+            try FileManager.default.setAttributes(
+                [.modificationDate: date], ofItemAtPath: dir.appendingPathComponent("transcript.json").path)
+        }
+        try write("Quarterly numbers", at: Date().addingTimeInterval(-60))
+        let session = SessionStore.load(dir: dir)
+        let search = TranscriptSearch()
+        let before = try runBlocking { await search.hits(for: "quarterly", in: [session]) }
+        try write("Board minutes", at: Date())
+        let stale = try runBlocking { await search.hits(for: "quarterly", in: [session]) }
+        let fresh = try runBlocking { await search.hits(for: "board", in: [session]) }
+        c.expect(before[session.id], 1, "search: found in the transcript")
+        c.expect(stale[session.id], nil, "search: a corrected transcript no longer matches the old words")
+        c.expect(fresh[session.id], 1, "search: and matches the new ones")
+    }
+
+    /// Items 9 and 12: the gear and ⌘, reopen the last pane; a pane is as
+    /// tall as its content, up to the screen.
+    private func settingsPanes(_ c: Checks) {
+        let key = "meetfacts.settings.pane"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        UserDefaults.standard.set(SettingsSheet.Tab.models.rawValue, forKey: key)
+        let reopened = MainActor.assumeIsolated { SettingsWindowController.reopening(nil) }
+        let asked = MainActor.assumeIsolated { SettingsWindowController.reopening(.licence) }
+        c.expect(reopened, .models, "gear and ⌘,: the pane last open (Models), not General")
+        c.expect(asked, .licence, "a deep link still opens the pane it names")
+        UserDefaults.standard.removeObject(forKey: key)
+        c.expect(MainActor.assumeIsolated { SettingsWindowController.reopening(nil) }, .general,
+            "first time: General")
+
+        let height = { (content: CGFloat) in MainActor.assumeIsolated { SettingsSheet.height(for: content, screen: 900) } }
+        c.expect(height(412), 412, "a short pane: its own height")
+        c.expect(height(1180), 760, "the long one: as tall as the screen allows, then it scrolls")
+        c.expect(height(0), 560, "not measured yet: the old height, never a sliver")
+        let spoken = MainActor.assumeIsolated {
+            [18_000, 40_000, 48_000, 80_000, 200_000].map(SummarySettingsNotes.spokenLength)
+        }
+        c.expect(spoken, [
+            "about 20 minutes of talk", "about 45 minutes of talk", "about 55 minutes of talk",
+            "about 1½ hours of talk", "about 3½ hours of talk",
+        ], "long meetings: characters said as time")
+    }
+
+    /// Item 7: onboarding is a regular app while open, and hands the policy
+    /// back — unless the library or Settings still needs it.
+    private func onboardingPolicy(_ c: Checks) {
+        typealias W = OnboardingWindow
+        c.expect(W.policyAfterClosing(previous: .accessory, othersOpen: false), .accessory,
+            "onboarding closed: back to a menu-bar agent")
+        c.expect(W.policyAfterClosing(previous: .accessory, othersOpen: true), .regular,
+            "the library opened meanwhile: it keeps its Dock tile")
+        c.expect(W.policyAfterClosing(previous: .regular, othersOpen: false), .regular,
+            "regular before, regular after")
+        let verdicts = [
+            OnboardingSoundCheck.verdict(micPeak: 0, systemPeak: 0, micFailure: "Not granted", systemFailure: nil),
+            OnboardingSoundCheck.verdict(micPeak: 0.1, systemPeak: 0.5, micFailure: nil, systemFailure: nil),
+        ]
+        c.expect(verdicts.allSatisfy { $0.text.contains("Microphone in the M menu") && !$0.text.contains("Sound Check") },
+            true, "a microphone problem points at the menu's Microphone item, not Sound Check")
+    }
+
+    /// Item 8: each live meter bar is named after its row, with its level.
+    private func meterAccessibility(_ c: Checks) {
+        let (named, value, silent) = MainActor.assumeIsolated {
+            let meter = SoundCheckView(rows: 2)
+            meter.setLabel("Microphone · MacBook Pro Microphone", row: 0)
+            meter.setLabel("System audio", row: 1)
+            meter.setLevel(0.1, row: 0)
+            return (
+                [meter.accessibility(row: 0).label, meter.accessibility(row: 1).label],
+                meter.accessibility(row: 0).value, meter.accessibility(row: 1).value)
+        }
+        c.expect(named, ["Microphone · MacBook Pro Microphone", "System audio"], "VoiceOver: each bar has its row's name")
+        c.expect(value, "67 percent", "VoiceOver: and its level in words")
+        c.expect(silent, "silent", "a bar with nothing on it says so")
     }
 }
