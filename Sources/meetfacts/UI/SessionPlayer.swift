@@ -282,8 +282,32 @@ struct PlayerBar: View {
             }
         )
         .tint(Studio.accentInk)
-        .accessibilityLabel("Position")
-        .accessibilityValue(Format.clock(Int(player.time * 1000)))
+        // To VoiceOver, a slider of SwiftUI's own that steps as the skip
+        // buttons do. AppKit's, underneath, increments by a tenth of the
+        // range — on an hour, six minutes a step — and takes no
+        // adjustable action.
+        .accessibilityRepresentation {
+            Slider(
+                value: Binding(get: { player.time }, set: { player.seek(to: $0) }),
+                in: 0...max(player.duration, 0.01), step: Self.step)
+                .accessibilityLabel("Position")
+                .accessibilityValue(Self.position(player.time, of: player.duration))
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: player.skip(Self.step)
+                    case .decrement: player.skip(-Self.step)
+                    @unknown default: break
+                    }
+                }
+        }
+    }
+
+    /// One VoiceOver increment of the scrubber, in seconds.
+    nonisolated static let step: TimeInterval = 15
+
+    /// "0:18 of 1:00": where, and out of how long.
+    nonisolated static func position(_ time: TimeInterval, of duration: TimeInterval) -> String {
+        "\(Format.clock(Int(time * 1000))) of \(Format.clock(Int(duration * 1000)))"
     }
 
     private var elapsed: some View {
