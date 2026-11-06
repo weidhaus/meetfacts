@@ -613,6 +613,10 @@ final class AppController {
     private var lastCallCheck: TimeInterval = 0
     /// The session behind "Transcription failed", for the menu's Retry.
     private var failedTranscription: URL?
+    /// The transcription queue's sessions as it last reported them, keyed by
+    /// `TranscriptionCoordinator.key`: the coordinator is an actor, and the
+    /// window asks synchronously, on the main actor.
+    private var jobs: [String: SessionActivity] = [:]
 
     init(root: URL) {
         self.root = root
@@ -622,6 +626,10 @@ final class AppController {
         // finalized either way rather than cut off by a terminate.
         SessionsWindowController.shared.onQuit = { [weak self] in self?.shutdown() }
         SessionsWindowController.shared.onRetryTranscription = { [weak self] in self?.retryTranscription($0) }
+        SessionsWindowController.shared.activity = { [weak self] dir in
+            guard let self else { return .idle }
+            return Self.activity(of: dir, recording: self.session?.dir, jobs: self.jobs)
+        }
         menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
         // An install in Settings › Models transcribes what was waiting for
         // it now, rather than at the next launch.
@@ -726,6 +734,11 @@ final class AppController {
                     self?.showTranscription(status)
                 }
             }
+            // The main queue rather than a Task: it runs in order, so an older
+            // snapshot can never land after a newer one.
+            await transcription.setActivityHandler { snapshot in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.jobsChanged(snapshot) } }
+            }
             await transcription.resumePending(root: root)
         }
         applyVoiceNotes()
@@ -763,6 +776,25 @@ final class AppController {
     /// news now whatever window is open.
     static func holdsAlert(_ id: String, onboarding: Bool, undecided: Bool) -> Bool {
         undecided || (onboarding && !id.hasPrefix("rec."))
+    }
+
+    /// What the app is doing with session folder `dir` (`SessionActivity`):
+    /// recording wins, then whatever the transcription queue said.
+    nonisolated static func activity(of dir: URL, recording: URL?, jobs: [String: SessionActivity]) -> SessionActivity {
+        let key = TranscriptionCoordinator.key(dir)
+        if let recording, TranscriptionCoordinator.key(recording) == key { return .recording }
+        return jobs[key] ?? .idle
+    }
+
+    private func jobsChanged(_ snapshot: [String: SessionActivity]) {
+        guard snapshot != jobs else { return }
+        jobs = snapshot
+        activityChanged()
+    }
+
+    /// Tell the window a session's `SessionActivity` changed.
+    private func activityChanged() {
+        NotificationCenter.default.post(name: .sessionActivityChanged, object: nil)
     }
 
     /// The welcome window is open. Onboarding.swift keeps its window private,
@@ -1031,6 +1063,7 @@ final class AppController {
                     callAppCapturing: false, micFault: false)
                 self.lastCallCheck = 0
                 self.menuBar.update(recording: true, elapsed: "0:00", title: self.recordingTitle)
+                self.activityChanged()
                 self.consent.recordingStarted()
                 self.ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
                     [weak self] _ in
@@ -1063,6 +1096,7 @@ final class AppController {
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
         ))
         self.session = nil
+        activityChanged()
         recordingTitle = nil
         health.clearAll("rec.")
         longRecordingNoted = false

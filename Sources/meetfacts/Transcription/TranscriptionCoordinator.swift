@@ -54,9 +54,38 @@ actor TranscriptionCoordinator {
     private var lastFailure: (session: URL?, title: String)?
     private var lastFailureWasModels = false
     private var statusHandler: (@Sendable (Status) -> Void)?
+    /// The job in `current` has its transcript and is being summarized.
+    private var summarizing = false
+    private var activityHandler: (@Sendable ([String: SessionActivity]) -> Void)?
 
     func setStatusHandler(_ handler: @escaping @Sendable (Status) -> Void) {
         statusHandler = handler
+    }
+
+    /// Told every session's `SessionActivity` in this queue, keyed by
+    /// `key(_:)`, each time any of them changes, for the window to show.
+    func setActivityHandler(_ handler: @escaping @Sendable ([String: SessionActivity]) -> Void) {
+        activityHandler = handler
+        publishActivity()
+    }
+
+    /// What the queue is doing with each session, from what it holds: the
+    /// waiting ones queued, the current one transcribing or summarizing.
+    /// Sessions only; a voice note has no row in the window.
+    static func activity(queued: [URL], current: URL?, summarizing: Bool) -> [String: SessionActivity] {
+        var out: [String: SessionActivity] = [:]
+        for dir in queued { out[key(dir)] = .queued }
+        if let current { out[key(current)] = summarizing ? .summarizing : .transcribing }
+        return out
+    }
+
+    /// One spelling per session folder, however its URL was built (`samePath`).
+    static func key(_ dir: URL) -> String { dir.standardizedFileURL.path }
+
+    private func publishActivity() {
+        let queued = queue.compactMap { if case .session(let dir) = $0 { dir } else { nil } }
+        let now: URL? = if case .session(let dir)? = current { dir } else { nil }
+        activityHandler?(Self.activity(queued: queued, current: now, summarizing: summarizing))
     }
 
     /// Queue a finished session. With transcription disabled in config, the
@@ -69,6 +98,7 @@ actor TranscriptionCoordinator {
         // A Retry pressed twice, or for a session already waiting, queues it once.
         guard !queue.contains(.session(sessionDir)), current != .session(sessionDir) else { return }
         queue.append(.session(sessionDir))
+        publishActivity()
         drainIfIdle()
     }
 
@@ -115,6 +145,7 @@ actor TranscriptionCoordinator {
             FileHandle.standardError.write(Data(
                 "resuming \(pending.count) untranscribed session(s)\n".utf8
             ))
+            publishActivity()
         }
         drainIfIdle()
     }
@@ -172,7 +203,12 @@ actor TranscriptionCoordinator {
     private func summarizeIfEnabled(_ dir: URL) async {
         // Summarizer refuses without a licence anyway; stopping here keeps a
         // predictable failure out of every transcript's log.
-        guard Config.summaryEnabled(), LicenceStore.allowsPro else { return }
+        guard ProFeature.autoSummary.isActive() else { return }
+        summarizing = true
+        publishActivity()
+        // Said by the job's end, a moment later: published here, it would
+        // flash "transcribing" between the summary and idle.
+        defer { summarizing = false }
         do {
             let summary = try await Summarizer.summarize(session: dir)
             log(dir, "summarized with \(summary.engine)")
@@ -195,7 +231,11 @@ actor TranscriptionCoordinator {
         while !queue.isEmpty {
             let job = queue.removeFirst()
             current = job
-            defer { current = nil }
+            publishActivity()
+            defer {
+                current = nil
+                publishActivity()
+            }
             let dir: URL
             switch job {
             case .session(let session):
