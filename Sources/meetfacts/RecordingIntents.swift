@@ -5,6 +5,11 @@ import Foundation
 /// Control and a keyboard shortcut given to either in Shortcuts. They press
 /// the menu's button (`AppController.toggle`), consent step included, and
 /// only in the running app; nothing else starts a recording.
+///
+/// Meetfacts not running, with the LaunchAgent installed: the copy macOS
+/// launches for the intent hands over to the agent and exits before
+/// `perform` (`Updater.shouldHandOff`), so the intent fails and only the
+/// agent starts, a couple of seconds later. Running it again then works.
 struct StartRecordingIntent: AppIntent {
     static let title: LocalizedStringResource = "Start Recording"
     static let description = IntentDescription(
