@@ -584,7 +584,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func settingsClicked() {
-        SessionsWindowController.shared.show(settings: true)
+        SessionsWindowController.shared.show(settings: true, tab: SessionsWindowController.shared.settings.lastTab)
     }
 
     @objc private func quitClicked() { onQuit?() }

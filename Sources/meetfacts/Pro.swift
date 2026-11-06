@@ -35,7 +35,7 @@ enum ProFeature: String, CaseIterable, Identifiable {
         case .autoName:
             return "Sessions named after what was discussed, not the date."
         case .calendar:
-            return "The meeting's title and the people in it, from your calendar."
+            return "The meeting’s title and the people in it, from your calendar."
         case .meetingAlerts:
             // Deliberately not "recording starts on its own": it does not.
             // meetfacts notices and offers; the press is still yours. Saying
