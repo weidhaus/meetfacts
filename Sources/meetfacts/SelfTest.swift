@@ -66,6 +66,8 @@ struct SelfTest: ParsableCommand {
             ("soundCheck", soundCheck),
             ("micRestart", micRestart),
             ("health", health),
+            ("uxShell", uxShell),
+            ("uxWindow", uxWindow),
             ("summaryParsing", summaryParsing),
             ("meetingDetection", meetingDetection),
             ("audioProcesses", audioProcesses),

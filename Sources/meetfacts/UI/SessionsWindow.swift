@@ -39,6 +39,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         onClose?()
     }
 
+    /// Open the window on one session, by its folder name — a notification's
+    /// default action lands here. Selecting it is the window's job.
+    func show(session: String) {
+        show()
+    }
+
     /// Open the window, optionally straight into Settings at `tab`.
     func show(settings: Bool = false, tab: SettingsSheet.Tab = .general) {
         if let window {
