@@ -9,8 +9,9 @@ import Foundation
 /// working source always has. A quiet room is not this, and neither is a
 /// listener who says nothing for a minute.
 enum OneSideMissing {
-    /// A system track that has never carried signal in a call: almost always
-    /// the Screen & System Audio Recording permission, so said within a minute.
+    /// A system track that has never carried signal in a call, on a Mac that
+    /// has never recorded system audio: almost always the Screen & System
+    /// Audio Recording permission, so said within a minute.
     static let neverHeardLimit: TimeInterval = 60
     /// A system track that carried signal and went quiet may only mean the
     /// others are muted, so it waits three minutes — and is never said while
@@ -34,6 +35,9 @@ enum OneSideMissing {
         var systemStalled: TimeInterval = 0
         /// The system track carried signal earlier in this recording.
         var systemHeard = false
+        /// Some recording on this Mac has carried system audio, so the
+        /// permission was granted and silence is more likely a lobby.
+        var workedOnThisMac = false
         var micSound: TimeInterval = 0
         /// The microphone's sound seconds when the system track last carried signal.
         var micSoundAtSystemSignal: TimeInterval = 0
@@ -46,7 +50,10 @@ enum OneSideMissing {
     static func them(_ f: Facts) -> Bool {
         guard let since = f.callSince, f.systemStalled < MicRecorder.stallLimit else { return false }
         let quiet = min(f.systemSilentFor, f.now - since)
-        guard f.systemHeard else { return quiet > neverHeardLimit }
+        // Once system audio has worked here, a never-heard track is a lobby
+        // or a call nobody has spoken in yet more often than a permission,
+        // so it waits as long as a track that went quiet.
+        guard f.systemHeard || f.workedOnThisMac else { return quiet > neverHeardLimit }
         // Both marks are sound totals, which only grow: the larger is the later.
         let talked = f.micSound - max(f.micSoundAtCall, f.micSoundAtSystemSignal)
         return quiet > wentQuietLimit && talked / max(quiet, 1) < talkingShare

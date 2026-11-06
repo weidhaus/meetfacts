@@ -1432,6 +1432,7 @@ final class AppController {
         oneSide.systemSilentFor = systemZeros
         oneSide.systemStalled = systemStalled
         oneSide.systemHeard = heard
+        oneSide.workedOnThisMac = OneSideMissing.systemAudioWorked
         oneSide.micSound = session.micSoundSeconds
         if systemZeros < 1 { oneSide.micSoundAtSystemSignal = oneSide.micSound }
         if OneSideMissing.them(oneSide) {

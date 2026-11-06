@@ -401,12 +401,16 @@ extension SelfTest {
         /// A call on since `call` s ago; the system track silent `silent` s;
         /// the mic talking for `talked` s of the quiet.
         func them(_ silent: TimeInterval, heard: Bool = false, talked: TimeInterval = 0, call: TimeInterval? = 3_600,
-                  stalled: TimeInterval = 0) -> Bool {
+                  stalled: TimeInterval = 0, worked: Bool = false) -> Bool {
             let now: TimeInterval = 10_000
             return OneSideMissing.them(.init(
                 now: now, callSince: call.map { now - $0 }, micSoundAtCall: 0, systemSilentFor: silent,
-                systemStalled: stalled, systemHeard: heard, micSound: 500 + talked, micSoundAtSystemSignal: 500))
+                systemStalled: stalled, systemHeard: heard, workedOnThisMac: worked,
+                micSound: 500 + talked, micSoundAtSystemSignal: 500))
         }
+        c.expect([them(61, worked: true), them(181, worked: true), them(200, talked: 100, worked: true)],
+                 [false, true, false],
+                 "one side: never heard, but system audio has worked here — a lobby waits 3 min, never while you talk")
         c.expect([them(59), them(61)], [false, true],
                  "one side: never heard in a call — said after a minute, not before (the permission)")
         c.expect([them(125, call: 5), them(125, call: 59), them(125, call: 61)], [false, false, true],
