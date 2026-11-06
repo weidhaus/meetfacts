@@ -40,11 +40,11 @@ struct ModelList: View {
             explainer
             VStack(spacing: 0) {
                 automaticRow
-                Divider().overlay(Studio.lineSubtle)
+                Rule()
                 appleRow
                 if serverRunning {
                     ForEach(served, id: \.self) { model in
-                        Divider().overlay(Studio.lineSubtle)
+                        Rule()
                         row(model)
                     }
                 }
@@ -79,7 +79,7 @@ struct ModelList: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Studio.textSecondary)
             Text(onThisMac
-                ? "Summaries are written on this Mac, and the transcript stays here. Once the weights are downloaded, summarizing needs no account and no internet connection. This machine has \(Hardware.ramLabel)."
+                ? "Summaries are written on this Mac, and the transcript stays here. Once a model is on this Mac, summarizing needs no account and no internet connection. This machine has \(Hardware.ramLabel)."
                 : "Summaries are written by the oMLX server you named below, not on this Mac: the transcript text, the meeting title and the attendees' names are sent to it. Meetfacts cannot tell where that server is or who runs it.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
@@ -94,8 +94,8 @@ struct ModelList: View {
         let ready = serverRunning && !served.isEmpty
         DisclosureGroup(isExpanded: $showingSetup) {
             VStack(alignment: .leading, spacing: Studio.Space.s) {
-                step(1, "Apple's on-device model is built into macOS. It needs nothing installed, and it is what Meetfacts uses unless you choose otherwise.")
-                step(2, "A larger model reads more of a long meeting at once. Those run under oMLX, an inference server for Apple Silicon that keeps model weights on your disk and answers Meetfacts over loopback — it is not a service and it has no account.")
+                step(1, "Apple’s on-device model is built into macOS. It needs nothing installed, and it is what Meetfacts uses unless you choose otherwise.")
+                step(2, "A larger model reads more of a long meeting at once. Those run under oMLX, an app for Apple Silicon that keeps the models on your disk and answers Meetfacts on this Mac — it is not a service and it has no account.")
                 step(3, "Install oMLX, start it, and add a model from its dashboard. Meetfacts lists whatever it is serving. After that summarizing works with the Wi-Fi off.")
                 HStack(spacing: Studio.Space.s) {
                     Button("Get oMLX") {
@@ -136,7 +136,7 @@ struct ModelList: View {
         HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
             VStack(alignment: .leading, spacing: 3) {
                 label("Automatic", chosen: chosen == nil)
-                Text("Apple's on-device model when it is available, otherwise whatever oMLX is serving.")
+                Text("Apple’s on-device model when it is available, otherwise whatever oMLX is serving.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -224,7 +224,7 @@ struct ModelList: View {
                 Spacer(minLength: 0)
             }
         } else {
-            Text("Using the API key from oMLX's own settings.")
+            Text("Using the API key from oMLX’s own settings.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
         }
@@ -313,7 +313,7 @@ struct ModelList: View {
             failure = nil
             Task { await refresh() }
         } catch {
-            failure = "\(error.localizedDescription)"
+            failure = "Meetfacts could not save the server address, so it is still \(host.host() ?? "the one before"). Try again."
         }
     }
 
@@ -327,7 +327,7 @@ struct ModelList: View {
             failure = nil
             Task { await refresh() }
         } catch {
-            failure = "\(error.localizedDescription)"
+            failure = "Meetfacts could not save that choice, so nothing changed. Try again."
         }
     }
 
@@ -341,7 +341,7 @@ struct ModelList: View {
             chosen = model
             failure = nil
         } catch {
-            failure = "\(error.localizedDescription)"
+            failure = "Meetfacts could not save the model choice, so the one marked In use still writes the summaries. Try again."
         }
     }
 
