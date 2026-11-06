@@ -9,11 +9,16 @@ import Foundation
 /// notification, and a push to the phone when `alerts_ntfy_url` is set — by
 /// one policy, the same as holdfn's:
 ///
-/// - It alerts when raised, unless `deferring` says not now (the welcome
-///   window is up, or macOS has not yet asked about notifications). Then it
-///   alerts once that ends, if it is still there.
-/// - A problem that cleared under ten minutes ago comes back quietly: menu
-///   and mark, no alert. A flapping headset is one alarm, not one a minute.
+/// - It alerts when raised, unless `deferring` says not now for that id (the
+///   welcome window is up, which never holds a recording's own problems, or
+///   macOS has not yet asked about notifications). Then it alerts once that
+///   ends, if it is still there.
+/// - It comes back quietly — menu and mark, no alert — only within ten
+///   minutes of an occurrence that was announced and whose end was not: a
+///   short flap is one alarm. After a "resolved", or after an occurrence
+///   nobody was told of, its return is news.
+/// - A quiet return that lasts a minute is announced after all: it is no
+///   longer a flap, and the user's last word must not stay "all clear".
 /// - "Resolved" is said only for a problem that was announced and lasted a
 ///   minute; one that came and went in seconds was never worth a second banner.
 @MainActor
@@ -60,13 +65,18 @@ final class Health {
     /// menu lists them in this order and the mark names the first.
     private(set) var problems: [Problem] = []
     var onChange: (() -> Void)?
-    /// When each id last cleared, for the cooldown.
+    /// When each id's last occurrence cleared, kept only while its return
+    /// would be quiet: it was announced and its end was not.
     private var cleared: [String: Date] = [:]
-    private let deferring: () -> Bool
+    /// Whether to hold back the alert for this problem id now.
+    private let deferring: (_ id: String) -> Bool
     private let now: () -> Date
     private let post: (Alert) -> Void
 
-    init(deferring: @escaping () -> Bool, now: @escaping () -> Date = Date.init, post: @escaping (Alert) -> Void) {
+    init(
+        deferring: @escaping (_ id: String) -> Bool, now: @escaping () -> Date = Date.init,
+        post: @escaping (Alert) -> Void
+    ) {
         self.deferring = deferring
         self.now = now
         self.post = post
@@ -74,7 +84,7 @@ final class Health {
 
     /// Alerts as (title, body, urgent), never deferred.
     convenience init(alert: @escaping (String, String, Bool) -> Void) {
-        self.init(deferring: { false }) { alert($0.title, $0.body, $0.urgent) }
+        self.init(deferring: { _ in false }) { alert($0.title, $0.body, $0.urgent) }
     }
 
     /// Raise `id`, or update what it says without alerting again.
@@ -91,7 +101,7 @@ final class Health {
             problem.quiet = cleared[id].map { at.timeIntervalSince($0) < Self.cooldown } ?? false
             FileHandle.standardError.write(Data(
                 "\(Self.stamp(at)) problem: \(text)\(problem.quiet ? " (again, quietly)" : "")\n".utf8))
-            if !problem.quiet, !deferring() { announce(&problem) }
+            if !problem.quiet, !deferring(id) { announce(&problem) }
             let slot = problems.firstIndex { $0.severity > problem.severity } ?? problems.endIndex
             problems.insert(problem, at: slot)
         }
@@ -103,9 +113,11 @@ final class Health {
     func clear(_ id: String, resolved: String? = nil) {
         guard let gone = drop(id) else { return }
         let at = now()
-        cleared[id] = at
         if let resolved, gone.announced, at.timeIntervalSince(gone.raisedAt) >= Self.resolvedAfter {
             post(Alert(title: "Meetfacts — \(resolved)", body: "Was: \(gone.text)", urgent: false, link: nil))
+            cleared[id] = nil
+        } else {
+            cleared[id] = gone.announced ? at : nil
         }
         onChange?()
     }
@@ -113,16 +125,19 @@ final class Health {
     /// Drop every problem under `prefix` silently — a recording's own, once it
     /// stops. Not a recovery, so no cooldown: the next recording's trouble is news.
     func clearAll(_ prefix: String) {
+        cleared = cleared.filter { !$0.key.hasPrefix(prefix) }
         let ids = problems.map(\.id).filter { $0.hasPrefix(prefix) }
         guard !ids.isEmpty else { return }
         for id in ids { drop(id) }
         onChange?()
     }
 
-    /// The deferral ended: alert what was held back and is still here.
+    /// On the minute timer and when a deferral ends: alert what was held back
+    /// and is still here, and a quiet return that has outlasted a flap.
     func releaseDeferred() {
-        guard !deferring() else { return }
-        for i in problems.indices where !problems[i].announced && !problems[i].quiet {
+        let at = now()
+        for i in problems.indices where !problems[i].announced && !deferring(problems[i].id) {
+            guard !problems[i].quiet || at.timeIntervalSince(problems[i].raisedAt) >= Self.resolvedAfter else { continue }
             announce(&problems[i])
         }
     }
@@ -162,9 +177,12 @@ enum AppLink {
 
 /// A notification on the Mac and, when `alerts_ntfy_url` is configured, a
 /// push to the phone — for the moments the user is not looking at the Mac.
-/// `userInfo` says what clicking the notification opens (`Notifications.sessionKey`, `.linkKey`).
-func alertUser(title: String, body: String, urgent: Bool = true, userInfo: [String: String] = [:]) {
-    notifyUser(title: title, body: body, userInfo: userInfo)
+/// `category`, `id` and `userInfo` as for `notifyUser`; the push carries the words only.
+func alertUser(
+    title: String, body: String, urgent: Bool = true, category: String? = nil, id: String? = nil,
+    userInfo: [String: String] = [:]
+) {
+    notifyUser(title: title, body: body, category: category, id: id, userInfo: userInfo)
     Push.send(title: title, body: body, urgent: urgent)
 }
 

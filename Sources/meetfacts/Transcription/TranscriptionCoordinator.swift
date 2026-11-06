@@ -30,6 +30,19 @@ actor TranscriptionCoordinator {
     private enum Job: Equatable {
         case session(URL)
         case voiceNote(URL)
+
+        /// By path, so a folder rebuilt from its name (a notification's
+        /// Retry) matches the same folder listed with a trailing slash.
+        static func == (a: Job, b: Job) -> Bool {
+            switch (a, b) {
+            case let (.session(x), .session(y)), let (.voiceNote(x), .voiceNote(y)): samePath(x, y)
+            default: false
+            }
+        }
+    }
+
+    static func samePath(_ a: URL, _ b: URL) -> Bool {
+        a.standardizedFileURL.path == b.standardizedFileURL.path
     }
 
     private var queue: [Job] = []

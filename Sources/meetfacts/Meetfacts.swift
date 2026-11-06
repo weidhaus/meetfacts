@@ -589,9 +589,12 @@ final class AppController {
     /// The meter opened its own devices, so closing it must close them.
     private var soundCheckOwnsDevices = false
     /// Everything currently wrong, and the one way the user hears of it. Held
-    /// back while the welcome window is up or macOS has not yet asked about
-    /// notifications, and sent once either ends (`Health`).
-    private let health = Health(deferring: { AppController.onboardingVisible() || Notifications.isUndecided }) {
+    /// back while macOS has not yet asked about notifications (for a while at
+    /// most), and while the welcome window is up — except a recording's own
+    /// problems, which never wait for it — and sent once that ends (`Health`).
+    private let health = Health(deferring: { id in
+        AppController.holdsAlert(id, onboarding: AppController.onboardingVisible(), undecided: Notifications.isUndecided)
+    }) {
         alertUser(title: $0.title, body: $0.body, urgent: $0.urgent,
                   userInfo: $0.link.map { [Notifications.linkKey: $0] } ?? [:])
     }
@@ -605,7 +608,7 @@ final class AppController {
     /// running now: the meeting's title, else its date (`SessionStore`).
     private var recordingTitle: String?
     /// Auto-stop's view of the recording running now (`AutoStop`).
-    private var autoStop = AutoStop.Facts(now: 0, lastSound: 0, callAppSeen: false, callAppCapturing: false)
+    private var autoStop = AutoStop.Facts(now: 0, lastSound: 0, callAppCapturing: false, micFault: false)
     /// Asking Core Audio which apps hold the mic every second is waste; every five is plenty.
     private var lastCallCheck: TimeInterval = 0
     /// The session behind "Transcription failed", for the menu's Retry.
@@ -683,6 +686,9 @@ final class AppController {
         healthTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshProblem()
+                // Re-read here too, not only when the menu opens: notifications
+                // switched back on must carry the next alert.
+                Notifications.refresh()
                 self?.health.releaseDeferred()
                 self?.beat(clean: false)
             }
@@ -749,6 +755,14 @@ final class AppController {
         voiceNotes = watcher
         menuBar.acceptVoiceNoteDrops(into: folders)
         FileHandle.standardError.write(Data("voice notes · watching \(folders.inbox.path)\n".utf8))
+    }
+
+    /// Whether problem `id` waits to alert: while notification permission is
+    /// undecided (`Notifications.undecidedLimit` caps that), and while the
+    /// welcome window is up, unless it is a recording's own problem, which is
+    /// news now whatever window is open.
+    static func holdsAlert(_ id: String, onboarding: Bool, undecided: Bool) -> Bool {
+        undecided || (onboarding && !id.hasPrefix("rec."))
     }
 
     /// The welcome window is open. Onboarding.swift keeps its window private,
@@ -1014,7 +1028,7 @@ final class AppController {
                 self.recordingTitle = SessionStore.load(dir: newSession.dir).title
                 self.autoStop = AutoStop.Facts(
                     now: newSession.startedUptime, lastSound: newSession.startedUptime,
-                    callAppSeen: false, callAppCapturing: false)
+                    callAppCapturing: false, micFault: false)
                 self.lastCallCheck = 0
                 self.menuBar.update(recording: true, elapsed: "0:00", title: self.recordingTitle)
                 self.consent.recordingStarted()
@@ -1029,6 +1043,9 @@ final class AppController {
                 // A row in the menu until the next start succeeds, not only a
                 // banner that is gone in five seconds.
                 let why = RecordingSession.whyNotStarted(error)
+                // Dropped first, so a second failure in a row banners again
+                // instead of only rewording a row nobody is looking at.
+                self.health.clearAll("rec.start")
                 self.health.report("rec.start", "Recording didn’t start", detail: why.detail, settingsURL: why.link)
                 self.consent.close()
                 self.menuBar.update(recording: false, elapsed: nil)
@@ -1059,10 +1076,10 @@ final class AppController {
             alertUser(title: "Meetfacts — \(title) is incomplete", body: shortfalls.joined(separator: " "), userInfo: opens)
         }
         if automatically {
-            // Replaces the countdown, under the same id.
-            notifyUser(
+            // Replaces the countdown, under the same id; pushed like it.
+            alertUser(
                 title: "Meetfacts — Recording stopped", body: "The meeting seemed over. \(title) is saved.",
-                id: Notifications.AutoStop.id, userInfo: opens)
+                urgent: false, id: Notifications.AutoStop.id, userInfo: opens)
         } else if autoStop.promptedAt != nil {
             withdrawNotification(Notifications.AutoStop.id)
         }
@@ -1119,10 +1136,14 @@ final class AppController {
         let now = MicRecorder.uptime
         autoStop.now = now
         autoStop.lastSound = max(autoStop.lastSound, session.lastSoundUptime ?? 0)
+        // A muted headset sends zeros and a stalled mic nothing; both read as
+        // silence. watchRecording has just raised whichever applies.
+        autoStop.micFault = health.problems.contains { $0.id.hasPrefix("rec.mic.") }
         if now - lastCallCheck >= 5 {
             lastCallCheck = now
-            autoStop.callAppCapturing = !AudioProcesses.capturingBundleIDs().isDisjoint(with: MeetingDetector.callApps)
-            autoStop.callAppSeen = autoStop.callAppSeen || autoStop.callAppCapturing
+            let capturing = !AudioProcesses.capturingBundleIDs().isDisjoint(with: MeetingDetector.callApps)
+            if autoStop.callAppCapturing, !capturing { autoStop.callAppReleasedAt = now }
+            autoStop.callAppCapturing = capturing
         }
         switch AutoStop.decide(autoStop) {
         case .wait:
@@ -1130,9 +1151,12 @@ final class AppController {
         case .prompt:
             autoStop.promptedAt = now
             FileHandle.standardError.write(Data("\(Health.stamp()) auto-stop: the meeting seems over\n".utf8))
-            notifyUser(
+            // Pushed as well: with notifications off, the countdown would
+            // otherwise run out unseen.
+            alertUser(
                 title: "Meeting seems over — stopping in 60 s",
-                body: (autoStop.callAppSeen ? "The call has ended and nothing has been heard for 2 minutes."
+                body: (AutoStop.quietLimit(autoStop) == AutoStop.quietAfterCall
+                    ? "The call has ended and nothing has been heard for 2 minutes."
                     : "Nothing has been heard for 10 minutes.") + " Keep Recording if it’s still going.",
                 category: Notifications.AutoStop.category, id: Notifications.AutoStop.id,
                 userInfo: [Notifications.linkKey: AppLink.keepRecording])
