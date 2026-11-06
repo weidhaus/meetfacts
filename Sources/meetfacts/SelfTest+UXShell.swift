@@ -543,8 +543,14 @@ extension SelfTest {
             let session = try RecordingSession(root: root, consent: nil)
             let track = session.dir.appendingPathComponent("mic.caf")
             try writeLPCM(track)
+            let later = Date().addingTimeInterval(2 * TranscriptionCoordinator.liveWindow)
+            c.expect(TranscriptionCoordinator.isLive(session.dir, now: later), true,
+                     "live: a recording holds its folder locked from the moment it is made")
             session.sleptSeconds = 600
             session.stop(endedAt: session.startedAt.addingTimeInterval(1_000))
+            c.expect([TranscriptionCoordinator.isLive(session.dir, now: later),
+                      FileManager.default.fileExists(atPath: session.dir.appendingPathComponent(RecordingSession.liveMarker).path)],
+                     [false, false], "live: and lets go, marker and all, once meta.json is written")
             let written = meta(session.dir)
             c.expect(written?["compressed"] as? Bool, false,
                      "stop: meta.json is written at once, and says the tracks still want compressing")
@@ -622,13 +628,30 @@ extension SelfTest {
             c.expect(names(TranscriptionCoordinator.pending(in: root, recover: false, skipping: [stopped]).transcribe), [],
                      "resume: a skipped folder is never queued, meta.json or not")
 
-            let launch = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [live])
+            let fresh = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [live])
+            c.expect([names(fresh.live), names(fresh.transcribe)], [["2026.11.06-0900"], ["2026.11.06-1000"]],
+                     "resume at launch: a folder whose track was written within the minute is left as live, for now")
+            c.expect(isAAC(crashed.appendingPathComponent("mic.caf")) || meta(crashed) != nil, false,
+                     "resume at launch: and neither rebuilt nor compressed")
+            // Another copy's recording, as `meetfacts run` from a terminal holds it.
+            let other = try folder("2026.11.06-1600", [])
+            let held = RecordingSession.lockLive(other)
+            let later = Date().addingTimeInterval(2 * TranscriptionCoordinator.liveWindow)
+            let launch = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [live], now: later)
             c.expect(names(launch.transcribe), ["2026.11.06-0900", "2026.11.06-1000"],
                      "resume at launch: a crashed session is rebuilt and queued, oldest first")
             c.expect([isAAC(crashed.appendingPathComponent("mic.caf")), meta(crashed)?["compressed"] as? Bool == true],
                      [true, true], "resume at launch: and its tracks compressed, not left at a gigabyte an hour")
             c.expect(isAAC(live.appendingPathComponent("mic.caf")) || meta(live) != nil, false,
                      "resume at launch: a skipped folder is left exactly as it was")
+            c.expect([held >= 0, names(launch.live) == ["2026.11.06-1600"],
+                      isAAC(other.appendingPathComponent("mic.caf")) || meta(other) != nil], [true, true, false],
+                     "resume at launch: a folder another recording holds locked is live however old its tracks — "
+                        + "never compressed from under the writer")
+            close(held)
+            let free = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [live], now: later)
+            c.expect(names(free.transcribe).contains("2026.11.06-1600") && free.live.isEmpty, true,
+                     "resume at launch: once nothing holds it, it is a crashed session like any other")
             let cut = root.appendingPathComponent("2026.11.06-1200")
             c.expect(TranscriptionCoordinator.summaryCutShort(cut), true, "resume: the cut-short summary is still owed")
             try Data("{}".utf8).write(to: cut.appendingPathComponent("summary.json"))

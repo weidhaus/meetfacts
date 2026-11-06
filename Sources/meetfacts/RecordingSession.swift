@@ -136,6 +136,40 @@ final class RecordingSession: @unchecked Sendable {
             && AudioDevices.isLidClosed()
     }
 
+    /// Locked (`flock`) for the whole recording, from the folder's creation
+    /// until meta.json is written, so crash recovery — this copy's or another
+    /// one's, a terminal `meetfacts run` beside the LaunchAgent's — never
+    /// takes a folder being recorded for one a crash cut short and compresses
+    /// its tracks from under the writer (`TranscriptionCoordinator.isLive`).
+    static let liveMarker = ".recording"
+    /// The open, locked `liveMarker`, or -1 (a volume without `flock`, or
+    /// once stopped). Main actor only, like `stop()`.
+    private var liveLock: Int32 = -1
+
+    /// Open and lock `liveMarker` in `dir`, or -1 when it can't be: the age
+    /// of the tracks is then the only guard.
+    static func lockLive(_ dir: URL) -> Int32 {
+        let fd = open(dir.appendingPathComponent(liveMarker).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return -1 }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    private func unlockLive() {
+        guard liveLock >= 0 else { return }
+        close(liveLock)
+        liveLock = -1
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.liveMarker))
+    }
+
+    /// A start that failed drops the session without a stop.
+    deinit {
+        if liveLock >= 0 { close(liveLock) }
+    }
+
     private static let folderFormat: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy.MM.dd-HHmm"
@@ -160,6 +194,8 @@ final class RecordingSession: @unchecked Sendable {
             at: candidate, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         dir = candidate
+        // Before any track exists, so no scan ever sees a track without it.
+        liveLock = Self.lockLive(dir)
         // When there is a record: written before any audio, and fatal if the write fails.
         if let consent {
             try JSONSerialization.data(withJSONObject: consent.json, options: [.prettyPrinted, .sortedKeys])
@@ -262,6 +298,8 @@ final class RecordingSession: @unchecked Sendable {
         ) {
             try? data.write(to: dir.appendingPathComponent("meta.json"))
         }
+        // After meta.json: a scan sees the lock, or a stopped session.
+        unlockLive()
 
         writeMeeting()
     }

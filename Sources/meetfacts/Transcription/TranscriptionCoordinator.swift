@@ -144,13 +144,14 @@ actor TranscriptionCoordinator {
     /// but were never transcribed, and transcripts whose automatic summary
     /// was cut short (`pending`).
     ///
-    /// `recover` rebuilds the meta.json of sessions killed mid-meeting: at
-    /// launch only, when nothing can be recording. Mid-run (a model just
-    /// installed) every folder without one is a recording in progress or
-    /// starting — sweeping it transcribed half a meeting, and the real
-    /// enqueue at its stop was then dropped as a duplicate. `skipping` names
-    /// the recording running now, which is never queued either way.
-    func resumePending(root: URL, recover: Bool = true, skipping: [URL] = []) {
+    /// `recover` rebuilds the meta.json of sessions killed mid-meeting, at
+    /// launch. Never a live one (`isLive`): sweeping a recording in progress
+    /// transcribed half a meeting, and compressing it swapped its tracks out
+    /// from under the writer. Mid-run (a model just installed) nothing is
+    /// rebuilt at all. `skipping` names the recording running now, which is
+    /// never queued either way. `rescan`: a folder that looked live is looked
+    /// at once more, `liveWindow` later.
+    func resumePending(root: URL, recover: Bool = true, skipping: [URL] = [], rescan: Bool = true) {
         guard Config.transcriptionEnabled() else {
             // Nothing to queue, but a recording a quit stopped before its
             // enqueue still has LPCM tracks and an on_stop hook to run.
@@ -177,6 +178,15 @@ actor TranscriptionCoordinator {
             publishActivity()
         }
         drainIfIdle()
+        // A crash that launchd relaunched within seconds left tracks written
+        // within the minute, which reads as live until the minute is up.
+        if recover, rescan, !found.live.isEmpty {
+            FileHandle.standardError.write(Data("left \(found.live.count) live-looking session(s) for now\n".utf8))
+            Task {
+                try? await Task.sleep(for: .seconds(Self.liveWindow + 15))
+                self.resumePending(root: root, recover: true, skipping: skipping, rescan: false)
+            }
+        }
     }
 
     /// Marks a session whose automatic summary is being written, removed when
@@ -187,12 +197,14 @@ actor TranscriptionCoordinator {
     /// chronologically): sessions with a meta.json and no transcript, unless
     /// marked `untranscribable`, and transcripts carrying `summaryPending`
     /// with no summary. Never a folder in `skipping`. With `recover`, rebuilds
-    /// missing meta.json first.
-    static func pending(in root: URL, recover: Bool, skipping: [URL]) -> (transcribe: [URL], summarize: [URL]) {
+    /// missing meta.json first, except in the folders it returns as `live`.
+    static func pending(in root: URL, recover: Bool, skipping: [URL], now: Date = Date())
+        -> (transcribe: [URL], summarize: [URL], live: [URL])
+    {
         let fm = FileManager.default
         let skipped = Set(skipping.map(key))
         guard let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-        else { return ([], []) }
+        else { return ([], [], []) }
         let candidates = entries.filter { !skipped.contains(key($0)) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         func has(_ dir: URL, _ name: String) -> Bool { fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
 
@@ -201,12 +213,38 @@ actor TranscriptionCoordinator {
         // readable, so rebuild the missing meta rather than stranding the
         // recording — an interrupted meeting is exactly when you still want
         // the transcript.
+        var live: [URL] = []
         if recover {
-            for dir in candidates where !has(dir, "meta.json") { recoverMeta(in: dir) }
+            for dir in candidates where !has(dir, "meta.json") {
+                if isLive(dir, now: now) { live.append(dir) } else { recoverMeta(in: dir) }
+            }
         }
         return (
             candidates.filter { has($0, "meta.json") && !has($0, "transcript.json") && !has($0, untranscribable) },
-            candidates.filter(summaryCutShort))
+            candidates.filter(summaryCutShort), live)
+    }
+
+    /// How recently a track must have been written for a folder without
+    /// meta.json to count as still recording: the guard where `flock` is not
+    /// to be had (some network volumes).
+    static let liveWindow: TimeInterval = 60
+
+    /// Whether a folder without meta.json may still be recording: a
+    /// recording holds its `RecordingSession.liveMarker` locked — in this
+    /// process or another — or a track was written within `liveWindow`.
+    static func isLive(_ dir: URL, now: Date = Date()) -> Bool {
+        let fd = open(dir.appendingPathComponent(RecordingSession.liveMarker).path, O_RDONLY | O_CLOEXEC)
+        if fd >= 0 {
+            defer { close(fd) }
+            if flock(fd, LOCK_SH | LOCK_NB) != 0, errno == EWOULDBLOCK { return true }
+        }
+        return ["mic.caf", "system.caf"].contains { name in
+            let url = dir.appendingPathComponent(name)
+            guard let written = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            else { return false }
+            // Either way: a clock set back must not make a track live for good.
+            return abs(now.timeIntervalSince(written)) < liveWindow
+        }
     }
 
     /// A transcript whose automatic summary was started and never finished.
