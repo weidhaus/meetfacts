@@ -30,6 +30,8 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// Titled when the menu opens, because what it does is a setting.
     private let commandQItem = NSMenuItem(
         title: "Quit Meetfacts", action: #selector(commandQ), keyEquivalent: "q")
+    /// The File and Controls menus' delegate: ⌘←, ⌘→ and ⌘⌫ go to text.
+    private let lineKeys = LineEditingKeys()
 
     /// Set by `meetfacts sessions`, which has nothing to do once the window is
     /// gone. The daemon leaves this nil — closing the window there must not
@@ -191,6 +193,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
 
     private func fileMenu() -> NSMenu {
         let menu = NSMenu(title: "File")
+        menu.delegate = lineKeys
         menu.addItem(item("Rename…", #selector(renameSession)))
         menu.addItem(item("Copy Transcript", #selector(copyTranscript), "c", [.command, .option]))
         menu.addItem(item("Show in Finder", #selector(showInFinder), "R"))
@@ -243,6 +246,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
 
     private func controlsMenu() -> NSMenu {
         let menu = NSMenu(title: "Controls")
+        menu.delegate = lineKeys
         menu.addItem(item("Play", #selector(playPause)))
         menu.addItem(item("Back 15 Seconds", #selector(skipBack), Self.key(NSLeftArrowFunctionKey)))
         menu.addItem(item("Forward 15 Seconds", #selector(skipForward), Self.key(NSRightArrowFunctionKey)))
@@ -368,21 +372,44 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
     }
 }
 
-/// The library's window. One thing differs from NSWindow: ⌘←, ⌘→ and ⌘⌫
-/// go to the text being typed before the menu sees them.
+/// The library's window. Its own class so the menus can tell it from
+/// Settings and the sheets over it.
+final class SessionsWindow: NSWindow {}
+
+/// ⌘←, ⌘→ and ⌘⌫ belong to the text being typed, in any window.
 ///
-/// They are Back, Forward and Move to Trash in the menu, and in a text field
-/// they move to the start or end of the line and delete to its start. A menu
-/// key equivalent wins over a text field — even greyed out, it swallows the
-/// keystroke — so without this, ⌘⌫ in the title field would offer to trash
-/// the session instead of deleting what was typed.
-final class SessionsWindow: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if let text = firstResponder as? NSText, text.isEditable, Self.isLineEditingKey(event) {
-            text.keyDown(with: event)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+/// They are Back, Forward and Move to Trash in the menu bar, and in a text
+/// field they move to the start or end of the line and delete to its start.
+/// A menu key equivalent wins over a text field — even greyed out, it
+/// swallows the keystroke — so the File and Controls menus hand these three
+/// to an editable text with focus: a session's title, a speaker's name, the
+/// licence key, the oMLX address.
+@MainActor
+final class LineEditingKeys: NSObject, NSMenuDelegate {
+    /// The editable text with keyboard focus. Swappable for selftest.
+    var focusedText: () -> NSText? = {
+        guard let text = NSApp.keyWindow?.firstResponder as? NSText, text.isEditable else { return nil }
+        return text
+    }
+    private var pending: (text: NSText, event: NSEvent)?
+
+    /// Claims the keystroke and sends it on. Answering false is not enough:
+    /// AppKit then searches the menu's items itself and the item takes it.
+    func menuHasKeyEquivalent(
+        _ menu: NSMenu, for event: NSEvent, target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+        action: UnsafeMutablePointer<Selector?>
+    ) -> Bool {
+        guard Self.isLineEditingKey(event), let text = focusedText() else { return false }
+        pending = (text, event)
+        target.pointee = self
+        action.pointee = #selector(forward)
+        return true
+    }
+
+    @objc private func forward(_ sender: Any?) {
+        guard let (text, event) = pending else { return }
+        pending = nil
+        text.keyDown(with: event)
     }
 
     nonisolated static func isLineEditingKey(_ event: NSEvent) -> Bool {

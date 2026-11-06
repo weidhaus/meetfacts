@@ -254,13 +254,73 @@ extension SelfTest {
                 context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 0)
         }
         let arrow = [NSEvent.ModifierFlags.command, .numericPad, .function]
-        c.expect(key(NSLeftArrowFunctionKey, NSEvent.ModifierFlags(arrow)).map(SessionsWindow.isLineEditingKey), true,
+        c.expect(key(NSLeftArrowFunctionKey, NSEvent.ModifierFlags(arrow)).map(LineEditingKeys.isLineEditingKey), true,
             "⌘← goes to the text being typed")
-        c.expect(key(NSDeleteCharacter, .command).map(SessionsWindow.isLineEditingKey), true, "⌘⌫ too")
-        c.expect(key(NSLeftArrowFunctionKey, [.command, .shift]).map(SessionsWindow.isLineEditingKey), false,
+        c.expect(key(NSDeleteCharacter, .command).map(LineEditingKeys.isLineEditingKey), true, "⌘⌫ too")
+        c.expect(key(NSLeftArrowFunctionKey, [.command, .shift]).map(LineEditingKeys.isLineEditingKey), false,
             "⇧⌘← is a selection, not ours")
-        c.expect(key(Int(("g" as Character).asciiValue!), .command).map(SessionsWindow.isLineEditingKey), false,
+        c.expect(key(Int(("g" as Character).asciiValue!), .command).map(LineEditingKeys.isLineEditingKey), false,
             "⌘G is the menu's")
+        menuYieldsToText(c)
+    }
+
+    /// The menus as the menu bar has them — Move to Trash on ⌘⌫ and Close
+    /// Window in File, Back on ⌘← in Controls, the delegate on both — fed
+    /// the events a keyboard makes. Any window's text field is the same to
+    /// them: the delegate only asks whether editable text has focus.
+    private func menuYieldsToText(_ c: Checks) {
+        struct Seen: Sendable { var editing: [String] = [], idle: [String] = [], typed: [String] = [] }
+        let seen: Seen = MainActor.assumeIsolated {
+            final class Item: NSObject {
+                var fired: [String] = []
+                @objc func trash(_ sender: Any?) { fired.append("trash") }
+                @objc func close(_ sender: Any?) { fired.append("close") }
+                @objc func back(_ sender: Any?) { fired.append("back") }
+            }
+            final class Field: NSTextView {
+                var typed: [String] = []
+                override func keyDown(with event: NSEvent) { typed.append(String(event.keyCode)) }
+            }
+            let items = Item(), field = Field(), keys = LineEditingKeys()
+            func menu(_ entries: [(Selector, Int)]) -> NSMenu {
+                let menu = NSMenu()
+                menu.delegate = keys
+                for (action, code) in entries {
+                    let item = NSMenuItem(title: "", action: action, keyEquivalent: String(Character(UnicodeScalar(code)!)))
+                    item.target = items
+                    menu.addItem(item)
+                }
+                return menu
+            }
+            let bar = NSMenu()
+            for sub in [
+                menu([(#selector(Item.trash), NSBackspaceCharacter), (#selector(Item.close), 0x77)]),
+                menu([(#selector(Item.back), NSLeftArrowFunctionKey)]),
+            ] {
+                let top = NSMenuItem()
+                top.submenu = sub
+                bar.addItem(top)
+            }
+            // ⌘⌫, ⌘W, ⌘←, from virtual key codes as a keyboard sends them.
+            func press(_ code: CGKeyCode) {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
+                event.flags = code == 123 ? [.maskCommand, .maskNumericPad, .maskSecondaryFn] : .maskCommand
+                _ = bar.performKeyEquivalent(with: NSEvent(cgEvent: event)!)
+            }
+            var seen = Seen()
+            keys.focusedText = { field }
+            for code: CGKeyCode in [51, 13, 123] { press(code) }
+            seen.editing = items.fired
+            seen.typed = field.typed
+            items.fired = []
+            keys.focusedText = { nil }
+            for code: CGKeyCode in [51, 123] { press(code) }
+            seen.idle = items.fired
+            return seen
+        }
+        c.expect(seen.typed, ["51", "123"], "typing: ⌘⌫ and ⌘← reach the text field")
+        c.expect(seen.editing, ["close"], "typing: Move to Trash and Back stay out of it, ⌘W still closes")
+        c.expect(seen.idle, ["trash", "back"], "not typing: ⌘⌫ and ⌘← are the menu's")
     }
 
     /// The reading surface, from the Studio tokens (art direction §3), as
