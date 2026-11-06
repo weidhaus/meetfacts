@@ -78,7 +78,7 @@ struct Session: Identifiable, Equatable {
 /// hundreds of two-second fragments each restating who is talking. Reading
 /// that is exhausting; merging a speaker's consecutive turns is how every
 /// transcript and chat interface presents the same data.
-struct TranscriptBlock: Identifiable {
+struct TranscriptBlock: Identifiable, Equatable {
     let id: Int
     let speaker: String
     let startMs: Int
@@ -332,15 +332,24 @@ enum SessionStore {
     /// anything a reader chose, and preserving them would mean guessing which
     /// edited words belong to which fragment.
     ///
-    /// Throws rather than returning quietly when the paragraph no longer
-    /// lines up with the file — a transcript renamed or merged underneath an
-    /// open editor. A quiet return there looked exactly like a save that the
-    /// window then undid.
+    /// `block` is the paragraph as it was when editing began. Its segment
+    /// range is only an address, and addresses move: a merge relabels, an
+    /// earlier correction collapses segments. So the file is checked first —
+    /// the same speaker and the same words at that range — and anything else
+    /// throws rather than writing the correction over whatever is there now.
     static func correct(_ block: TranscriptBlock, to text: String, in dir: URL) throws {
         var transcript = try Transcript.read(from: dir)
         let range = block.segments
         guard range.lowerBound >= 0, range.upperBound <= transcript.segments.count,
             !range.isEmpty
+        else { throw CorrectionError.transcriptChanged }
+        // The words that make up the paragraph, as `blocks(from:)` joins them.
+        let spoken = transcript.segments[range].filter {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard spoken.allSatisfy({ $0.speaker == block.speaker }),
+            spoken.map({ $0.text.trimmingCharacters(in: .whitespacesAndNewlines) })
+                .joined(separator: " ") == block.text
         else { throw CorrectionError.transcriptChanged }
 
         let first = transcript.segments[range.lowerBound]
@@ -495,13 +504,17 @@ enum SessionStore {
             return .waiting
         }
 
-        static func reason(in dir: URL) -> NoTranscript {
+        /// The last line of the session's transcribe.log, or nil.
+        static func logTail(in dir: URL) -> String? {
             let log = try? String(
                 contentsOf: dir.appendingPathComponent("transcribe.log"), encoding: .utf8)
-            let tail = log?.split(whereSeparator: \.isNewline).last.map(String.init)
+            return log?.split(whereSeparator: \.isNewline).last.map(String.init)
+        }
+
+        static func reason(in dir: URL) -> NoTranscript {
             let speech = ModelsCommand.wanted()[0]
             return reason(
-                logTail: tail,
+                logTail: logTail(in: dir),
                 modelsReady: (try? LocalModelStore.standard.ready(speech)) != nil,
                 transcriptionEnabled: Config.transcriptionEnabled())
         }
