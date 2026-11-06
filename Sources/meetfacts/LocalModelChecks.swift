@@ -498,7 +498,7 @@ enum LocalModelChecks {
         let loopback = LocalModelDownload(base: URL(string: server.base)!)
         func attempt() -> Error? {
             do {
-                try runBlocking { try await loopback.install(model, into: store) }
+                _ = try runBlocking { try await loopback.install(model, into: store) }
                 return nil
             } catch {
                 return error

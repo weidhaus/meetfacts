@@ -35,7 +35,7 @@ struct SpeakerAvatar: View {
     /// First letters of the first two words, so "Jane Smith" reads JS and
     /// "them 2" reads T2 — the label diarization produced is still the label
     /// you are matching against on screen.
-    static func initials(of name: String) -> String {
+    nonisolated static func initials(of name: String) -> String {
         let words = name.split(separator: " ").prefix(2)
         let letters = words.compactMap { $0.first }.map(String.init).joined()
         return letters.isEmpty ? "?" : letters.uppercased()

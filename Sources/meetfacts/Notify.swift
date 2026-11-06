@@ -126,11 +126,6 @@ enum Notifications {
         }
     }
 
-    /// The same request, synchronously, for the CLI — which has no run loop
-    /// for `prepare()` to defer onto and exits before any callback could fire.
-    /// Semaphores here for the same reason they are elsewhere in this
-    /// codebase: see RunBlocking.swift.
-    @discardableResult
     /// Registered before anything is posted: a notification naming a category
     /// the system has never seen shows up with no button at all. Both entry
     /// points call this, so the CLI's test notification carries the same
@@ -152,6 +147,11 @@ enum Notifications {
         ])
     }
 
+    /// The same request, synchronously, for the CLI — which has no run loop
+    /// for `prepare()` to defer onto and exits before any callback could fire.
+    /// Semaphores here for the same reason they are elsewhere in this
+    /// codebase: see RunBlocking.swift.
+    @discardableResult
     static func prepareBlocking() -> Bool {
         guard isBundled else { return false }
         let center = UNUserNotificationCenter.current()
