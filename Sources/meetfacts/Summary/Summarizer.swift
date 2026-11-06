@@ -146,7 +146,7 @@ enum Summarizer {
 
         let meeting = loadMeeting(in: dir)
         var summary = try await summarize(
-            transcript, title: dir.lastPathComponent, context: meeting, engine: engine, onProgress: onProgress)
+            transcript, context: meeting, engine: engine, onProgress: onProgress)
         // Re-summarizing must not lose what was already ticked off, nor strand
         // the reminders those ticks were linked to.
         if let old = SessionStore.summary(in: dir) {
@@ -196,10 +196,16 @@ enum Summarizer {
         }
     }
 
-    /// How many condensing passes are tried before falling back to the
-    /// transcript's opening. Each shrinks the text several times over; two
-    /// fit a long afternoon even into Apple's small window.
+    /// How many condensing passes are tried before the notes are cut to fit.
+    /// Each shrinks the text several times over; two fit a long afternoon
+    /// even into Apple's small window.
     static let condenseRounds = 4
+
+    /// Text for the model, and how far into the meeting it reaches, in seconds.
+    struct Piece: Equatable {
+        var text: String
+        var reach: Int
+    }
 
     /// Summarize a transcript, condensing it first — again and again, for
     /// every engine — while it cannot fit in one request.
@@ -207,70 +213,79 @@ enum Summarizer {
     /// An hour of conversation fits neither a 7B model's window nor Apple's,
     /// which holds roughly the first ten minutes. Condensing each part loses
     /// far less than truncating, which silently drops the rest of the meeting
-    /// under a page that looks complete. Only if condensing stops shrinking
-    /// the text is the start read verbatim, and the summary then says how
-    /// much of the meeting that was (`coverage`).
+    /// under a page that looks complete. Only if the notes still do not fit
+    /// after `condenseRounds`, or condensing stops shrinking them, are they
+    /// cut between parts, and the summary then says how much of the meeting
+    /// they reach (`coverage`).
     static func summarize(
-        _ transcript: Transcript, title: String, context: MeetingContext?, engine: SummaryEngine,
+        _ transcript: Transcript, context: MeetingContext?, engine: SummaryEngine,
         onProgress: (@Sendable (Stage) -> Void)? = nil
     ) async throws -> MeetingSummary {
         let budget = engine.contextBudget
-        var text = transcript.rendered(title: title)
-        for _ in 0..<condenseRounds where text.count > budget {
-            let parts = chunks(of: text, size: budget)
-            var notes: [String] = []
-            for (index, chunk) in parts.enumerated() {
+        var pieces = turns(of: transcript)
+        for _ in 0..<condenseRounds where joined(pieces).count > budget {
+            let parts = groups(pieces, size: budget)
+            var notes: [Piece] = []
+            for (index, part) in parts.enumerated() {
                 onProgress?(.condensing(part: index + 1, of: parts.count))
-                notes.append(try await engine.condense(chunk))
+                notes.append(Piece(text: try await engine.condense(joined(part)), reach: part.last?.reach ?? 0))
             }
-            let condensed = notes.joined(separator: "\n\n")
-            guard condensed.count < text.count else { break }
-            text = condensed
+            guard joined(notes).count < joined(pieces).count else { break }
+            pieces = notes
         }
         onProgress?(.writing)
-        guard text.count > budget else { return try await engine.summarize(text, context: context) }
-        let head = head(of: transcript, title: title, fitting: budget)
-        var summary = try await engine.summarize(head.text, context: context)
-        summary.coverage = head.coverage
+        var used = -1
+        var kept = pieces.prefix { used += $0.text.count + 1; return used <= budget }
+        // ponytail: one part bigger than the whole window is cut mid-part and
+        // counted whole; a part that size means condensing failed outright.
+        if kept.isEmpty, let first = pieces.first {
+            kept = [Piece(text: String(first.text.prefix(budget)), reach: first.reach)]
+        }
+        var summary = try await engine.summarize(joined(Array(kept)), context: context)
+        if kept.count < pieces.count {
+            summary.coverage = .init(coveredSeconds: kept.last?.reach ?? 0, totalSeconds: pieces.last?.reach ?? 0)
+        }
         return summary
     }
 
-    /// The opening of the transcript that fits in `budget` characters, cut
-    /// between turns, and how much of the meeting it covers.
-    static func head(of transcript: Transcript, title: String, fitting budget: Int)
-        -> (text: String, coverage: MeetingSummary.Coverage)
-    {
-        // The most segments whose rendering fits: a binary search, rendering
-        // a few prefixes rather than every one.
-        var part = transcript
-        var low = 0, high = transcript.segments.count
-        while low < high {
-            let mid = (low + high + 1) / 2
-            part.segments = Array(transcript.segments.prefix(mid))
-            if part.rendered(title: title).count <= budget { low = mid } else { high = mid - 1 }
+    /// Each turn as the model reads it — `Transcript.rendered`'s line for it —
+    /// with how far into the meeting the transcript has reached by then.
+    static func turns(of transcript: Transcript) -> [Piece] {
+        var reach = 0
+        return transcript.segments.map { segment in
+            reach = max(reach, segment.end_ms / 1000)
+            let alone = Transcript(engine: "", model: "", created_at: "", segments: [segment])
+            let line = alone.rendered(title: "").split(separator: "\n").last.map(String.init) ?? segment.text
+            return Piece(text: line, reach: reach)
         }
-        part.segments = Array(transcript.segments.prefix(low))
-        let end = { (segments: [Transcript.Segment]) in (segments.map(\.end_ms).max() ?? 0) / 1000 }
-        return (part.rendered(title: title),
-                .init(coveredSeconds: end(part.segments), totalSeconds: end(transcript.segments)))
+    }
+
+    static func joined(_ pieces: [Piece]) -> String { pieces.map(\.text).joined(separator: "\n") }
+
+    /// Consecutive pieces, as many as fit in `size` characters each, so a
+    /// turn — or a part's notes — is never cut in half.
+    static func groups(_ pieces: [Piece], size: Int) -> [[Piece]] {
+        var out: [[Piece]] = [], current: [Piece] = [], used = 0
+        for piece in pieces {
+            if used + piece.text.count + 1 > size, !current.isEmpty {
+                out.append(current)
+                current = []
+                used = 0
+            }
+            current.append(piece)
+            used += piece.text.count + 1
+        }
+        if !current.isEmpty { out.append(current) }
+        return out
     }
 
     /// Split on speaker-line boundaries so a turn is never cut in half.
     static func chunks(of text: String, size: Int) -> [String] {
         guard size > 0 else { return [text] }
-        var chunks: [String] = []
-        var current = ""
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if current.count + line.count + 1 > size, !current.isEmpty {
-                chunks.append(current)
-                current = ""
-            }
-            current += line + "\n"
-        }
-        if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            chunks.append(current)
-        }
-        return chunks
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { Piece(text: String($0), reach: 0) }
+        var out = groups(lines, size: size).map { $0.map { $0.text + "\n" }.joined() }
+        if out.last?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { out.removeLast() }
+        return out
     }
 
     static func loadMeeting(in dir: URL) -> MeetingContext? {

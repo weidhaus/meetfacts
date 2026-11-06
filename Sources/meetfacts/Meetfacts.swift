@@ -612,15 +612,18 @@ final class AppController {
     private var autoStop = AutoStop.Facts(now: 0, lastSound: 0, callAppCapturing: false, micFault: false)
     /// Asking Core Audio which apps hold the mic every second is waste; every five is plenty.
     private var lastCallCheck: TimeInterval = 0
-    /// `micSoundSeconds` when the system track last carried signal: what the
-    /// mic has said since is how much of the others' silence you talked through.
-    private var micSoundWhenSystemHeard: TimeInterval = 0
+    /// The one-side-missing watch's view of the recording running now (`OneSideMissing`).
+    private var oneSide = OneSideMissing.Facts()
     /// The session behind "Transcription failed", for the menu's Retry.
     private var failedTranscription: URL?
     /// The transcription queue's sessions as it last reported them, keyed by
     /// `TranscriptionCoordinator.key`: the coordinator is an actor, and the
     /// window asks synchronously, on the main actor.
     private var jobs: [String: SessionActivity] = [:]
+    /// Sessions just stopped and on their way into the queue, which reads as
+    /// queued until the coordinator has them — rather than a moment of
+    /// "Not Transcribed Yet" between the recording ending and the enqueue.
+    private var handingOver: Set<String> = []
 
     init(root: URL) {
         self.root = root
@@ -632,7 +635,8 @@ final class AppController {
         SessionsWindowController.shared.onRetryTranscription = { [weak self] in self?.retryTranscription($0) }
         SessionsWindowController.shared.activity = { [weak self] dir in
             guard let self else { return .idle }
-            return Self.activity(of: dir, recording: self.session?.dir, jobs: self.jobs)
+            return Self.activity(
+                of: dir, recording: self.session?.dir, jobs: self.jobs, handingOver: self.handingOver)
         }
         menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
         // An install in Settings › Models transcribes what was waiting for
@@ -689,9 +693,18 @@ final class AppController {
         // The ends of a deferral: the welcome window closing, and macOS
         // answering about notifications. A window has closed once this runs
         // a turn later, so it no longer counts as visible.
+        // Launch left the notifications question to the welcome window; closed
+        // before its page, nothing would ask it this session, and every alert
+        // would be dropped until the next launch. So it is asked on the way out.
         NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: nil, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let window = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                if window.map(Self.isOnboarding) == true, Notifications.neverAnswered {
+                    Notifications.ask { _ in }
+                }
+            }
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.health.releaseDeferred() } }
         }
         Notifications.onDecided = { [weak self] in MainActor.assumeIsolated { self?.health.releaseDeferred() } }
@@ -783,11 +796,14 @@ final class AppController {
     }
 
     /// What the app is doing with session folder `dir` (`SessionActivity`):
-    /// recording wins, then whatever the transcription queue said.
-    nonisolated static func activity(of dir: URL, recording: URL?, jobs: [String: SessionActivity]) -> SessionActivity {
+    /// recording wins, then whatever the transcription queue said, then
+    /// queued for one being handed over to it.
+    nonisolated static func activity(
+        of dir: URL, recording: URL?, jobs: [String: SessionActivity], handingOver: Set<String> = []
+    ) -> SessionActivity {
         let key = TranscriptionCoordinator.key(dir)
         if let recording, TranscriptionCoordinator.key(recording) == key { return .recording }
-        return jobs[key] ?? .idle
+        return jobs[key] ?? (handingOver.contains(key) ? .queued : .idle)
     }
 
     private func jobsChanged(_ snapshot: [String: SessionActivity]) {
@@ -811,10 +827,11 @@ final class AppController {
     /// The welcome window is open. Onboarding.swift keeps its window private,
     /// so this asks AppKit: the window hosting OnboardingView.
     static func onboardingVisible() -> Bool {
-        NSApp.windows.contains { window in
-            window.isVisible
-                && window.contentView.map { String(describing: type(of: $0)).contains("OnboardingView") } == true
-        }
+        NSApp.windows.contains { $0.isVisible && isOnboarding($0) }
+    }
+
+    static func isOnboarding(_ window: NSWindow) -> Bool {
+        window.contentView.map { String(describing: type(of: $0)).contains("OnboardingView") } == true
     }
 
     /// A notification, or a button on one. The default action opens what it
@@ -1073,7 +1090,7 @@ final class AppController {
                     now: newSession.startedUptime, lastSound: newSession.startedUptime,
                     callAppCapturing: false, micFault: false)
                 self.lastCallCheck = 0
-                self.micSoundWhenSystemHeard = 0
+                self.oneSide = OneSideMissing.Facts()
                 self.menuBar.update(
                     recording: true, elapsed: "0:00", title: self.recordingTitle, mic: newSession.micName)
                 self.activityChanged()
@@ -1108,6 +1125,9 @@ final class AppController {
         FileHandle.standardError.write(Data(
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
         ))
+        let dir = session.dir
+        let key = TranscriptionCoordinator.key(dir)
+        handingOver.insert(key)
         self.session = nil
         activityChanged()
         recordingTitle = nil
@@ -1139,8 +1159,14 @@ final class AppController {
 
         meetingWatcher.start()
 
-        let dir = session.dir
-        Task { [transcription] in await transcription.enqueue(dir) }
+        // On the main actor: the coordinator's snapshot of the enqueue is on
+        // the main queue ahead of this continuation, so the hand-over ends
+        // only once the queue has spoken (or, with transcription off, declined).
+        Task { [weak self, transcription] in
+            await transcription.enqueue(dir)
+            self?.handingOver.remove(key)
+            self?.activityChanged()
+        }
     }
 
     private func showTranscription(_ status: TranscriptionCoordinator.Status) {
@@ -1187,6 +1213,11 @@ final class AppController {
         lastCallCheck = now
         let capturing = !AudioProcesses.capturingBundleIDs().isDisjoint(with: MeetingDetector.callApps)
         if autoStop.callAppCapturing, !capturing { autoStop.callAppReleasedAt = now }
+        if !autoStop.callAppCapturing, capturing {
+            oneSide.callSince = now
+            oneSide.micSoundAtCall = session?.micSoundSeconds ?? 0
+        }
+        if !capturing { oneSide.callSince = nil }
         autoStop.callAppCapturing = capturing
     }
 
@@ -1284,11 +1315,13 @@ final class AppController {
         // call's audio going somewhere the recording isn't.
         let callActive = autoStop.callAppCapturing
         let never = !session.systemHeardSignal
-        if systemZeros < 1 { micSoundWhenSystemHeard = session.micSoundSeconds }
-        let micSpeech = (session.micSoundSeconds - micSoundWhenSystemHeard) / max(systemZeros, 1)
-        if OneSideMissing.them(
-            callActive: callActive, silentFor: systemZeros, stalled: systemStalled, heardBefore: !never,
-            micSpeech: micSpeech) {
+        oneSide.now = MicRecorder.uptime
+        oneSide.systemSilentFor = systemZeros
+        oneSide.systemStalled = systemStalled
+        oneSide.systemHeard = !never
+        oneSide.micSound = session.micSoundSeconds
+        if systemZeros < 1 { oneSide.micSoundAtSystemSignal = oneSide.micSound }
+        if OneSideMissing.them(oneSide) {
             health.report(
                 "rec.system.silent", "No sound from your call is being recorded",
                 detail: never
