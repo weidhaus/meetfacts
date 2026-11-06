@@ -328,7 +328,9 @@ struct PlayerBar: View {
         }
         .buttonStyle(.plain)
         .help(on.wrappedValue ? "Mute \(name) (Controls › Mute \(name))" : "Unmute \(name)")
-        .accessibilityLabel("\(name) track")
+        .accessibilityLabel(VoiceControl.track(name).label)
+        // What is printed on it, for Voice Control.
+        .accessibilityInputLabels(VoiceControl.track(name).said.map { Text($0) })
         .accessibilityValue(on.wrappedValue ? "on" : "muted")
     }
 }

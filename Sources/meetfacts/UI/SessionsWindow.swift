@@ -393,7 +393,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func copyTranscript() {
-        if let session = model.selected { SessionDetail.copyTranscript(of: session) }
+        if let session = model.selected, SessionDetail.copyTranscript(of: session) {
+            AccessibilityNotification.Announcement("Transcript copied").post()
+        }
     }
 
     @objc private func showInFinder() {
@@ -1044,6 +1046,7 @@ struct SessionsView: View {
         let found = await search.hits(for: term, in: model.sessions)
         guard !Task.isCancelled else { return }
         model.hits = found
+        AccessibilityNotification.Announcement(TranscriptSearch.announcement(for: found)).post()
         // Keep a selection that is still in the results; otherwise take the
         // first match rather than showing a session the search excluded.
         model.selection = model.selection.filter { found[$0] != nil }
@@ -1625,6 +1628,7 @@ private struct SessionDetail: View {
             // edge they read as a tab bar, which this is not.
             .fixedSize()
             .help("Transcript (⌘1) or Summary (⌘2)")
+            .accessibilityLabel("View")
         }
         // Icon and word, as the concept draws them: four bare glyphs left
         // people guessing which one was Speakers. One short word each, so
@@ -1701,6 +1705,7 @@ private struct SessionDetail: View {
 
     private func copyTranscript() {
         guard Self.copyTranscript(of: session) else { return }
+        AccessibilityNotification.Announcement("Transcript copied").post()
         copiedTranscript = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             copiedTranscript = false
@@ -1766,6 +1771,10 @@ private struct TranscriptPane: View {
     @State private var visible: Set<Int> = []
     @FocusState private var focus: ReadingFocus?
     @FocusState private var surfaceFocused: Bool
+    /// The paragraph VoiceOver is sent to by Find Next and Find Previous.
+    @AccessibilityFocusState private var spoken: Int?
+    /// The Speakers rotor's targets: one per turn.
+    @Namespace private var turns
 
     /// The speaker whose naming popover is open, from its chip or from a
     /// paragraph's Rename action; a rename or merge that failed, and for
@@ -1862,9 +1871,27 @@ private struct TranscriptPane: View {
     /// is Controls › Play (`SessionsWindow.keyDown`).
     private func reading(_ proxy: ScrollViewProxy) -> some View {
         ScrollView { column }
+            // Turn by turn, for VoiceOver: a heading on every paragraph made
+            // the headings rotor hundreds long, so the turns are a rotor of
+            // their own.
+            .accessibilityRotor("Speakers") {
+                ForEach(blocks) { block in
+                    AccessibilityRotorEntry("\(block.speaker), \(Format.clock(block.startMs))", id: block.id, in: turns)
+                }
+            }
             .focusable()
+            // Not the system ring round the whole pane, which shouts; a
+            // quiet line in the control ink, so it is still clear where
+            // Space and Tab will go.
             .focusEffectDisabled()
             .focused($surfaceFocused)
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Studio.controlBorder, lineWidth: 1)
+                    .padding(2)
+                    .opacity(surfaceFocused ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
             .onKeyPress(.space) {
                 guard focus == nil, !model.player.isEmpty else { return .ignored }
                 model.player.toggle()
@@ -1911,7 +1938,9 @@ private struct TranscriptPane: View {
                     onRename: { openNaming(block.speaker) },
                     onHover: { inside in
                         if inside { hovered = block.id } else if hovered == block.id { hovered = nil }
-                    }
+                    },
+                    spoken: $spoken,
+                    rotor: turns
                 )
                 .id(block.id)
             }
@@ -1994,8 +2023,10 @@ private struct TranscriptPane: View {
     private func cancelEdit() {
         editing = nil
         editFailure = nil
-        // Back to the page, so Space plays again without a click.
-        surfaceFocused = true
+        // Back to the page, so Space plays and Tab goes on without a click.
+        // A turn later: in the same update that removes the editor, SwiftUI
+        // moves focus off the editor afterwards and leaves it on the window.
+        DispatchQueue.main.async { surfaceFocused = true }
     }
 
     /// Writes first, closes the editor only once the write is done. A failed
@@ -2106,6 +2137,10 @@ private struct TranscriptPane: View {
         // how you lose track of where you were.
         current = (current + delta + matches.count) % matches.count
         jump(proxy)
+        // VoiceOver goes there too, once the scroll has brought it into
+        // being: a lazy row far away does not exist until then.
+        guard let target = currentMatch?.id else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.05 : 0.4)) { spoken = target }
     }
 
     /// A short scroll, or with Reduce Motion a jump: the destination is what
@@ -2409,7 +2444,8 @@ private struct SpeakerChip: View {
         .buttonStyle(.plain)
         .disabled(locked)
         .help(locked ? "Save or cancel the correction first" : named ? "Rename \(speaker)" : "Name this speaker")
-        .accessibilityLabel(named ? "Rename \(speaker)" : "Name \(speaker)")
+        .accessibilityLabel(VoiceControl.chip(speaker, named: named).label)
+        .accessibilityInputLabels(VoiceControl.chip(speaker, named: named).said.map { Text($0) })
         .onChange(of: presented) {
             guard presented else { return }
             // A name that failed to save stays in the field.
@@ -2495,6 +2531,10 @@ struct BlockView: View {
     var onSeek: () -> Void = {}
     var onRename: () -> Void = {}
     var onHover: (Bool) -> Void = { _ in }
+    /// Where Find Next sends VoiceOver, and the Speakers rotor this turn is
+    /// an entry of.
+    var spoken: AccessibilityFocusState<Int?>.Binding?
+    var rotor: Namespace.ID?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -2529,9 +2569,9 @@ struct BlockView: View {
             onHover(inside)
         }
         .modifier(TurnAccessibility(
-            isEditing: isEditing, label: "\(block.speaker), \(clock)", text: block.text,
+            id: block.id, isEditing: isEditing, speaker: block.speaker, clock: clock, text: block.text,
             canEdit: canEdit, onSeek: onSeek, onEdit: onEdit, onRename: onRename,
-            speaker: block.speaker))
+            spoken: spoken, rotor: rotor))
     }
 
     private var turn: some View {
@@ -2619,6 +2659,7 @@ struct BlockView: View {
             TextEditor(text: $draft)
                 .font(.system(size: readingSize))
                 .focused(focus, equals: .editor)
+                .accessibilityLabel(VoiceControl.correction(block.speaker, at: clock))
                 .frame(minHeight: 72)
                 .scrollContentBackground(.hidden)
                 .padding(6)
@@ -2646,33 +2687,65 @@ struct BlockView: View {
 }
 
 /// A turn of the transcript, to VoiceOver: one element — who, when, and what
-/// they said — that is a heading, so the rotor steps from speaker to
-/// speaker, with Play, Edit and Rename as its actions. While it is being
-/// corrected it opens up again, so the editor inside can be reached.
+/// they said — with Play, Edit and Rename as its actions, and an entry in
+/// the Speakers rotor. Pressing it plays from it, which is what Voice
+/// Control's "click 0:18" and Switch Control do: the timestamp and Edit
+/// buttons are folded into it. While it is being corrected it opens up
+/// again, so the editor inside can be reached.
 private struct TurnAccessibility: ViewModifier {
+    let id: Int
     let isEditing: Bool
-    let label: String
+    let speaker: String
+    let clock: String
     let text: String
     let canEdit: Bool
     let onSeek: () -> Void
     let onEdit: () -> Void
     let onRename: () -> Void
-    let speaker: String
+    var spoken: AccessibilityFocusState<Int?>.Binding?
+    var rotor: Namespace.ID?
 
     func body(content: Content) -> some View {
         if isEditing {
             content.accessibilityElement(children: .contain)
         } else {
-            content
+            let turn = content
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
+                .accessibilityLabel("\(speaker), \(clock)")
                 .accessibilityValue(text)
-                .accessibilityAddTraits(.isHeader)
+                .accessibilityInputLabels(VoiceControl.turn(speaker, at: clock).map { Text($0) })
+                .accessibilityAction(.default, onSeek)
                 .accessibilityAction(named: "Play from Here", onSeek)
                 .accessibilityAction(named: "Edit Paragraph") { if canEdit { onEdit() } }
                 .accessibilityAction(named: "Rename \(speaker)", onRename)
+            if let spoken, let rotor {
+                turn.accessibilityFocused(spoken, equals: id).accessibilityRotorEntry(id: id, in: rotor)
+            } else {
+                turn
+            }
         }
     }
+}
+
+/// The names Voice Control and VoiceOver are given where they differ from
+/// the words on screen. Voice Control matches what is said against the input
+/// labels, so the first is always what is printed there.
+enum VoiceControl {
+    /// A turn: its timestamp, or who and when ("click 0:18", "click Anna
+    /// Weber 0:18").
+    static func turn(_ speaker: String, at clock: String) -> [String] { [clock, "\(speaker) \(clock)"] }
+
+    /// A speaker chip: what it does as its name, what it shows to say.
+    static func chip(_ speaker: String, named: Bool) -> (label: String, said: [String]) {
+        let label = named ? "Rename \(speaker)" : "Name \(speaker)"
+        return (label, [speaker, label])
+    }
+
+    /// A player track: "Me" on the button, "Me track" to VoiceOver.
+    static func track(_ name: String) -> (label: String, said: [String]) { ("\(name) track", [name, "\(name) track"]) }
+
+    /// The correction editor, which has no visible label.
+    static func correction(_ speaker: String, at clock: String) -> String { "Correction, \(speaker) at \(clock)" }
 }
 
 // MARK: - Summary
@@ -3027,6 +3100,7 @@ private struct SummaryPane: View {
     private func pill(_ summary: MeetingSummary) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "sparkles").font(.system(size: 10))
+                .accessibilityHidden(true)
             Text(SessionStore.provenance(engine: summary.engine, ranOn: summary.ranOn))
                 .font(.system(size: 11, weight: .medium))
         }
@@ -3095,6 +3169,9 @@ private struct SummaryPane: View {
                     Task { @MainActor in stage = next }
                 }
                 lastFailure = nil
+                // The failure is said out loud; so is the success, which
+                // otherwise lands silently in a pane VoiceOver is not on.
+                AccessibilityNotification.Announcement("Summary written").post()
             } catch {
                 let said = SessionStore.summaryFailure(error)
                 failure = said
@@ -3221,7 +3298,15 @@ struct ActionRow: View {
     /// The session's speaker colours, so the owner is the same colour here
     /// as in the transcript.
     var slots: [String: Int] = [:]
+    /// Where the cross-session list sends focus after a tick.
+    var focus: Focus?
     let onToggle: () -> Void
+
+    struct Focus {
+        let id: String
+        let spoken: AccessibilityFocusState<String?>.Binding
+        let keyboard: FocusState<String?>.Binding
+    }
 
     @Environment(\.readingSize) private var readingSize
 
@@ -3231,10 +3316,7 @@ struct ActionRow: View {
             // the deck, checkbox, checked" rather than "button". The label is
             // hidden only visually, so the task text beside it stays
             // selectable rather than becoming the checkbox's click target.
-            Toggle(item.task, isOn: Binding(get: { item.done }, set: { _ in onToggle() }))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .help(item.done ? "Mark as still open" : "Mark as done")
+            checkbox
 
             Text(item.task)
                 .readingText(readingSize)
@@ -3253,6 +3335,19 @@ struct ActionRow: View {
                     .foregroundStyle(SpeakerPalette.ink(slot))
                     .accessibilityLabel("Owner: \(owner)")
             }
+        }
+    }
+
+    @ViewBuilder
+    private var checkbox: some View {
+        let toggle = Toggle(item.task, isOn: Binding(get: { item.done }, set: { _ in onToggle() }))
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .help(item.done ? "Mark as still open" : "Mark as done")
+        if let focus {
+            toggle.accessibilityFocused(focus.spoken, equals: focus.id).focused(focus.keyboard, equals: focus.id)
+        } else {
+            toggle
         }
     }
 }
@@ -3279,6 +3374,23 @@ struct ActionItems: View {
     @State private var failure: String?
     /// Speaker colours per session, read once for the sessions listed.
     @State private var slots: [Session.ID: [String: Int]] = [:]
+    /// The checkbox VoiceOver and the keyboard go to after a tick takes
+    /// the one they were on out of the list.
+    @AccessibilityFocusState private var spoken: String?
+    @FocusState private var focused: String?
+
+    /// "Done: Send the deck, 3 open", as the tick is said.
+    nonisolated static func tickAnnouncement(task: String, done: Bool, open: Int) -> String {
+        (done ? "Done: " : "Open again: ") + task + ", \(open) open"
+    }
+
+    /// The row to focus once `ticked` has been ticked: itself while it is
+    /// still listed, else the next one that is, else the one before.
+    nonisolated static func focusAfterTick(_ ticked: String, was: [String], now: [String]) -> String? {
+        if now.contains(ticked) { return ticked }
+        guard let index = was.firstIndex(of: ticked) else { return now.first }
+        return was[(index + 1)...].first(where: now.contains) ?? was[..<index].last(where: now.contains)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -3299,6 +3411,7 @@ struct ActionItems: View {
             Text("Action Items")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
+                .accessibilityAddTraits(.isHeader)
             Text("Everything still open, across every recording.")
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
@@ -3350,7 +3463,10 @@ struct ActionItems: View {
 
     private func row(_ tracked: SessionStore.TrackedAction) -> some View {
         VStack(alignment: .leading, spacing: Studio.Space.xs) {
-            ActionRow(item: tracked.item, slots: slots[tracked.session.id] ?? [:]) { toggle(tracked) }
+            ActionRow(
+                item: tracked.item, slots: slots[tracked.session.id] ?? [:],
+                focus: ActionRow.Focus(id: tracked.id, spoken: $spoken, keyboard: $focused)
+            ) { toggle(tracked) }
             // Which meeting said so. A task with no provenance is a task
             // nobody can check, so this is a link rather than a caption.
             Button {
@@ -3402,11 +3518,21 @@ struct ActionItems: View {
     }
 
     private func toggle(_ tracked: SessionStore.TrackedAction) {
+        let was = items.map(\.id)
         do {
             try SessionStore.setActionItem(
                 at: tracked.index, done: !tracked.item.done, in: tracked.session.dir)
             failure = nil
             load()
+            AccessibilityNotification.Announcement(Self.tickAnnouncement(
+                task: tracked.item.task, done: !tracked.item.done,
+                open: items.filter { !$0.item.done }.count)).post()
+            // A turn later, once the row it was on has gone.
+            let next = Self.focusAfterTick(tracked.id, was: was, now: items.map(\.id))
+            DispatchQueue.main.async {
+                spoken = next
+                focused = next
+            }
         } catch {
             failure = Self.tickFailure
             AccessibilityNotification.Announcement(Self.tickFailure).post()
@@ -3468,6 +3594,7 @@ private struct SpeakerManager: View {
             Text("Speakers")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
+                .accessibilityAddTraits(.isHeader)
             Text("Voices Meetfacts recognises, so it can label them without being asked again.")
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
@@ -3595,8 +3722,13 @@ private struct Empty<Actions: View>: View {
 
     var body: some View {
         ContentUnavailableView {
+            // One heading, the title: the symbol only pictures it, and read
+            // aloud on its own it was "Mute" or "waveform".
             Label(title, systemImage: symbol)
                 .foregroundStyle(Studio.textPrimary)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(.isHeader)
         } description: {
             if let message {
                 Text(message).foregroundStyle(Studio.textSecondary)
