@@ -27,6 +27,15 @@ struct Session: Identifiable, Equatable {
     /// it.
     var name: String? = nil
 
+    /// A transcript was written and there are no words in it: nobody spoke,
+    /// or nothing reached the microphone. Transcribing it again would only
+    /// write the same empty file.
+    var nothingSaid = false
+
+    /// The last line of transcribe.log, read only for a session with no
+    /// transcript: it is what tells a failed run from one never tried.
+    var logTail: String? = nil
+
     /// When this was recorded. meta.json is authoritative; the folder name is
     /// itself a timestamp, so a session whose meta is missing or unreadable
     /// still sorts and groups correctly.
@@ -93,20 +102,67 @@ struct Session: Identifiable, Equatable {
 
     /// The sidebar row's second line. What the app is doing with the session
     /// wins over what the files say: a recording in progress has no duration
-    /// and no transcript yet, and "not transcribed" would be wrong.
-    func rowSubtitle(activity: SessionActivity) -> String {
+    /// and no transcript yet, and "Not transcribed" would be wrong.
+    func rowSubtitle(activity: SessionActivity, mark: SessionMark? = nil) -> String {
         var parts: [String] = []
         if let d = duration { parts.append(Format.duration(d)) }
         if let busy = activity.rowLabel {
             parts.append(busy)
-        } else if !hasTranscript {
-            parts.append("not transcribed")
+        } else if let mark {
+            parts.append(mark.label)
         }
         if parts.isEmpty, let date {
             parts.append(date.formatted(date: .omitted, time: .shortened))
         }
         return parts.joined(separator: " · ")
     }
+
+    /// What the row marks about this session while the app is not busy
+    /// with it. Only what the files and the app say: a failed run, missing
+    /// models, a transcript with no words, a recording nobody queued.
+    func mark(activity: SessionActivity, modelsReady: Bool, transcriptionOn: Bool) -> SessionMark? {
+        guard activity == .idle else { return nil }
+        if hasTranscript { return nothingSaid ? .nothingSaid : nil }
+        switch SessionStore.NoTranscript.reason(
+            logTail: logTail, modelsReady: modelsReady, transcriptionEnabled: transcriptionOn)
+        {
+        case .off: return .audioOnly
+        case .modelsMissing: return .needsModel
+        case .failed: return .failed
+        case .waiting: return .notTranscribed
+        }
+    }
+}
+
+/// A session's state at a glance, for its row and the library's Needs
+/// Attention filter (interaction spec §4, status marks).
+enum SessionMark: Equatable {
+    case failed, needsModel, notTranscribed, nothingSaid
+    /// Transcription is switched off: audio kept on purpose.
+    case audioOnly
+
+    var label: String {
+        switch self {
+        case .failed: return "Failed"
+        case .needsModel: return "Needs speech model"
+        case .notTranscribed, .audioOnly: return "Not transcribed"
+        case .nothingSaid: return "Nothing said"
+        }
+    }
+
+    /// Beside the word, so the state is a shape as well as text.
+    var symbol: String {
+        switch self {
+        case .failed: return "exclamationmark.triangle.fill"
+        case .needsModel: return "arrow.down.circle"
+        case .notTranscribed, .audioOnly: return "text.badge.xmark"
+        case .nothingSaid: return "speaker.slash"
+        }
+    }
+
+    /// Something to do about it. Audio kept with transcription off was a
+    /// choice, not a problem.
+    var needsAttention: Bool { self != .audioOnly }
 }
 
 extension SessionActivity {
@@ -220,16 +276,30 @@ enum SessionStore {
             duration = meta["duration_seconds"] as? TimeInterval
         }
 
+        let hasTranscript = exists("transcript.json")
         return Session(
             dir: dir,
             started: started,
             duration: duration,
             meeting: meeting(in: dir),
-            hasTranscript: exists("transcript.json"),
+            hasTranscript: hasTranscript,
             hasSummary: exists("summary.json"),
             hasSpeakers: exists("speakers.json"),
-            name: name(in: dir)
+            name: name(in: dir),
+            nothingSaid: hasTranscript && saysNothing(dir),
+            logTail: hasTranscript ? nil : NoTranscript.logTail(in: dir)
         )
+    }
+
+    /// True for a transcript.json with no words in it. Listing reads no
+    /// transcripts, so only a small file is opened: an empty one is a few
+    /// hundred bytes, and one that big always holds something.
+    static func saysNothing(_ dir: URL) -> Bool {
+        let url = dir.appendingPathComponent("transcript.json")
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size < 16_384,
+            let transcript = transcript(in: dir)
+        else { return false }
+        return blocks(from: transcript.segments).isEmpty
     }
 
     static func nameURL(in dir: URL) -> URL { dir.appendingPathComponent("name.txt") }
@@ -470,6 +540,23 @@ enum SessionStore {
         return "Covers the first \(min(covered, total)) of \(total) min"
     }
 
+    /// The pill over a summary: where it was written, then by what. "Local"
+    /// only for one written on this Mac (`MeetingSummary.ranOn`).
+    static func provenance(engine: String, ranOn: String?) -> String {
+        let place = ranOn.map { "Written on \($0)" } ?? "Local summary"
+        return engine.isEmpty ? place : "\(place) · \(engine)"
+    }
+
+    /// The machine summaries are sent to when it is not this one: the oMLX
+    /// server, unless Apple's on-device model is pinned. The same test
+    /// Settings › Summaries applies to the address (`ModelList`).
+    static func summaryHost(
+        choice: String? = Config.summaryModelChoice(), host: URL = OMLXEngine(model: "").host
+    ) -> String? {
+        guard choice != Summarizer.appleChoice, !OMLXEngine.isLoopback(host.host()) else { return nil }
+        return host.host() ?? host.absoluteString
+    }
+
     /// A summary that did not get written, as a sentence that says what to
     /// do. Never the error's debug text.
     static func summaryFailure(_ error: Error) -> String {
@@ -642,11 +729,37 @@ enum SessionStore {
         }
 
         static func reason(in dir: URL) -> NoTranscript {
-            let speech = ModelsCommand.wanted()[0]
-            return reason(
-                logTail: logTail(in: dir),
-                modelsReady: (try? LocalModelStore.standard.ready(speech)) != nil,
+            reason(
+                logTail: logTail(in: dir), modelsReady: speechModelReady(),
                 transcriptionEnabled: Config.transcriptionEnabled())
+        }
+
+        static func speechModelReady() -> Bool {
+            (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) != nil
+        }
+
+        /// Why the last run failed, from the line the coordinator logged:
+        /// the error's own sentence, without the timestamp, NSError's domain
+        /// and code, or Swift's spelling of an enum case. Nil when it said
+        /// nothing a person could use.
+        static func failureReason(logTail: String?) -> String? {
+            guard let tail = logTail, let marker = tail.range(of: "transcription failed: ") else { return nil }
+            var said = tail[marker.upperBound...].trimmingCharacters(in: .whitespaces)
+            if said.hasPrefix("Error Domain=") {
+                // `Error Domain=… Code=… "The sentence." UserInfo={…}`
+                let quoted = said.split(separator: "\"", omittingEmptySubsequences: false)
+                guard quoted.count > 2 else { return nil }
+                said = String(quoted[1])
+            }
+            if said.hasPrefix("can't parse "), said.hasSuffix("meta.json") {
+                return "The file that lists the recording’s tracks (meta.json) could not be read."
+            }
+            // `notPrepared`, `unreadable(…)`, "(null)": not words.
+            guard said.contains(" "), !said.hasPrefix("("),
+                said.range(of: #"^[a-z][A-Za-z0-9]*\("#, options: .regularExpression) == nil
+            else { return nil }
+            said = said.prefix(1).uppercased() + said.dropFirst()
+            return said.hasSuffix(".") ? said : said + "."
         }
     }
 

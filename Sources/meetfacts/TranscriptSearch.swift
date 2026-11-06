@@ -11,7 +11,10 @@ import Foundation
 /// triggered it. If someone accumulates a thousand meetings this becomes the
 /// wrong shape — the cache is the seam where an index would go.
 actor TranscriptSearch {
-    private var cache: [Session.ID: String] = [:]
+    /// Each transcript's text, with the modification date it was read at:
+    /// a correction, a rename or a new transcript rewrites the file, and a
+    /// cache that outlived that would search words that are gone.
+    private var cache: [Session.ID: (stamp: Date?, text: String)] = [:]
 
     /// Sessions whose transcript contains `query`, with a match count each.
     func hits(for query: String, in sessions: [Session]) -> [Session.ID: Int] {
@@ -28,11 +31,13 @@ actor TranscriptSearch {
     }
 
     private func text(of session: Session) -> String {
-        if let cached = cache[session.id] { return cached }
+        let stamp = (try? session.dir.appendingPathComponent("transcript.json")
+            .resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if let cached = cache[session.id], cached.stamp == stamp { return cached.text }
         let joined = (SessionStore.transcript(in: session.dir)?.segments ?? [])
             .map(\.text)
             .joined(separator: "\n")
-        cache[session.id] = joined
+        cache[session.id] = (stamp, joined)
         return joined
     }
 }

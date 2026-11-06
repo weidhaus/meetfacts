@@ -20,6 +20,7 @@ struct ModelList: View {
     @State private var typedHost = Config.omlxHost()?.absoluteString ?? ""
     @State private var host = OMLXEngine(model: "").host
     @State private var insecureOptIn = Config.omlxInsecureOptIn()
+    @State private var showingServer = false
 
     /// oMLX's own admin panel, wherever the server actually is.
     private var dashboard: URL { host.appending(path: "/admin") }
@@ -51,8 +52,7 @@ struct ModelList: View {
             }
             .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
 
-            serverRow
-            keyRow
+            serverSettings
 
             if serverRunning && served.isEmpty && loaded {
                 Text("oMLX is running but serving no text model. Add one from its dashboard.")
@@ -194,6 +194,25 @@ struct ModelList: View {
                     .background(Studio.accentInk.opacity(0.12), in: Capsule())
             }
         }
+    }
+
+    /// Where oMLX is and its key: set once, if ever, so folded away — except
+    /// when the server is another machine, or over plain HTTP, which is
+    /// something to see rather than to find.
+    private var serverSettings: some View {
+        DisclosureGroup(isExpanded: $showingServer) {
+            VStack(alignment: .leading, spacing: Studio.Space.m) {
+                serverRow
+                keyRow
+            }
+            .padding(.top, Studio.Space.s)
+        } label: {
+            Text(onThisMac ? "oMLX server on this Mac" : "oMLX server on \(host.host() ?? "another machine")")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Studio.textSecondary)
+        }
+        .onChange(of: onThisMac, initial: true) { if !onThisMac { showingServer = true } }
+        .onChange(of: insecureRemote, initial: true) { if insecureRemote { showingServer = true } }
     }
 
     /// Only shown when it is needed or already in use. oMLX writes a key into

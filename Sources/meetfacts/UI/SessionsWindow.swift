@@ -65,6 +65,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// app's activity changes are worth re-reading the sessions for.
     var isOnScreen: Bool { window?.isVisible ?? false }
 
+    /// The library or Settings is open: the app is a regular one for them.
+    var hasOpenWindow: Bool { isOnScreen || settings.window?.isVisible == true }
+
     /// Changes while it was in the Dock were not read; read them now.
     func windowDidDeminiaturize(_ notification: Notification) {
         model.reload()
@@ -82,7 +85,8 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     private func windowClosed(_ closing: NSWindow) {
         model.allowsPro = LicenceStore.allowsPro
         let open = [window, settings.window].contains { $0 != nil && $0 !== closing && $0!.isVisible }
-        if !open, onClose == nil { NSApp.setActivationPolicy(.accessory) }
+        // Onboarding keeps its own Dock tile, and hands it back when it closes.
+        if !open, onClose == nil, !OnboardingWindow.shared.isOpen { NSApp.setActivationPolicy(.accessory) }
     }
 
     /// Open the window on one session, by its folder name — a notification's
@@ -244,7 +248,19 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         menu.addItem(item("Summary", #selector(showSummary), "2"))
         menu.addItem(.separator())
         menu.addItem(item("Hide Sidebar", #selector(toggleSidebar), "s", [.command, .control]))
+        menu.addItem(item("Only Recordings That Need Attention", #selector(toggleAttention)))
         menu.addItem(item("Refresh", #selector(refresh), "r"))
+        menu.addItem(.separator())
+        // The reading size (art direction §3): transcript and summary text
+        // only, never the controls or the sidebar.
+        menu.addItem(item("Actual Size", #selector(actualSize), "0"))
+        menu.addItem(item("Bigger", #selector(bigger), "+"))
+        // ⌘= as well, the unshifted key ⌘+ is on.
+        let equals = item("Bigger", #selector(bigger), "=")
+        equals.isHidden = true
+        equals.allowsKeyEquivalentWhenHidden = true
+        menu.addItem(equals)
+        menu.addItem(item("Smaller", #selector(smaller), "-"))
         menu.addItem(.separator())
         menu.addItem(
             withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
@@ -287,7 +303,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         NSApp.orderFrontStandardAboutPanel(options: [.applicationIcon: AppIcon.image(points: 128)])
     }
 
-    @objc private func openSettings() { show(settings: true, tab: settings.lastTab) }
+    @objc private func openSettings() { model.openSettings() }
     @objc private func checkForUpdates() { Updater.shared.checkForUpdates() }
     @objc private func focusSearch() { model.searchFocusRequests += 1 }
     @objc private func editParagraph() { model.editRequests += 1 }
@@ -300,6 +316,10 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     @objc private func toggleSidebar() {
         model.columns = model.columns == .detailOnly ? .all : .detailOnly
     }
+    @objc private func toggleAttention() { model.attentionOnly.toggle() }
+    @objc private func actualSize() { model.readingSize = ReadingSize.standard }
+    @objc private func bigger() { model.readingSize = ReadingSize.step(model.readingSize, by: 1) }
+    @objc private func smaller() { model.readingSize = ReadingSize.step(model.readingSize, by: -1) }
     @objc private func playPause() { model.player.toggle() }
     @objc private func skipBack() { model.player.skip(-15) }
     @objc private func skipForward() { model.player.skip(15) }
@@ -355,16 +375,23 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
             let pane: Pane = item.action == #selector(showSummary) ? .summary : .transcript
             item.state = model.pane == pane ? .on : .off
             return session != nil
-        case #selector(copyTranscript): return session?.hasTranscript ?? false
+        case #selector(copyTranscript): return session.map { $0.hasTranscript && !$0.nothingSaid } ?? false
         case #selector(showInFinder): return inLibrary && !model.selectedSessions.isEmpty
         case #selector(moveToTrash): return inLibrary && !model.selectedSessions.isEmpty
-        case #selector(editParagraph): return (session?.hasTranscript ?? false) && model.pane == .transcript
+        case #selector(editParagraph):
+            return session.map { $0.hasTranscript && !$0.nothingSaid } == true && model.pane == .transcript
         case #selector(findNext), #selector(findPrevious):
             return session != nil && model.pane == .transcript && model.searchTerm.count >= 2
         case #selector(focusSearch), #selector(refresh): return inLibrary
         case #selector(toggleSidebar):
             item.title = model.columns == .detailOnly ? "Show Sidebar" : "Hide Sidebar"
             return inLibrary
+        case #selector(toggleAttention):
+            item.state = model.attentionOnly ? .on : .off
+            return inLibrary
+        case #selector(actualSize): return inLibrary && model.readingSize != ReadingSize.standard
+        case #selector(bigger): return inLibrary && model.readingSize < ReadingSize.sizes.last!
+        case #selector(smaller): return inLibrary && model.readingSize > ReadingSize.sizes.first!
         case #selector(playPause):
             item.title = player.playing ? "Pause" : "Play"
             return audio
@@ -479,6 +506,17 @@ final class SessionsModel {
     private(set) var activities: [Session.ID: SessionActivity] = [:]
     /// Counts re-reads, so a pane showing "no transcript yet" can look again.
     private(set) var reloads = 0
+    /// Read with the sessions, for the rows' marks: whether the speech
+    /// model is installed, and whether transcription is on at all.
+    private(set) var modelsReady = true
+    private(set) var transcriptionOn = true
+    /// The library's Needs Attention filter.
+    var attentionOnly = false
+    /// Transcript and summary text size (View › Bigger, Smaller, Actual
+    /// Size), remembered between launches.
+    var readingSize = ReadingSize.stored() {
+        didSet { ReadingSize.store(readingSize) }
+    }
     /// The audio of the selected session. One per window, because it belongs
     /// to the window's selection rather than to whichever pane is showing.
     @ObservationIgnored let player = SessionPlayer()
@@ -510,6 +548,8 @@ final class SessionsModel {
 
     func reload() {
         reloads += 1
+        modelsReady = SessionStore.NoTranscript.speechModelReady()
+        transcriptionOn = Config.transcriptionEnabled()
         sessions = SessionStore.list()
         allowsPro = LicenceStore.allowsPro
         // Gone from disk while the window was closed: not selected any more.
@@ -536,6 +576,13 @@ final class SessionsModel {
         SessionsWindowController.shared.activity == nil ? nil : activities[session.id] ?? .idle
     }
 
+    /// The row's status mark (`Session.mark`).
+    func mark(of session: Session) -> SessionMark? {
+        session.mark(
+            activity: activity(of: session) ?? .idle, modelsReady: modelsReady,
+            transcriptionOn: transcriptionOn)
+    }
+
     /// The one session the detail pane is showing, if exactly one is chosen.
     var selected: Session? {
         guard selection.count == 1, let id = selection.first else { return nil }
@@ -550,9 +597,10 @@ final class SessionsModel {
         findRequest = FindRequest(step: step, serial: findRequest.serial + 1)
     }
 
-    /// Ask before trashing — or refuse, for a session still being recorded
-    /// or transcribed: its folder is open for writing, and the Trash would
-    /// take the files out from under the recorder or the transcriber.
+    /// Ask before trashing — or refuse, for a session the app is still
+    /// working on: recorded, waiting to be transcribed, transcribed or
+    /// summarized. Its folder is open for writing or about to be, and the
+    /// Trash would take the files out from under the app.
     func requestTrash(_ targets: [Session]) {
         guard !targets.isEmpty else { return }
         if let refusal = Self.trashRefusal(targets, activities: activities) {
@@ -577,6 +625,18 @@ final class SessionsModel {
                 message: "“\(busy.listTitle)” is being transcribed. Move it to the Trash once its "
                     + "transcript is ready.")
         }
+        if let waiting = targets.first(where: { activities[$0.id] == .queued }) {
+            return Failure(
+                title: "Wait for the transcript to finish",
+                message: "“\(waiting.listTitle)” is waiting to be transcribed. Move it to the Trash "
+                    + "once its transcript is ready.")
+        }
+        if let busy = targets.first(where: { activities[$0.id] == .summarizing }) {
+            return Failure(
+                title: "Wait for the summary to finish",
+                message: "“\(busy.listTitle)” is being summarized. Move it to the Trash once its "
+                    + "summary is written.")
+        }
         return nil
     }
 
@@ -589,8 +649,10 @@ final class SessionsModel {
         revealRequest = id
     }
 
-    func openSettings(on tab: SettingsSheet.Tab) {
-        SessionsWindowController.shared.show(settings: true, tab: tab)
+    /// Settings on `tab`, or with none on the pane it was last left on, as
+    /// ⌘, opens it.
+    func openSettings(on tab: SettingsSheet.Tab? = nil) {
+        SessionsWindowController.shared.show(settings: true, tab: SettingsWindowController.reopening(tab))
     }
 }
 
@@ -628,8 +690,10 @@ struct SessionsView: View {
     /// does not contain the term are gone rather than greyed: a sidebar that
     /// still shows everything has not answered the question.
     private var visible: [Session] {
-        guard !model.searchTerm.isEmpty else { return ordered }
-        return ordered.filter { model.hits[$0.id] != nil }
+        var shown = ordered
+        if !model.searchTerm.isEmpty { shown = shown.filter { model.hits[$0.id] != nil } }
+        if model.attentionOnly { shown = shown.filter { model.mark(of: $0)?.needsAttention == true } }
+        return shown
     }
 
     /// The detail pane shows a session only when exactly one is selected;
@@ -655,10 +719,10 @@ struct SessionsView: View {
     /// have already gone — so the survivors are reported by name.
     private func delete(_ targets: [Session]) {
         guard !targets.isEmpty else { return }
-        // Asked again: a recording can have started between the question
-        // and the answer.
+        // Asked again: a recording can have started, or a session been
+        // queued, between the question and the answer.
         model.refreshActivities()
-        if targets.contains(where: { model.activities[$0.id] == .recording }) {
+        if SessionsModel.trashRefusal(targets, activities: model.activities) != nil {
             return model.requestTrash(targets)
         }
         let order = ordered
@@ -725,6 +789,7 @@ struct SessionsView: View {
         .preferredColorScheme(model.appearance.colorScheme)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .environment(\.readingLayout, .forWindow(width: width))
+        .environment(\.readingSize, model.readingSize)
         .task(id: model.query) { await runSearch() }
         .confirmationDialog(
             deletePrompt,
@@ -771,6 +836,14 @@ struct SessionsView: View {
         }
         // Nothing selected, or several: nothing to play.
         .onChange(of: selected?.id) { if selected == nil { model.player.stop() } }
+        // Filtered down: a selection the list no longer shows gives way to
+        // the first one it does, as a search does.
+        .onChange(of: model.attentionOnly) {
+            let shown = Set(visible.map(\.id))
+            if !model.selection.contains(where: shown.contains), let first = visible.first?.id {
+                model.selection = [first]
+            }
+        }
         .environment(model)
     }
 
@@ -961,13 +1034,16 @@ struct LibrarySidebar: View {
             .accessibilityLabel("Sort")
 
             Button {
-                SessionsWindowController.shared.show(settings: true, tab: SettingsSheet.Tab.general)
+                // The pane it was left on, as ⌘, does.
+                model.openSettings()
             } label: {
                 Image(systemName: "gearshape")
             }
             .buttonStyle(.borderless)
             .help("Settings (⌘,)")
             .accessibilityLabel("Settings")
+
+            attentionFilter
 
             Spacer(minLength: Studio.Space.s)
 
@@ -981,12 +1057,45 @@ struct LibrarySidebar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// How many recordings need something done: failed, waiting for the
+    /// speech model, never queued, or with nothing said in them.
+    private var attentionCount: Int {
+        ordered.filter { model.mark(of: $0)?.needsAttention == true }.count
+    }
+
+    /// Needs Attention: the list down to the recordings with a mark, and
+    /// how many there are, so the library tells the truth at a glance.
+    private var attentionFilter: some View {
+        let count = attentionCount
+        return Button {
+            model.attentionOnly.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: model.attentionOnly
+                    ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                if count > 0 {
+                    Text("\(count)").font(.system(size: 11).monospacedDigit())
+                }
+            }
+            .foregroundStyle(model.attentionOnly ? Studio.accentInk : Studio.textSecondary)
+        }
+        .buttonStyle(.borderless)
+        .help(model.attentionOnly
+            ? "Show every recording"
+            : "Show only recordings that need attention (\(count))")
+        .accessibilityLabel("Only recordings that need attention")
+        .accessibilityValue(model.attentionOnly ? "On, \(count) shown" : "Off, \(count) need attention")
+    }
+
     private var sessionList: some View {
         List(selection: Binding(get: { model.selection }, set: { model.selection = $0 })) {
             if !model.query.isEmpty && visible.isEmpty && !searching {
                 // A ContentUnavailableView inside a List sits oddly; a plain
                 // row reads as part of the list, which is what it is.
                 Text(model.searchTerm.count < 2 ? "Keep typing…" : "No matches")
+                    .foregroundStyle(Studio.textSecondary)
+            } else if model.attentionOnly && visible.isEmpty {
+                Text("Nothing needs attention")
                     .foregroundStyle(Studio.textSecondary)
             }
             ForEach(SessionStore.groupedByMonth(visible)) { group in
@@ -995,7 +1104,8 @@ struct LibrarySidebar: View {
                         SessionRow(
                             session: session, matches: model.hits[session.id],
                             isSelected: model.selection.contains(session.id),
-                            activity: model.activity(of: session) ?? .idle
+                            activity: model.activity(of: session) ?? .idle,
+                            mark: model.mark(of: session)
                         )
                         .tag(session.id)
                         .id(session.id)
@@ -1109,6 +1219,7 @@ private struct SessionRow: View {
     var matches: Int?
     var isSelected = false
     var activity: SessionActivity = .idle
+    var mark: SessionMark?
 
     /// Raised when macOS draws the row as selected in the accent colour, and
     /// then the text has to follow the system's inverted ink: the Studio
@@ -1126,10 +1237,35 @@ private struct SessionRow: View {
         inverted ? AnyShapeStyle(.secondary) : AnyShapeStyle(Studio.textSecondary)
     }
 
-    /// Recording keeps its own red, with the word beside it: a state that
-    /// is only a colour is not a state.
+    /// Recording keeps its own red, and a failure the error ink, each with
+    /// the word beside it: a state that is only a colour is not a state.
     private var status: AnyShapeStyle {
-        activity == .recording && !inverted ? AnyShapeStyle(Studio.recordingInk) : secondary
+        guard !inverted else { return secondary }
+        if activity == .recording { return AnyShapeStyle(Studio.recordingInk) }
+        if mark == .failed { return AnyShapeStyle(Studio.errorInk) }
+        return secondary
+    }
+
+    /// The state as a shape beside its word (spec §4, §8): the recording
+    /// dot, an honest spinner only while the app is working on it, an
+    /// hourglass in the queue, and the mark's symbol once it is idle.
+    @ViewBuilder
+    private var statusShape: some View {
+        switch activity {
+        case .recording:
+            Circle().fill(status).frame(width: 6, height: 6)
+        case .transcribing, .summarizing:
+            ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10)
+                .accessibilityHidden(true)
+        case .queued:
+            Image(systemName: "hourglass").font(.system(size: 10)).foregroundStyle(status)
+                .accessibilityHidden(true)
+        case .idle:
+            if let mark {
+                Image(systemName: mark.symbol).font(.system(size: 10)).foregroundStyle(status)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     var body: some View {
@@ -1140,10 +1276,8 @@ private struct SessionRow: View {
                     .foregroundStyle(primary)
                     .lineLimit(1)
                 HStack(spacing: 4) {
-                    if activity == .recording {
-                        Circle().fill(status).frame(width: 6, height: 6)
-                    }
-                    Text(session.rowSubtitle(activity: activity))
+                    statusShape
+                    Text(session.rowSubtitle(activity: activity, mark: mark))
                         .font(.system(size: 12))
                         .foregroundStyle(status)
                         .lineLimit(1)
@@ -1322,32 +1456,40 @@ private struct SessionDetail: View {
             .fixedSize()
             .help("Transcript (⌘1) or Summary (⌘2)")
         }
+        // Icon and word, as the concept draws them: four bare glyphs left
+        // people guessing which one was Speakers. One short word each, so
+        // all four fit the default window; a narrower one moves them into
+        // the toolbar's own overflow. The menus carry the full names.
         ToolbarItem {
             Button(action: onActions) {
                 Label("Action Items", systemImage: "checklist")
+                    .labelStyle(.titleAndIcon)
             }
             .help("Everything still open, across every recording")
         }
         ToolbarItem {
             Button(action: onSpeakers) {
                 Label("Speakers", systemImage: "person.2")
+                    .labelStyle(.titleAndIcon)
             }
             .help("Every voice Meetfacts recognises")
         }
         ToolbarItem {
             Button(action: copyTranscript) {
                 Label(
-                    copiedTranscript ? "Copied" : "Copy Transcript",
+                    copiedTranscript ? "Copied" : "Copy",
                     systemImage: copiedTranscript ? "checkmark" : "doc.on.doc")
+                    .labelStyle(.titleAndIcon)
             }
-            .disabled(!session.hasTranscript)
+            .disabled(!session.hasTranscript || session.nothingSaid)
             .help(copiedTranscript ? "Copied to the clipboard" : "Copy the transcript as Markdown (⌥⌘C)")
         }
         ToolbarItem {
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([session.dir])
             } label: {
-                Label("Show in Finder", systemImage: "folder")
+                Label("Finder", systemImage: "folder")
+                    .labelStyle(.titleAndIcon)
             }
             .help("Show this recording in Finder (⇧⌘R)")
         }
@@ -1437,6 +1579,8 @@ private struct TranscriptPane: View {
     @State private var current = 0
     @State private var noTranscript: SessionStore.NoTranscript = .waiting
     @State private var logTail: String?
+    /// A transcript was written, with no words in it.
+    @State private var nothingSaid = false
 
     /// The paragraph being corrected — as it was when editing began, not
     /// its position, which a merge or rename renumbers — the text typed into
@@ -1486,6 +1630,17 @@ private struct TranscriptPane: View {
             if !blocks.isEmpty {
                 ScrollViewReader { proxy in
                     reading(proxy)
+                }
+            } else if loaded && nothingSaid {
+                // Not "Not Transcribed Yet": it was, and transcribing it
+                // again would write the same empty file.
+                Empty(
+                    title: "Nothing Was Said", symbol: "speaker.slash",
+                    message: "Meetfacts transcribed this recording and found no speech in it, so "
+                        + "there is nothing to read or summarize. If people were talking, test the "
+                        + "microphone and system audio with Sound Check in the M menu."
+                ) {
+                    Button("Move to Trash…") { model.requestTrash([session]) }
                 }
             } else if loaded {
                 NoTranscriptView(
@@ -1617,7 +1772,9 @@ private struct TranscriptPane: View {
     }
 
     private func load() {
-        blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
+        let transcript = SessionStore.transcript(in: session.dir)
+        blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+        nothingSaid = transcript != nil && blocks.isEmpty
         if blocks.isEmpty {
             noTranscript = SessionStore.NoTranscript.reason(in: session.dir)
             logTail = SessionStore.NoTranscript.logTail(in: session.dir)
@@ -1871,14 +2028,22 @@ struct NoTranscriptView: View {
         }
     }
 
+    /// What went wrong, from the line the coordinator logged
+    /// (`failureReason`), rather than a pointer to the folder it is in.
+    private var failedMessage: String {
+        let why = SessionStore.NoTranscript.failureReason(logTail: logTail)
+            .map { "It stopped with: \($0)" }
+            ?? "Meetfacts noted no reason beyond that, in transcribe.log in the session’s folder."
+        return retry == nil
+            ? "The recording is kept, and Meetfacts tries again the next time it starts. \(why)"
+            : "The recording is kept. \(why)"
+    }
+
     private var failed: some View {
         Empty(
             title: "Transcription Failed",
             symbol: "exclamationmark.triangle",
-            message: retry == nil
-                ? "The recording is kept, and Meetfacts tries again the next time it starts. "
-                    + "What went wrong is noted in the session’s folder."
-                : "The recording is kept. What went wrong is noted in the session’s folder."
+            message: failedMessage
         ) {
             HStack {
                 if retry != nil {
@@ -2135,6 +2300,7 @@ struct BlockView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.readingSize) private var readingSize
     @State private var hovering = false
 
     private var clock: String { Format.clock(block.startMs) }
@@ -2179,8 +2345,7 @@ struct BlockView: View {
                 // Double-click selects a word again, as it does in any text.
                 // Correcting is the Edit button, ⌘E, or the VoiceOver action.
                 Text(highlightedText)
-                    .font(.system(size: 15))
-                    .lineSpacing(23 - 15)
+                    .readingText(readingSize)
                     .foregroundStyle(Studio.textPrimary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2254,7 +2419,7 @@ struct BlockView: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xs) {
             TextEditor(text: $draft)
-                .font(.system(size: 15))
+                .font(.system(size: readingSize))
                 .focused(focus, equals: .editor)
                 .frame(minHeight: 72)
                 .scrollContentBackground(.hidden)
@@ -2319,6 +2484,7 @@ private struct SummaryPane: View {
 
     @Environment(SessionsModel.self) private var model
     @Environment(\.readingLayout) private var layout
+    @Environment(\.readingSize) private var readingSize
     @State private var summary: MeetingSummary?
     @State private var loaded = false
     @State private var generating = false
@@ -2337,6 +2503,12 @@ private struct SummaryPane: View {
     /// No engine can run at all: Generate would only fail, so it is not
     /// offered; the way to an engine is.
     @State private var noEngine = false
+    /// The server the engine that would run sends the transcript to, when
+    /// it is not this Mac.
+    @State private var elsewhere: String?
+    /// Why the last summary, automatic or asked for, was not written
+    /// (`SummaryFailure`), until one is.
+    @State private var lastFailure: String?
     /// Held until confirmed: a re-summary replaces what is on screen, and a
     /// model reworded item loses its tick.
     @State private var regenerating = false
@@ -2351,7 +2523,7 @@ private struct SummaryPane: View {
     @State private var readStamps: [Date?] = []
 
     private static func stamps(_ dir: URL) -> [Date?] {
-        ["summary.json", "transcript.json"].map {
+        ["summary.json", "transcript.json", SummaryFailure.fileName].map {
             (try? dir.appendingPathComponent($0).resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate
         }
@@ -2373,15 +2545,17 @@ private struct SummaryPane: View {
                     // The live stage rather than a fixed sentence, so the
                     // first-time case says as much as the re-summary does.
                     message: (generating ? stage.label + " " : "")
-                        + "On this machine, so a long meeting takes minutes.",
+                        + (elsewhere.map { "On \($0), so a long meeting can take minutes." }
+                            ?? "On this Mac, so a long meeting takes minutes."),
                     progress: true)
             } else {
+                let state = emptyState
                 Empty(
-                    title: loaded ? "No Summary" : "Loading…",
-                    symbol: "doc.text",
-                    message: loaded ? summaryMessage : nil
+                    title: loaded ? state.title : "Loading…",
+                    symbol: state.action == .tryAgain ? "exclamationmark.triangle" : "doc.text",
+                    message: loaded ? state.message : nil
                 ) {
-                    if loaded, session.hasTranscript { emptyActions }
+                    if loaded { emptyActions(state.action) }
                 }
             }
         }
@@ -2392,7 +2566,9 @@ private struct SummaryPane: View {
         .overlay(alignment: .top) {
             if generating && summary?.isEmpty == false {
                 working
-            } else if let failure, !generating {
+            } else if let failure, !generating, summary?.isEmpty == false {
+                // Over a summary that is still there. With none, the empty
+                // state below says it, with Try Again.
                 failureBanner(failure)
             }
         }
@@ -2421,8 +2597,9 @@ private struct SummaryPane: View {
             // Cheap: one loopback request to oMLX, or nothing at all when it
             // is not running.
             switch await Summarizer.resolveEngine() {
-            case .engine(_, let passedOver):
+            case .engine(let engine, let passedOver):
                 skipped = passedOver.map(\.reason)
+                elsewhere = engine is OMLXEngine ? SessionStore.summaryHost() : nil
                 plan = await Summarizer.plan()
             case .none:
                 noEngine = true
@@ -2430,21 +2607,30 @@ private struct SummaryPane: View {
         }
     }
 
+    private var emptyState: SummaryEmptyState {
+        SummaryEmptyState(
+            hasTranscript: session.hasTranscript, nothingSaid: session.nothingSaid,
+            allowsPro: model.allowsPro, noEngine: noEngine, lastFailure: lastFailure, plan: plan)
+    }
+
     @ViewBuilder
-    private var emptyActions: some View {
-        if !model.allowsPro {
+    private func emptyActions(_ action: SummaryEmptyState.Action) -> some View {
+        switch action {
+        case .none:
+            EmptyView()
+        case .buyPro:
             // Summaries, by hand or automatic, are Pro: the Summarizer
             // refuses either way. So this offers Pro, not a Generate button
             // that would fail.
             BuyPro(bundle: false)
-        } else if noEngine {
+        case .openSettings:
             Button("Open Settings › Summaries") { model.openSettings(on: .summaries) }
                 .buttonStyle(.borderedProminent)
-        } else {
+        case .generate, .tryAgain:
             Button {
                 generate()
             } label: {
-                Label("Generate Summary", systemImage: "sparkles")
+                Label(action == .generate ? "Generate Summary" : "Try Again", systemImage: "sparkles")
             }
             .buttonStyle(.borderedProminent)
         }
@@ -2453,6 +2639,7 @@ private struct SummaryPane: View {
     private func reread() {
         readStamps = Self.stamps(session.dir)
         summary = SessionStore.summary(in: session.dir)
+        lastFailure = SummaryFailure.load(in: session.dir)
         let blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
         slots = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks))
     }
@@ -2557,7 +2744,7 @@ private struct SummaryPane: View {
     private func page(_ summary: MeetingSummary) -> some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
             VStack(alignment: .leading, spacing: Studio.Space.s) {
-                pill(summary.engine)
+                pill(summary)
                 // Read only part of the meeting: said under the pill, as a
                 // fact about this summary rather than a warning.
                 if let coverage = summary.coverage {
@@ -2580,8 +2767,7 @@ private struct SummaryPane: View {
                 VStack(alignment: .leading, spacing: Studio.Space.s) {
                     heading("Overview")
                     Text(summary.overview)
-                        .font(.system(size: 15))
-                        .lineSpacing(23 - 15)
+                        .readingText(readingSize)
                         .foregroundStyle(Studio.textPrimary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2619,10 +2805,10 @@ private struct SummaryPane: View {
 
     /// Which model wrote this, and where it ran. Both matter, and the second
     /// one is the whole product — so it is on the page, not in a footnote.
-    private func pill(_ engine: String) -> some View {
+    private func pill(_ summary: MeetingSummary) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "sparkles").font(.system(size: 10))
-            Text(engine.isEmpty ? "Local summary" : "Local summary · \(engine)")
+            Text(SessionStore.provenance(engine: summary.engine, ranOn: summary.ranOn))
                 .font(.system(size: 11, weight: .medium))
         }
         .foregroundStyle(Studio.accentInk)
@@ -2631,11 +2817,12 @@ private struct SummaryPane: View {
         .background(Studio.accentInk.opacity(0.12), in: Capsule())
     }
 
-    /// 17 pt semibold in the primary ink: the summary is a document, and its
-    /// sections are headings, not form labels.
+    /// 17 pt semibold in the primary ink — two points over the reading
+    /// size, whatever it is: the summary is a document, and its sections are
+    /// headings, not form labels.
     private func heading(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 17, weight: .semibold))
+            .font(.system(size: readingSize + 2, weight: .semibold))
             .foregroundStyle(Studio.textPrimary)
             .accessibilityAddTraits(.isHeader)
     }
@@ -2650,8 +2837,7 @@ private struct SummaryPane: View {
                         Text("•").foregroundStyle(Studio.accentInk)
                             .accessibilityHidden(true)
                         Text(item)
-                            .font(.system(size: 15))
-                            .lineSpacing(23 - 15)
+                            .readingText(readingSize)
                             .foregroundStyle(Studio.textPrimary)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
@@ -2676,24 +2862,6 @@ private struct SummaryPane: View {
         }
     }
 
-    private var summaryMessage: String {
-        guard session.hasTranscript else { return "There is no transcript to summarize yet." }
-        // Not the engine plan: "Apple Intelligence will write it", followed
-        // by a lock, promised a summary the free tier does not write.
-        guard model.allowsPro else {
-            return "Summaries are part of Meetfacts Pro. The recording, its transcript and the "
-                + "speakers stay yours either way."
-        }
-        if noEngine {
-            return "There is no summary model to write one. Turn on Apple Intelligence in System "
-                + "Settings, or choose a model in Settings › Summaries."
-        }
-        // Which engine, and what it is standing in for, in the description —
-        // a paragraph placed among the actions is laid out beside the button
-        // rather than above it.
-        return plan ?? "Checking which model would write it…"
-    }
-
     /// Runs the same path `meetfacts summarize` runs, which also writes summary.md
     /// and summary.json — so a summary made here is the same artefact on disk,
     /// not a UI-only copy.
@@ -2707,14 +2875,67 @@ private struct SummaryPane: View {
                 summary = try await Summarizer.summarize(session: session.dir) { next in
                     Task { @MainActor in stage = next }
                 }
+                lastFailure = nil
             } catch {
                 let said = SessionStore.summaryFailure(error)
                 failure = said
+                // Shown by the empty state when there is no summary to keep.
+                lastFailure = said
                 AccessibilityNotification.Announcement(said).post()
             }
             generating = false
             startedAt = nil
         }
+    }
+}
+
+/// What the Summary pane says when there is no summary to show, and the one
+/// thing it offers. Worked out apart from the view so every case can be
+/// checked.
+struct SummaryEmptyState: Equatable {
+    enum Action: Equatable { case none, buyPro, openSettings, generate, tryAgain }
+
+    let title: String
+    let message: String
+    let action: Action
+
+    init(
+        hasTranscript: Bool, nothingSaid: Bool, allowsPro: Bool, noEngine: Bool,
+        lastFailure: String?, plan: String?
+    ) {
+        let (title, message, action): (String, String, Action) =
+            if !hasTranscript {
+                ("No Summary", "There is no transcript to summarize yet.", .none)
+            } else if nothingSaid {
+                // A transcript with no words: Generate would write an empty page.
+                ("No Summary", "Nothing was said in this recording, so there is nothing to summarize.", .none)
+            } else if !allowsPro {
+                // Not the engine plan: "Apple Intelligence will write it",
+                // followed by a lock, promised a summary the free tier does
+                // not write.
+                (
+                    "No Summary",
+                    "Summaries are part of Meetfacts Pro. The recording, its transcript and the "
+                        + "speakers stay yours either way.", .buyPro)
+            } else if let lastFailure {
+                // The last attempt's reason, not a promise that a model "will
+                // write it": an automatic summary that failed is not coming
+                // on its own.
+                ("Summary Not Written", lastFailure, noEngine ? .openSettings : .tryAgain)
+            } else if noEngine {
+                (
+                    "No Summary",
+                    "There is no summary model to write one. Turn on Apple Intelligence in System "
+                        + "Settings, or choose a model in Settings › Summaries.", .openSettings)
+            } else {
+                // Which engine, and what it is standing in for, in the
+                // description — a paragraph placed among the actions is laid
+                // out beside the button rather than above it.
+                ("No Summary", plan ?? "Checking which model would write it…", .generate)
+            }
+        self.title = title
+        self.message = message
+        self.action = action
     }
 }
 
@@ -2731,6 +2952,8 @@ struct ActionRow: View {
     var slots: [String: Int] = [:]
     let onToggle: () -> Void
 
+    @Environment(\.readingSize) private var readingSize
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
             // A real checkbox, named after its task: VoiceOver reads "Send
@@ -2743,8 +2966,7 @@ struct ActionRow: View {
                 .help(item.done ? "Mark as still open" : "Mark as done")
 
             Text(item.task)
-                .font(.system(size: 15))
-                .lineSpacing(23 - 15)
+                .readingText(readingSize)
                 .strikethrough(item.done)
                 .foregroundStyle(item.done ? Studio.textSecondary : Studio.textPrimary)
                 .textSelection(.enabled)
