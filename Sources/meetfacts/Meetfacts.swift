@@ -1168,9 +1168,22 @@ final class AppController {
     private func tick() {
         guard let session else { return }
         let elapsed = Date().timeIntervalSince(session.startedAt)
-        menuBar.update(recording: true, elapsed: Self.format(elapsed), title: recordingTitle)
-        watchRecording(session, elapsed: elapsed)
+        let mic = session.micName
+        menuBar.update(recording: true, elapsed: Self.format(elapsed), title: recordingTitle, mic: mic)
+        watchCall()
+        watchRecording(session, mic: mic, elapsed: elapsed)
         watchForMeetingEnd(session)
+    }
+
+    /// Whether a call app holds the microphone, for the one-side-missing
+    /// alarm and auto-stop, every five seconds (`lastCallCheck`).
+    private func watchCall() {
+        let now = MicRecorder.uptime
+        guard now - lastCallCheck >= 5 else { return }
+        lastCallCheck = now
+        let capturing = !AudioProcesses.capturingBundleIDs().isDisjoint(with: MeetingDetector.callApps)
+        if autoStop.callAppCapturing, !capturing { autoStop.callAppReleasedAt = now }
+        autoStop.callAppCapturing = capturing
     }
 
     /// Once a second while recording: has the meeting ended without anyone
@@ -1182,12 +1195,8 @@ final class AppController {
         // A muted headset sends zeros and a stalled mic nothing; both read as
         // silence. watchRecording has just raised whichever applies.
         autoStop.micFault = health.problems.contains { $0.id.hasPrefix("rec.mic.") }
-        if now - lastCallCheck >= 5 {
-            lastCallCheck = now
-            let capturing = !AudioProcesses.capturingBundleIDs().isDisjoint(with: MeetingDetector.callApps)
-            if autoStop.callAppCapturing, !capturing { autoStop.callAppReleasedAt = now }
-            autoStop.callAppCapturing = capturing
-        }
+        // Settings › Meetings, read live: off takes back a countdown already running.
+        autoStop.enabled = Config.autoStopEnabled()
         switch AutoStop.decide(autoStop) {
         case .wait:
             break
@@ -1197,7 +1206,7 @@ final class AppController {
             // Pushed as well: with notifications off, the countdown would
             // otherwise run out unseen.
             alertUser(
-                title: "Meeting seems over — stopping in 60 s",
+                title: "Meetfacts — Meeting seems over, stopping in 60 s",
                 body: (AutoStop.quietLimit(autoStop) == AutoStop.quietAfterCall
                     ? "The call has ended and nothing has been heard for 2 minutes."
                     : "Nothing has been heard for 10 minutes.") + " Keep Recording if it’s still going.",
@@ -1224,9 +1233,8 @@ final class AppController {
     /// Once a second while recording: every way this meeting can be going
     /// unrecorded right now, raised within seconds and cleared when it is
     /// over. Each one is the pattern of a meeting that was actually lost.
-    private func watchRecording(_ session: RecordingSession, elapsed: TimeInterval) {
-        let (micStalled, micZeros, systemStalled) = session.keepAlive()
-        let mic = session.micName
+    private func watchRecording(_ session: RecordingSession, mic: String, elapsed: TimeInterval) {
+        let (micStalled, micZeros, systemStalled, systemZeros) = session.keepAlive()
 
         // 11.05: the engine stopped 1.4 s in; the rest of a 72-minute call was lost.
         // The details hold no running counts: a row that changed every
@@ -1244,8 +1252,8 @@ final class AppController {
         // 10.13, 10.30: buffers kept coming, every sample exactly zero — a
         // muted or switched-off headset, or no permission. A live mic never
         // sends exact zeros for this long; a quiet room is not this.
-        let zerosLimit: TimeInterval = session.micHeardSignal ? 30 : 10
-        if micStalled < MicRecorder.stallLimit, micZeros >= zerosLimit {
+        if OneSideMissing.you(silentFor: micZeros, heardBefore: session.micHeardSignal, stalled: micStalled) {
+            let zerosLimit = OneSideMissing.zerosLimit(heardBefore: session.micHeardSignal)
             let cause = session.micIsLidMuted
                 ? "The lid is closed, which switches the built-in mic off. Pick another microphone."
                 : "Is it muted, switched off or out of range?"
@@ -1267,14 +1275,27 @@ final class AppController {
         } else {
             health.clear("rec.system.stopped", resolved: "Other apps’ audio is recording again")
         }
-        if session.systemHeardSignal {
-            health.clear("rec.system.silent", resolved: "Your call’s audio is recording")
-        } else if elapsed >= 180, !AudioProcesses.capturingBundleIDs().isEmpty {
+        // The category's first complaint: a call recorded with one side missing.
+        // Never heard at all is the permission; heard, then gone, is the
+        // call's audio going somewhere the recording isn't.
+        let callActive = autoStop.callAppCapturing
+        if OneSideMissing.them(callActive: callActive, silentFor: systemZeros, stalled: systemStalled) {
+            let never = !session.systemHeardSignal
             health.report(
                 "rec.system.silent", "No sound from your call is being recorded",
-                detail: "Three minutes into a call, nothing from other apps has been recorded. Check Meetfacts "
-                    + "is allowed under Screen & System Audio Recording.",
-                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                detail: never
+                    ? "A call has been on for over a minute and nothing from other apps has been recorded. "
+                        + "Allow Meetfacts under Privacy & Security › Screen & System Audio Recording."
+                    : "Nothing from other apps for over a minute while a call is on. Check Record System Audio "
+                        + "From includes your call app; Sound Check shows what is playing.",
+                settingsURL: never
+                    ? "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                    : AppLink.soundCheck)
+        } else if systemZeros < 1 {
+            health.clear("rec.system.silent", resolved: "Your call’s audio is recording")
+        } else if !callActive {
+            // The call ended: nothing to record, and nothing recovered either.
+            health.clear("rec.system.silent")
         }
 
         // The error's own text is in the log; the row says what to do.
