@@ -14,9 +14,10 @@ import Foundation
 ///   macOS has not yet asked about notifications). Then it alerts once that
 ///   ends, if it is still there.
 /// - It comes back quietly — menu and mark, no alert — only within ten
-///   minutes of an occurrence that was announced and whose end was not: a
-///   short flap is one alarm. After a "resolved", or after an occurrence
-///   nobody was told of, its return is news.
+///   minutes of the clear of an occurrence that was announced and whose end
+///   was not. Quiet returns in between neither extend nor end that window,
+///   so a flapping headset alerts once per ten minutes. After a "resolved",
+///   or when nobody was ever told, its return is news.
 /// - A quiet return that lasts a minute is announced after all: it is no
 ///   longer a flap, and the user's last word must not stay "all clear".
 /// - "Resolved" is said only for a problem that was announced and lasted a
@@ -65,8 +66,9 @@ final class Health {
     /// menu lists them in this order and the mark names the first.
     private(set) var problems: [Problem] = []
     var onChange: (() -> Void)?
-    /// When each id's last occurrence cleared, kept only while its return
-    /// would be quiet: it was announced and its end was not.
+    /// When an announced occurrence of each id cleared without a "resolved":
+    /// its returns are quiet for `cooldown` after. Set only by that clear,
+    /// removed only by one that says "resolved".
     private var cleared: [String: Date] = [:]
     /// Whether to hold back the alert for this problem id now.
     private let deferring: (_ id: String) -> Bool
@@ -116,9 +118,10 @@ final class Health {
         if let resolved, gone.announced, at.timeIntervalSince(gone.raisedAt) >= Self.resolvedAfter {
             post(Alert(title: "Meetfacts — \(resolved)", body: "Was: \(gone.text)", urgent: false, link: nil))
             cleared[id] = nil
-        } else {
-            cleared[id] = gone.announced ? at : nil
+        } else if gone.announced {
+            cleared[id] = at
         }
+        // Never announced (quiet, or held back): the window, if any, stands as it was.
         onChange?()
     }
 
