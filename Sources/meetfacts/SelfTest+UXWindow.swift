@@ -10,6 +10,7 @@ extension SelfTest {
         purchaseLinks(c)
         noTranscriptReasons(c)
         try correctionFailures(c)
+        try staleCorrections(c)
         try playerReloads(c)
         speakerChangeFailures(c)
     }
@@ -157,6 +158,70 @@ extension SelfTest {
         let block = SessionStore.blocks(from: try Transcript.read(from: dir).segments)[0]
         try SessionStore.correct(block, to: "Hello.", in: dir)
         c.expect(try Transcript.read(from: dir).segments.map(\.text), ["Hello."], "a good correction still saves")
+    }
+
+    /// An editor opened on one paragraph, then the transcript changed under
+    /// it. Paragraph ids are list positions and a merge renumbers them, so
+    /// the save must go by what was being edited — or not happen at all.
+    ///
+    /// No speakers.json in the fixture, so the merges never reach the real
+    /// voice registry.
+    private func staleCorrections(_ c: Checks) throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-uxwindow-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func reset() throws {
+            try Transcript(
+                engine: "test", model: "test", created_at: "now",
+                segments: [
+                    .init(speaker: "me", start_ms: 0, end_ms: 1000, text: "A"),
+                    .init(speaker: "them 1", start_ms: 1000, end_ms: 2000, text: "B"),
+                    .init(speaker: "them 2", start_ms: 2000, end_ms: 3000, text: "C"),
+                    .init(speaker: "me", start_ms: 3000, end_ms: 4000, text: "D"),
+                ]
+            ).write(to: dir)
+        }
+        func blocks() throws -> [TranscriptBlock] {
+            SessionStore.blocks(from: try Transcript.read(from: dir).segments)
+        }
+        func refused(_ body: () throws -> Void) -> Bool {
+            do { try body() } catch SessionStore.CorrectionError.transcriptChanged { return true } catch {}
+            return false
+        }
+
+        // Editing "them 2", which is then merged into "me": the paragraph
+        // being corrected now belongs to someone else.
+        try reset()
+        let them2 = try blocks()[2]
+        try SpeakerNaming.merge("them 2", into: "me", in: dir)
+        c.expect(
+            refused { try SessionStore.correct(them2, to: "C, corrected", in: dir) }, true,
+            "edit opened → its speaker merged → save refuses")
+        c.expect(
+            try Transcript.read(from: dir).segments.map(\.text), ["A", "B", "C", "D"],
+            "and nothing in the file changed")
+
+        // Editing "me"'s last paragraph while "them 1" is merged into "me":
+        // the list renumbers (D was block 3, is now block 2), but the words
+        // under the editor are where they were, so the save lands on D.
+        try reset()
+        let d = try blocks()[3]
+        try SpeakerNaming.merge("them 1", into: "me", in: dir)
+        c.expect(try blocks().map(\.id), [0, 1, 2], "the merge renumbers the paragraphs")
+        c.expect(try blocks()[3 - 1].text, "D", "D is now the third paragraph, not the fourth")
+        try SessionStore.correct(d, to: "D, corrected", in: dir)
+        c.expect(
+            try Transcript.read(from: dir).segments.map(\.text), ["A", "B", "C", "D, corrected"],
+            "a save after the renumbering corrects D and no other paragraph")
+
+        // The same place, different words: corrected meanwhile elsewhere.
+        try reset()
+        let c2 = try blocks()[2]
+        try SessionStore.correct(c2, to: "C!", in: dir)
+        c.expect(
+            refused { try SessionStore.correct(c2, to: "C?", in: dir) }, true,
+            "a second save over words that have since changed refuses")
     }
 
     /// The player reopens a folder only when its tracks are not the files it

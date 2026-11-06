@@ -1123,11 +1123,12 @@ private struct TranscriptPane: View {
     @State private var current = 0
     @State private var noTranscript: SessionStore.NoTranscript = .waiting
 
-    /// The paragraph being corrected, the text typed into it, and why the
-    /// last save did not happen. Held here rather than in each paragraph: a
-    /// LazyVStack lets go of rows scrolled far away, and an unsaved
-    /// correction must not go with them.
-    @State private var editing: Int?
+    /// The paragraph being corrected — as it was when editing began, not
+    /// its position, which a merge or rename renumbers — the text typed into
+    /// it, and why the last save did not happen. Held here rather than in
+    /// each paragraph: a LazyVStack lets go of rows scrolled far away, and an
+    /// unsaved correction must not go with them.
+    @State private var editing: TranscriptBlock?
     @State private var draft = ""
     @State private var editFailure: String?
     /// Where the pointer is, so ⌘E knows which paragraph is meant.
@@ -1184,13 +1185,13 @@ private struct TranscriptPane: View {
                     slot: slots[block.speaker],
                     query: query,
                     isCurrentMatch: currentMatch?.id == block.id,
-                    isEditing: editing == block.id,
+                    isEditing: isEditing(block),
                     canEdit: editing == nil,
                     draft: $draft,
-                    failure: editing == block.id ? editFailure : nil,
+                    failure: isEditing(block) ? editFailure : nil,
                     onEdit: { beginEdit(block.id) },
                     onCancel: cancelEdit,
-                    onSave: { save(block) },
+                    onSave: save,
                     onSeek: { onSeek(block.startMs) },
                     onHover: { inside in
                         if inside { hovered = block.id } else if hovered == block.id { hovered = nil }
@@ -1217,7 +1218,9 @@ private struct TranscriptPane: View {
         VStack(spacing: 0) {
             // Above the transcript rather than behind a tab: naming a voice is
             // something you do while reading what they said.
-            SpeakerBar(session: session, speakers: speakerOrder, onRenamed: reload)
+            SpeakerBar(
+                session: session, speakers: speakerOrder, locked: editing != nil,
+                onRenamed: reload)
             if !matches.isEmpty {
                 matchBar(proxy)
             }
@@ -1227,7 +1230,19 @@ private struct TranscriptPane: View {
     private func load() {
         blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
         if blocks.isEmpty { noTranscript = SessionStore.NoTranscript.reason(in: session.dir) }
+        // The paragraph under an open editor is gone or reworded: there is
+        // nothing left that the draft could correct.
+        if editing != nil, !blocks.contains(where: isEditing) { cancelEdit() }
         loaded = true
+    }
+
+    /// The same paragraph as the one being edited: same words from the same
+    /// speaker at the same place in the file. Not the id, which is only its
+    /// position in this list.
+    private func isEditing(_ block: TranscriptBlock) -> Bool {
+        guard let editing else { return false }
+        return block.segments == editing.segments && block.speaker == editing.speaker
+            && block.text == editing.text
     }
 
     private func reload() {
@@ -1241,7 +1256,7 @@ private struct TranscriptPane: View {
         guard editing == nil, let id, let block = blocks.first(where: { $0.id == id }) else { return }
         draft = block.text
         editFailure = nil
-        editing = id
+        editing = block
     }
 
     private func cancelEdit() {
@@ -1253,7 +1268,8 @@ private struct TranscriptPane: View {
     /// write keeps the editor open with the text in it and says why, rather
     /// than showing the old wording as though the correction had been
     /// thrown away (interaction spec §5).
-    private func save(_ block: TranscriptBlock) {
+    private func save() {
+        guard let block = editing else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         // An empty correction would silently delete the paragraph, which is
         // not what an accidental select-all-then-delete meant.
@@ -1438,6 +1454,9 @@ struct FlowLayout: Layout {
 private struct SpeakerBar: View {
     let session: Session
     let speakers: [String]
+    /// A correction is open: renaming or merging would renumber the
+    /// paragraphs under it, so the chips wait until it is saved or cancelled.
+    var locked = false
     let onRenamed: () -> Void
 
     var body: some View {
@@ -1448,7 +1467,7 @@ private struct SpeakerBar: View {
                     SpeakerChip(
                         session: session, speaker: speaker, slot: slots[speaker],
                         others: speakers.filter { $0 != speaker },
-                        onRenamed: onRenamed)
+                        locked: locked, onRenamed: onRenamed)
                 }
             }
             .padding(.horizontal, 12)
@@ -1465,6 +1484,7 @@ private struct SpeakerChip: View {
     let slot: Int?
     /// The other voices in this recording, so one can be folded into another.
     let others: [String]
+    var locked = false
     let onRenamed: () -> Void
 
     @State private var editing = false
@@ -1497,7 +1517,8 @@ private struct SpeakerChip: View {
             .background(.quaternary, in: Capsule())
         }
         .buttonStyle(.plain)
-        .help(named ? "Rename \(speaker)" : "Name this speaker")
+        .disabled(locked)
+        .help(locked ? "Save or cancel the correction first" : named ? "Rename \(speaker)" : "Name this speaker")
         .accessibilityLabel(named ? "Rename \(speaker)" : "Name \(speaker)")
         .popover(isPresented: $editing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
