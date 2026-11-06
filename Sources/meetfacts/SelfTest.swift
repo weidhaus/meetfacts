@@ -730,6 +730,11 @@ struct SelfTest: ParsableCommand {
         c.expect(
             Updater.instancesRespond(to: NSSelectorFromString("updaterShouldRelaunchApplication:")), false,
             "Updater never implements updaterShouldRelaunchApplication")
+        // Sparkle quits the app with a quit Apple event, which AppKit refuses
+        // while a sheet is up; updaterWillRelaunchApplication takes them down.
+        c.expect(
+            Updater.instancesRespond(to: NSSelectorFromString("updaterWillRelaunchApplication:")), true,
+            "Updater ends open sheets before Sparkle quits the app")
 
         // Whether a copy hands over to launchd decides who supervises it after
         // an update. Getting it wrong is silent: two copies, or none.
