@@ -30,6 +30,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// Titled when the menu opens, because what it does is a setting.
     private let commandQItem = NSMenuItem(
         title: "Quit Meetfacts", action: #selector(commandQ), keyEquivalent: "q")
+    /// Controls › Start Recording, there only while something can record.
+    private let recordItem = NSMenuItem(
+        title: "Start Recording", action: #selector(toggleRecording), keyEquivalent: "r")
     /// The File and Controls menus' delegate: ⌘←, ⌘→ and ⌘⌫ go to text.
     private let lineKeys = LineEditingKeys()
 
@@ -54,7 +57,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// Start or stop a recording from the window's own menus (Controls ›
     /// Start/Stop Recording, ⌘R). The daemon sets both; nil in `meetfacts
     /// sessions`, which cannot record, and the item is then left out.
-    var onToggleRecording: (() -> Void)?
+    var onToggleRecording: (() -> Void)? {
+        didSet { recordItem.isHidden = onToggleRecording == nil }
+    }
     var isRecording: (() -> Bool)?
 
     func windowWillClose(_ notification: Notification) {
@@ -121,6 +126,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false)
         window.title = "Meetfacts"
+        window.onSpace = { [weak self] in self?.spacePlays() ?? false }
         // The sidebar runs under the title bar, as it does in Mail and Notes.
         window.titlebarAppearsTransparent = false
         window.titleVisibility = .visible
@@ -155,8 +161,13 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     // MARK: - Menu bar
 
     /// The app's menus while a window is open (HIG, The menu bar): every
-    /// command in the window is in here too, with its shortcut, so it can
-    /// be found, learned, and reached with Full Keyboard Access.
+    /// command the window offers is in here too — the sheets, Generate and
+    /// Retry, naming a speaker, playing — with its shortcut where it has
+    /// one, so it can be found and learned, and reached from the keyboard
+    /// and by Voice Control where Tab does not go: without Full Keyboard
+    /// Access, Tab stops at the search field and the list. A paragraph's
+    /// own timestamp and Edit buttons are the one exception; those are the
+    /// paragraph's accessibility actions, and Edit › Edit Paragraph.
     ///
     /// ⌘Q used to be bound to nothing at all, on the reasoning that quitting
     /// from here would take the recorder down with the window. That is a real
@@ -216,6 +227,10 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         menu.addItem(item("Copy Transcript", #selector(copyTranscript), "c", [.command, .option]))
         menu.addItem(item("Show in Finder", #selector(showInFinder), "R"))
         menu.addItem(.separator())
+        // Retitled from what the pane would do now (`PaneCommand`).
+        menu.addItem(item("Transcribe Now", #selector(transcriptionCommand)))
+        menu.addItem(item("Generate Summary", #selector(summaryCommand)))
+        menu.addItem(.separator())
         menu.addItem(item("Move to Trash", #selector(moveToTrash), Self.key(NSBackspaceCharacter)))
         menu.addItem(.separator())
         menu.addItem(
@@ -244,6 +259,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         menu.addItem(findItem)
         menu.addItem(.separator())
         menu.addItem(item("Edit Paragraph", #selector(editParagraph), "e"))
+        // The chips above the transcript, one item each: the same popover.
+        let speakers = NSMenu(title: "Name Speaker")
+        speakers.delegate = self
+        let speakersItem = NSMenuItem(title: "Name Speaker", action: nil, keyEquivalent: "")
+        speakersItem.submenu = speakers
+        menu.addItem(speakersItem)
         return menu
     }
 
@@ -254,7 +275,8 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Hide Sidebar", #selector(toggleSidebar), "s", [.command, .control]))
         menu.addItem(item("Only Recordings That Need Attention", #selector(toggleAttention)))
-        menu.addItem(item("Refresh", #selector(refresh), "r"))
+        // No key: ⌘R is Start Recording, and ⇧⌘R is Show in Finder.
+        menu.addItem(item("Refresh", #selector(refresh)))
         menu.addItem(.separator())
         // The reading size (art direction §3): transcript and summary text
         // only, never the controls or the sidebar.
@@ -277,12 +299,19 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     private func controlsMenu() -> NSMenu {
         let menu = NSMenu(title: "Controls")
         menu.delegate = lineKeys
-        menu.addItem(item("Play", #selector(playPause)))
+        // Space anywhere in the window that does not use it itself: the
+        // menu hands it on (`LineEditingKeys`) and the window plays when
+        // nothing on the way took it (`SessionsWindow.keyDown`).
+        menu.addItem(item("Play", #selector(playPause), " ", []))
         menu.addItem(item("Back 15 Seconds", #selector(skipBack), Self.key(NSLeftArrowFunctionKey)))
         menu.addItem(item("Forward 15 Seconds", #selector(skipForward), Self.key(NSRightArrowFunctionKey)))
         menu.addItem(.separator())
         menu.addItem(item("Mute Me", #selector(muteMe)))
         menu.addItem(item("Mute Them", #selector(muteThem)))
+        menu.addItem(.separator())
+        recordItem.target = self
+        recordItem.isHidden = onToggleRecording == nil
+        menu.addItem(recordItem)
         return menu
     }
 
@@ -291,6 +320,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         menu.addItem(
             withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         menu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(item("Action Items…", #selector(showActionItems)))
+        menu.addItem(item("Speakers…", #selector(showSpeakers)))
         menu.addItem(.separator())
         menu.addItem(
             withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)),
@@ -330,6 +362,35 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     @objc private func skipForward() { model.player.skip(15) }
     @objc private func muteMe() { model.player.youOn.toggle() }
     @objc private func muteThem() { model.player.themOn.toggle() }
+    @objc private func toggleRecording() { onToggleRecording?() }
+    @objc private func showActionItems() { model.showingActions = true }
+    @objc private func showSpeakers() { model.showingSpeakers = true }
+
+    @objc private func transcriptionCommand() {
+        guard let id = model.selected?.id else { return }
+        model.pane = .transcript
+        model.transcriptionRequest = id
+    }
+
+    @objc private func summaryCommand() {
+        guard let id = model.selected?.id else { return }
+        model.pane = .summary
+        model.summaryRequest = id
+    }
+
+    @objc private func nameSpeaker(_ sender: NSMenuItem) {
+        guard let id = model.selected?.id, let speaker = sender.representedObject as? String else { return }
+        model.pane = .transcript
+        model.namingRequest = .init(session: id, speaker: speaker)
+    }
+
+    /// Space that reached the library window with nothing on the way
+    /// wanting it: play or pause, if there is anything to play.
+    private func spacePlays() -> Bool {
+        guard model.selected != nil, !model.player.isEmpty else { return false }
+        model.player.toggle()
+        return true
+    }
 
     @objc private func copyTranscript() {
         if let session = model.selected { SessionDetail.copyTranscript(of: session) }
@@ -360,8 +421,25 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
     /// moment it is shown rather than when the menu was built — an item that
     /// says "Quit" and closes a window is worse than no item.
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu.title == "Name Speaker" { return speakerItems(menu) }
         commandQItem.title = Config.commandQQuits()
             ? "Quit Meetfacts" : "Close Window, Keep Recording"
+    }
+
+    /// Edit › Name Speaker: the voices of the transcript on screen, in the
+    /// order of the chips.
+    private func speakerItems(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let speakers = model.speakerMenu.flatMap { $0.session == model.selected?.id ? $0.speakers : nil } ?? []
+        guard !speakers.isEmpty else {
+            menu.addItem(NSMenuItem(title: "No Speakers", action: nil, keyEquivalent: ""))
+            return
+        }
+        for speaker in speakers {
+            let entry = item(SessionStore.isNamed(speaker) ? "Rename \(speaker)…" : "Name \(speaker)…", #selector(nameSpeaker))
+            entry.representedObject = speaker
+            menu.addItem(entry)
+        }
     }
 
     /// Every item stays in its menu and greys out when it cannot act (HIG:
@@ -408,6 +486,32 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
             item.state = player.themOn ? .off : .on
             return audio && player.hasThem
         case #selector(checkForUpdates): return Updater.shared.canCheck
+        default: return validateSessionItem(item, session: session, inLibrary: inLibrary)
+        }
+    }
+
+    /// The items added in round 4: recording, the sheets, and the commands
+    /// the session's panes offer (`PaneCommand`), titled as they would act.
+    private func validateSessionItem(_ item: NSMenuItem, session: Session?, inLibrary: Bool) -> Bool {
+        switch item.action {
+        case #selector(toggleRecording):
+            item.isHidden = onToggleRecording == nil
+            item.title = isRecording?() == true ? "Stop Recording" : "Start Recording"
+            return onToggleRecording != nil
+        case #selector(showActionItems), #selector(showSpeakers): return inLibrary
+        case #selector(transcriptionCommand):
+            let command = session.flatMap { model.transcriptionCommand?.for($0) }
+            item.title = command?.title ?? "Transcribe Now"
+            return command?.enabled ?? false
+        case #selector(summaryCommand):
+            let command = session.map {
+                model.summaryCommand?.for($0) ?? PaneCommand.summary(of: $0, allowsPro: model.allowsPro)
+            }
+            item.title = command?.title ?? "Generate Summary"
+            return command?.enabled ?? false
+        case #selector(nameSpeaker):
+            guard let session, let menu = model.speakerMenu, menu.session == session.id else { return false }
+            return !menu.locked
         default: return true
         }
     }
@@ -415,7 +519,16 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
 
 /// The library's window. Its own class so the menus can tell it from
 /// Settings and the sheets over it.
-final class SessionsWindow: NSWindow {}
+final class SessionsWindow: NSWindow {
+    /// Space that went the whole way up the responder chain unclaimed: no
+    /// text, button or other control with focus wanted it. True if it played.
+    var onSpace: () -> Bool = { false }
+
+    override func keyDown(with event: NSEvent) {
+        if LineEditingKeys.isSpace(event), onSpace() { return }
+        super.keyDown(with: event)
+    }
+}
 
 /// ⌘←, ⌘→ and ⌘⌫ belong to the text being typed, in any window.
 ///
@@ -432,14 +545,28 @@ final class LineEditingKeys: NSObject, NSMenuDelegate {
         guard let text = NSApp.keyWindow?.firstResponder as? NSText, text.isEditable else { return nil }
         return text
     }
+    /// The window a keystroke is sent on to. Swappable for selftest.
+    var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     private var pending: (text: NSText, event: NSEvent)?
+    private var pendingSpace: (window: NSWindow, event: NSEvent)?
 
     /// Claims the keystroke and sends it on. Answering false is not enough:
     /// AppKit then searches the menu's items itself and the item takes it.
+    ///
+    /// Space too, which is Controls › Play: a menu key without a modifier
+    /// would take it from a search field, a focused button or a checkbox.
+    /// So it goes to the window like any key, and what has focus gets it
+    /// first; only Space nothing took reaches `SessionsWindow.keyDown`.
     func menuHasKeyEquivalent(
         _ menu: NSMenu, for event: NSEvent, target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
         action: UnsafeMutablePointer<Selector?>
     ) -> Bool {
+        if Self.isSpace(event), let window = keyWindow() {
+            pendingSpace = (window, event)
+            target.pointee = self
+            action.pointee = #selector(sendSpace)
+            return true
+        }
         guard Self.isLineEditingKey(event), let text = focusedText() else { return false }
         pending = (text, event)
         target.pointee = self
@@ -451,6 +578,19 @@ final class LineEditingKeys: NSObject, NSMenuDelegate {
         guard let (text, event) = pending else { return }
         pending = nil
         text.keyDown(with: event)
+    }
+
+    @objc private func sendSpace(_ sender: Any?) {
+        guard let (window, event) = pendingSpace else { return }
+        pendingSpace = nil
+        window.sendEvent(event)
+    }
+
+    /// Space with no modifiers, the Play key.
+    nonisolated static func isSpace(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        return event.type == .keyDown && modifiers.isEmpty && event.charactersIgnoringModifiers == " "
     }
 
     nonisolated static func isLineEditingKey(_ event: NSEvent) -> Bool {
@@ -499,6 +639,22 @@ final class SessionsModel {
     /// File › Rename…, and the list's Rename: the detail pane puts the cursor
     /// in the title and clears it.
     var renameRequest = false
+    /// The two sheets, from the toolbar and from Window › Action Items… and
+    /// Speakers….
+    var showingActions = false
+    var showingSpeakers = false
+    /// What File › Transcribe Now and Generate Summary say for the session
+    /// on screen, as its panes last worked it out (`PaneCommand`).
+    var transcriptionCommand: PaneCommand?
+    var summaryCommand: PaneCommand?
+    /// Those two items, chosen: the session they were chosen for. The pane
+    /// showing it acts and clears the request.
+    var transcriptionRequest: Session.ID?
+    var summaryRequest: Session.ID?
+    /// Edit › Name Speaker: the voices above the transcript on screen, and
+    /// whether a correction has them locked; and the one chosen.
+    var speakerMenu: SpeakerMenu?
+    var namingRequest: NamingRequest?
     /// The sessions the user asked to delete, held until they confirm.
     var pendingDelete: [Session] = []
     /// A file operation that did not happen, with a title saying which one.
@@ -529,6 +685,17 @@ final class SessionsModel {
     struct FindRequest: Equatable {
         let step: Int
         let serial: Int
+    }
+
+    struct SpeakerMenu: Equatable {
+        let session: Session.ID
+        let speakers: [String]
+        let locked: Bool
+    }
+
+    struct NamingRequest: Equatable {
+        let session: Session.ID
+        let speaker: String
     }
 
     struct Failure: Sendable {
@@ -681,8 +848,6 @@ struct SessionsView: View {
     @Bindable var model: SessionsModel
 
     @State private var sort: SessionSort = .init(rawValue: Config.sessionSort() ?? "") ?? .newest
-    @State private var showingSpeakers = false
-    @State private var showingActions = false
     @State private var searching = false
     /// The window's width, which sets the reading surface's padding and the
     /// title size (`ReadingLayout`).
@@ -826,12 +991,12 @@ struct SessionsView: View {
         } message: {
             Text(model.failure?.message ?? "")
         }
-        .sheet(isPresented: $showingSpeakers) {
+        .sheet(isPresented: $model.showingSpeakers) {
             SpeakerManager { model.reload() }
         }
-        .sheet(isPresented: $showingActions) {
+        .sheet(isPresented: $model.showingActions) {
             ActionItems(sessions: ordered) { id in
-                showingActions = false
+                model.showingActions = false
                 model.selection = [id]
                 model.pane = .summary
             }
@@ -907,8 +1072,8 @@ struct SessionsView: View {
             SessionDetail(
                 session: session, pane: $model.pane, query: model.query,
                 onRename: { rename(session, to: $0) },
-                onSpeakers: { showingSpeakers = true },
-                onActions: { showingActions = true }
+                onSpeakers: { model.showingSpeakers = true },
+                onActions: { model.showingActions = true }
             )
             .id(session.id)
             .transition(.opacity)
@@ -1630,6 +1795,10 @@ private struct TranscriptPane: View {
 
     private var speakerOrder: [String] { SessionStore.speakerOrder(in: blocks) }
 
+    private var speakerMenu: SessionsModel.SpeakerMenu {
+        .init(session: session.id, speakers: speakerOrder, locked: editing != nil)
+    }
+
     var body: some View {
         Group {
             if !blocks.isEmpty {
@@ -1664,6 +1833,14 @@ private struct TranscriptPane: View {
             guard isEnabled else { return }
             beginEdit(paragraphToEdit)
         }
+        .onChange(of: speakerMenu, initial: true) { model.speakerMenu = speakerMenu }
+        .onDisappear { if model.speakerMenu?.session == session.id { model.speakerMenu = nil } }
+        // Edit › Name Speaker: the chip's own popover.
+        .onChange(of: model.namingRequest) {
+            guard let request = model.namingRequest, request.session == session.id else { return }
+            model.namingRequest = nil
+            openNaming(request.speaker)
+        }
         .confirmationDialog(
             mergeWording?.title ?? "",
             isPresented: Binding(get: { pendingMerge != nil }, set: { if !$0 { pendingMerge = nil } }),
@@ -1679,9 +1856,10 @@ private struct TranscriptPane: View {
         }
     }
 
-    /// The reading surface. Space plays and pauses here — only here, and
-    /// only when no control inside has focus — so a focused button, a field,
-    /// or a correction being typed keeps its Space.
+    /// The reading surface. Space plays and pauses here only when no control
+    /// inside has focus, so a focused button, a field, or a correction being
+    /// typed keeps its Space; elsewhere in the window, Space nothing took
+    /// is Controls › Play (`SessionsWindow.keyDown`).
     private func reading(_ proxy: ScrollViewProxy) -> some View {
         ScrollView { column }
             .focusable()
@@ -1967,11 +2145,26 @@ struct NoTranscriptView: View {
 
     private var retry: ((URL) -> Void)? { SessionsWindowController.shared.onRetryTranscription }
 
+    /// File › Transcribe Now, Retry Transcription or Turn On Transcription.
+    private var command: PaneCommand {
+        .transcription(shown, canRetry: retry != nil, session: session.id)
+    }
+
     var body: some View {
         content
             .onChange(of: reason) { retried = false }
             .onChange(of: logTail) { retried = false }
             .onChange(of: activity) { retried = false }
+            .onChange(of: command, initial: true) { model.transcriptionCommand = command }
+            .onDisappear {
+                if model.transcriptionCommand?.session == session.id { model.transcriptionCommand = nil }
+            }
+            .onChange(of: model.transcriptionRequest, initial: true) {
+                guard model.transcriptionRequest == session.id else { return }
+                model.transcriptionRequest = nil
+                guard command.enabled else { return }
+                if shown == .off { turnOn() } else { requeue() }
+            }
     }
 
     @ViewBuilder
@@ -2581,7 +2774,11 @@ private struct SummaryPane: View {
             guard !loaded else { return }
             reread()
             loaded = true
+            takeRequest()
         }
+        .onChange(of: command, initial: true) { model.summaryCommand = command }
+        .onDisappear { if model.summaryCommand?.session == session.id { model.summaryCommand = nil } }
+        .onChange(of: model.summaryRequest) { takeRequest() }
         // Summarized while the window was closed, or just now by the app:
         // the list is re-read either way.
         .onChange(of: session.hasSummary) { reread() }
@@ -2610,6 +2807,23 @@ private struct SummaryPane: View {
                 noEngine = true
             }
         }
+    }
+
+    /// What File › Generate Summary says and does for this session.
+    private var command: PaneCommand {
+        let shown = summary?.isEmpty == false
+        return .summary(
+            session: session.id, hasSummary: shown, action: emptyState.action,
+            canRegenerate: model.allowsPro && !noEngine, failed: failure != nil,
+            busy: generating || summarizingElsewhere || !loaded)
+    }
+
+    /// The menu item chosen: what the pane's own button would do.
+    private func takeRequest() {
+        guard loaded, model.summaryRequest == session.id else { return }
+        model.summaryRequest = nil
+        guard command.enabled else { return }
+        if summary?.isEmpty == false, failure == nil { regenerating = true } else { generate() }
     }
 
     private var emptyState: SummaryEmptyState {
@@ -2891,6 +3105,58 @@ private struct SummaryPane: View {
             generating = false
             startedAt = nil
         }
+    }
+}
+
+/// A command one of a session's panes offers the menu bar: what the item
+/// says, and whether it can run now. Kept with the session it is for, so a
+/// pane on its way out cannot speak for the one replacing it.
+struct PaneCommand: Equatable {
+    let session: Session.ID
+    let title: String
+    let enabled: Bool
+
+    func `for`(_ shown: Session) -> PaneCommand? { session == shown.id ? self : nil }
+
+    /// File › Transcribe Now, from what the empty transcript pane says.
+    static func transcription(
+        _ shown: SessionStore.NoTranscript.Shown, canRetry: Bool, session: Session.ID
+    ) -> PaneCommand {
+        switch shown {
+        case .off: return PaneCommand(session: session, title: "Turn On Transcription", enabled: true)
+        case .failed: return PaneCommand(session: session, title: "Retry Transcription", enabled: canRetry)
+        case .notQueued: return PaneCommand(session: session, title: "Transcribe Now", enabled: canRetry)
+        default: return PaneCommand(session: session, title: "Transcribe Now", enabled: false)
+        }
+    }
+
+    /// File › Generate Summary, from the Summary pane: Summarize Again… over
+    /// a summary (it asks first), Try Summary Again after a failure,
+    /// Generate Summary before there is one. Greyed out while one is being
+    /// written, and wherever the pane offers no button.
+    static func summary(
+        session: Session.ID, hasSummary: Bool, action: SummaryEmptyState.Action, canRegenerate: Bool,
+        failed: Bool, busy: Bool
+    ) -> PaneCommand {
+        let title: String
+        let enabled: Bool
+        if hasSummary {
+            title = failed ? "Try Summary Again" : "Summarize Again…"
+            enabled = canRegenerate
+        } else {
+            title = action == .tryAgain ? "Try Summary Again" : "Generate Summary"
+            enabled = action == .generate || action == .tryAgain
+        }
+        return PaneCommand(session: session, title: title, enabled: enabled && !busy)
+    }
+
+    /// Before the Summary pane has been opened, from the files: chosen, it
+    /// opens the pane, which then does what the pane would.
+    static func summary(of session: Session, allowsPro: Bool) -> PaneCommand {
+        let possible = allowsPro && session.hasTranscript && !session.nothingSaid
+        return PaneCommand(
+            session: session.id, title: session.hasSummary ? "Summarize Again…" : "Generate Summary",
+            enabled: possible)
     }
 }
 

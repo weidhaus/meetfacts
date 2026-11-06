@@ -249,7 +249,7 @@ struct PlayerBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(player.playing ? "Pause (Space in the transcript)" : "Play (Space in the transcript)")
+            .help(player.playing ? "Pause (Space)" : "Play (Space)")
             .accessibilityLabel(player.playing ? "Pause" : "Play")
             button("goforward.15", "Forward 15 seconds", key: "⌘→") { player.skip(15) }
         }
