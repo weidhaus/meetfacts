@@ -57,6 +57,8 @@ final class MenuBarController: NSObject {
     private let liveMeterItem = NSMenuItem()
     private let liveMeter = SoundCheckView(rows: 2)
     private var liveMeterTimer: Timer?
+    /// What VoiceOver has been told, so it hears changes and never a tick.
+    private var spoken = MenuAnnouncer()
 
     var onToggle: (() -> Void)?
     var onRetryTranscription: (() -> Void)?
@@ -355,6 +357,7 @@ final class MenuBarController: NSObject {
         stateLabel.title = "Starting…"
         toggleItem.title = "Starting…"
         toggleItem.isEnabled = false
+        say(spoken.phase(.starting))
     }
 
     /// Reflect recording state in the glyph and menu item titles. The menu
@@ -362,8 +365,12 @@ final class MenuBarController: NSObject {
     /// counter lives in the menu's state label. Call once a second while
     /// recording.
     /// `title` is the meeting's, shown under the state while recording, and
-    /// `mic` the microphone's, over its meter.
-    func update(recording: Bool, elapsed: String?, title: String? = nil, mic: String? = nil) {
+    /// `mic` the microphone's, over its meter. `lasted`, as a recording
+    /// stops: how long it ran, which VoiceOver hears.
+    func update(
+        recording: Bool, elapsed: String?, title: String? = nil, mic: String? = nil, lasted: TimeInterval? = nil
+    ) {
+        say(spoken.phase(recording ? .recording : .idle, lasted: lasted))
         toggleItem.isEnabled = true
         stateLabel.title = recording ? "Recording · \(elapsed ?? "0:00")" : "Idle"
         stateLabel.subtitle = recording ? title : nil
@@ -489,6 +496,7 @@ final class MenuBarController: NSObject {
             problems.count > 1 ? "\(first.text), and \(problems.count - 1) more" : first.text
         }
         showState()
+        say(spoken.problems(problems))
     }
 
     /// Enabled, so it reads at full contrast and can be acted on. A problem
@@ -542,6 +550,15 @@ final class MenuBarController: NSObject {
     func setAutoStop(_ secondsLeft: Int?) {
         keepRecordingItem.isHidden = secondsLeft == nil
         keepRecordingItem.title = "Keep Recording — Stopping in \(secondsLeft ?? 0) s"
+        say(spoken.countdown(secondsLeft))
+    }
+
+    /// VoiceOver says it, whichever app is in front (`MenuAnnouncer`).
+    private func say(_ text: String?) {
+        guard let text, let button = statusItem.button else { return }
+        NSAccessibility.post(
+            element: button, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     @objc private func keepRecordingClicked() { onKeepRecording?() }
@@ -883,5 +900,54 @@ extension MenuBarController: NSMenuDelegate {
             }
         }
         rebuildAudioMenus()
+    }
+}
+
+/// What VoiceOver hears from the menu bar: a recording starting and stopping,
+/// auto-stop's countdown, a problem as it is alerted (`Health`'s policy, so a
+/// flapping headset is said once). None of it was spoken before, and with
+/// notifications off a problem was not said at all. Transitions only, and
+/// short: the once-a-second updates in between say nothing, and whatever is
+/// said can end up in the recording of the other side.
+struct MenuAnnouncer {
+    enum Phase { case idle, starting, recording }
+
+    private(set) var phase = Phase.idle
+    private var countingDown = false
+    /// The problems already said, by id.
+    private var said: Set<String> = []
+
+    /// A failed start says nothing here: its problem row says why.
+    mutating func phase(_ new: Phase, lasted: TimeInterval? = nil) -> String? {
+        defer { phase = new }
+        guard new != phase else { return nil }
+        switch new {
+        case .starting: return "Starting recording"
+        case .recording: return "Recording"
+        case .idle: return phase == .recording ? "Recording stopped" + (lasted.map { ", \(Self.spoken($0))" } ?? "") : nil
+        }
+    }
+
+    mutating func countdown(_ secondsLeft: Int?) -> String? {
+        defer { countingDown = secondsLeft != nil }
+        guard let secondsLeft, !countingDown else { return nil }
+        return "Meetfacts: the meeting seems over, recording stops in \(secondsLeft) seconds. "
+            + "Choose Keep Recording to carry on."
+    }
+
+    mutating func problems(_ problems: [Health.Problem]) -> String? {
+        let alerted = problems.filter(\.announced)
+        defer { said = Set(alerted.map(\.id)) }
+        let new = alerted.filter { !said.contains($0.id) }.map(\.text)
+        return new.isEmpty ? nil : "Meetfacts: " + new.joined(separator: ". ")
+    }
+
+    /// "1 hour 5 minutes", "12 minutes", "40 seconds": a duration as words,
+    /// where "12:34" would be read as a time of day.
+    static func spoken(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds)), hours = total / 3600, minutes = total % 3600 / 60
+        func count(_ n: Int, _ unit: String) -> String { "\(n) \(unit)\(n == 1 ? "" : "s")" }
+        if hours > 0 { return minutes > 0 ? "\(count(hours, "hour")) \(count(minutes, "minute"))" : count(hours, "hour") }
+        return minutes > 0 ? count(minutes, "minute") : count(total, "second")
     }
 }

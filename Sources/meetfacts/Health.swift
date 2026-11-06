@@ -140,18 +140,24 @@ final class Health {
 
     /// On the minute timer and when a deferral ends: alert what was held back
     /// and is still here, and a quiet return that has outlasted a flap.
+    /// `onChange` when it alerts: VoiceOver hears what was alerted (`MenuAnnouncer`).
     func releaseDeferred() {
         let at = now()
+        var released = false
         for i in problems.indices where !problems[i].announced && !deferring(problems[i].id) {
             guard !problems[i].quiet || at.timeIntervalSince(problems[i].raisedAt) >= Self.resolvedAfter else { continue }
             announce(&problems[i])
+            released = true
         }
+        if released { onChange?() }
     }
 
+    /// Pushed as urgent only while the meeting is going unrecorded: a warning
+    /// — a lobby's "no sound yet", a full disk ahead — is news, not an alarm.
     private func announce(_ problem: inout Problem) {
         problem.announced = true
-        post(Alert(title: "Meetfacts — \(problem.text)", body: problem.detail ?? problem.text, urgent: true,
-                   link: problem.settingsURL ?? AppLink.menu))
+        post(Alert(title: "Meetfacts — \(problem.text)", body: problem.detail ?? problem.text,
+                   urgent: problem.severity == .critical, link: problem.settingsURL ?? AppLink.menu))
     }
 
     @discardableResult

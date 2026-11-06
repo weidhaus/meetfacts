@@ -234,15 +234,36 @@ final class ConsentPanel {
     }
 
     /// The recording runs: ask once more, on the record, then get out of the
-    /// way after ten seconds.
+    /// way (`autoCloseDelay`). Both said aloud: the panel changing under
+    /// VoiceOver, or going, is otherwise silent.
     func recordingStarted() {
-        guard panel?.isVisible == true else { return }
+        guard let panel, panel.isVisible else { return }
         model.phase = .recording
+        Self.say(Self.recordingAnnouncement(model.language), on: panel)
+        guard let delay = Self.autoCloseDelay(voiceOver: NSWorkspace.shared.isVoiceOverEnabled) else { return }
         autoClose = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             self?.close()
+            Self.say("Recording consent closed. Meetfacts is still recording.", on: NSApplication.shared)
         }
+    }
+
+    /// Ten seconds is enough to read the question, not to find it with
+    /// VoiceOver and read it out: then it stays until Close.
+    nonisolated static func autoCloseDelay(voiceOver: Bool) -> Duration? {
+        voiceOver ? nil : .seconds(10)
+    }
+
+    nonisolated static func recordingAnnouncement(_ language: Consent.Language) -> String {
+        "Meetfacts is recording. Ask: \(language.afterStart)"
+    }
+
+    /// Medium: queued behind the menu bar's own "Recording", not cutting it off.
+    private static func say(_ text: String, on element: Any) {
+        NSAccessibility.post(
+            element: element, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
     func close() {

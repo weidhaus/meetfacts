@@ -670,10 +670,16 @@ final class AppController {
         }
         NSApp.delegate = appDelegate
         // A start in flight counts: a relaunch then would leave a session
-        // folder with a header and nothing else.
-        Updater.shared.isRecording = { [weak self] in self?.session != nil || self?.starting == true }
+        // folder with a header and nothing else; and the window's Stop
+        // Recording would read as a press that did nothing.
+        let isRecording = { [weak self] in self?.session != nil || self?.starting == true }
+        Updater.shared.isRecording = isRecording
+        SessionsWindowController.shared.isRecording = isRecording
         trialEndsAt = Trial.started()?.addingTimeInterval(Double(Trial.days) * 86_400)
         menuBar.onToggle = { [weak self] in self?.toggle() }
+        // The window's Controls › Start/Stop Recording (⌘R): the menu's own
+        // path, consent step included.
+        SessionsWindowController.shared.onToggleRecording = { [weak self] in self?.toggle() }
         menuBar.onQuit = { [weak self] in self?.shutdown() }
         // Same shutdown from the window's ⌘Q, so a recording in progress is
         // finalized either way rather than cut off by a terminate.
@@ -909,6 +915,12 @@ final class AppController {
             ? URL(fileURLWithPath: value, isDirectory: true) : root.appendingPathComponent(value, isDirectory: true)
     }
 
+    /// Whether session folder `dir` is one the library lists: a folder
+    /// directly in the current recordings folder `root`.
+    nonisolated static func inLibrary(_ dir: URL, root: URL) -> Bool {
+        dir.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path
+    }
+
     /// A notification, or a button on one. The default action opens what it
     /// is about: its session, its settings pane, or the menu.
     private func handleNotification(_ action: String, _ info: [String: String]) {
@@ -922,7 +934,13 @@ final class AppController {
             keepRecording()
         case UNNotificationDefaultActionIdentifier:
             if let dir = Self.sessionDir(info[Notifications.sessionKey], root: root) {
-                SessionsWindowController.shared.show(session: dir.lastPathComponent)
+                // The library lists the current folder only; a session in an
+                // earlier one would open it to nothing.
+                if Self.inLibrary(dir, root: root) {
+                    SessionsWindowController.shared.show(session: dir.lastPathComponent)
+                } else {
+                    NSWorkspace.shared.activateFileViewerSelecting([dir])
+                }
             } else if info[Notifications.linkKey] == AppLink.keepRecording {
                 // Clicking the countdown is an answer; the cautious one.
                 keepRecording()
@@ -1086,14 +1104,21 @@ final class AppController {
     }
 
     private func toggle() {
-        // A start in flight is neither "recording" nor "idle"; pressing again
-        // during it must not open a second tap on the same devices.
-        guard !starting else { return }
-        if session == nil {
-            askThenStart()
-        } else {
-            stopSession()
+        switch Self.toggling(recording: session != nil, starting: starting) {
+        case .start?: askThenStart()
+        case .stop?: stopSession()
+        case nil: break
         }
+    }
+
+    enum Toggle { case start, stop }
+
+    /// What Start/Stop Recording does — the menu's, the window's ⌘R, an
+    /// intent's: start when idle, stop when recording. A start in flight is
+    /// neither, and pressing again during it must not open a second tap on
+    /// the same devices.
+    nonisolated static func toggling(recording: Bool, starting: Bool) -> Toggle? {
+        starting ? nil : recording ? .stop : .start
     }
 
     /// The menu and the meeting notification both land here; nothing else
@@ -1244,7 +1269,8 @@ final class AppController {
         guard let session else { return }
         let shortfalls = session.shortfalls()
         session.stop(endedAt: endedAt)
-        let elapsed = Self.format((endedAt ?? Date()).timeIntervalSince(session.startedAt) - session.sleptSeconds)
+        let lasted = (endedAt ?? Date()).timeIntervalSince(session.startedAt) - session.sleptSeconds
+        let elapsed = Self.format(lasted)
         FileHandle.standardError.write(Data(
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
         ))
@@ -1278,7 +1304,7 @@ final class AppController {
         consent.close()
         ticker?.invalidate()
         ticker = nil
-        menuBar.update(recording: false, elapsed: nil)
+        menuBar.update(recording: false, elapsed: nil, lasted: lasted)
 
         meetingWatcher.start()
         releaseHeldUpdate()
@@ -1470,8 +1496,7 @@ final class AppController {
             for other in OneSideMissing.ids where other != words.id { health.clear(other) }
             health.report(words.id, words.text, detail: words.detail, settingsURL: words.link)
         } else if systemZeros < 1 {
-            health.clear("rec.system.silent", resolved: "Your call’s audio is recording")
-            health.clear("rec.system.quiet", resolved: "The other side is recording")
+            Self.otherSideHeard(health)
         } else if !callActive {
             // The call ended: nothing to record, and nothing recovered either.
             for id in OneSideMissing.ids { health.clear(id) }
@@ -1494,6 +1519,13 @@ final class AppController {
         }
     }
 
+    /// Sound from the other side ends a missing side. The permission's end is
+    /// news; a lobby's is not: they joined, and a notice saying so is noise.
+    static func otherSideHeard(_ health: Health) {
+        health.clear("rec.system.silent", resolved: "Your call’s audio is recording")
+        health.clear("rec.system.quiet")
+    }
+
     /// The Mac woke while recording: neither track recorded while it slept.
     /// Said, and counted against the meeting; after a long sleep the
     /// recording ends where the sleep began (`afterSleep`).
@@ -1504,21 +1536,34 @@ final class AppController {
         let title = recordingTitle ?? SessionStore.load(dir: session.dir).title
         let opens = [Notifications.sessionKey: session.dir.path]
         FileHandle.standardError.write(Data("\(Health.stamp()) woke after \(Int(slept)) s asleep while recording\n".utf8))
-        switch Self.afterSleep(slept) {
-        case .carryOn:
-            session.sleptSeconds += slept
-        case .paused(let minutes):
-            session.sleptSeconds += slept
-            alertUser(
-                title: "Meetfacts — Recording paused while your Mac was asleep (\(minutes) min)",
-                body: "It’s recording again. \(title) is missing those minutes.", userInfo: opens)
-        case .stopped(let minutes):
+        let after = Self.afterSleep(slept)
+        if case .stopped = after {
             stopSession(endedAt: since)
-            alertUser(
-                title: "Meetfacts — Recording stopped while your Mac was asleep",
-                body: "It slept for \(minutes) min, so \(title) ends where it went to sleep. "
-                    + "Start a new recording for what’s next.",
-                userInfo: opens)
+        } else {
+            session.sleptSeconds += slept
+        }
+        if let notice = Self.sleepNotice(after, title: title) {
+            alertUser(title: notice.title, body: notice.body, category: notice.category, userInfo: opens)
+        }
+    }
+
+    /// What `woke` says, or nothing for a moment's sleep. A recording it
+    /// ended carries Start Recording, for whatever comes next; the button
+    /// does nothing while something records (`handleNotification`).
+    nonisolated static func sleepNotice(
+        _ after: AfterSleep, title: String
+    ) -> (title: String, body: String, category: String?)? {
+        switch after {
+        case .carryOn:
+            return nil
+        case .paused(let minutes):
+            return ("Meetfacts — Recording paused while your Mac was asleep (\(minutes) min)",
+                    "It’s recording again. \(title) is missing those minutes.", nil)
+        case .stopped(let minutes):
+            return ("Meetfacts — Recording stopped while your Mac was asleep",
+                    "It slept for \(minutes) min, so \(title) ends where it went to sleep. "
+                        + "Start a new recording for what’s next.",
+                    Notifications.Meeting.category)
         }
     }
 
