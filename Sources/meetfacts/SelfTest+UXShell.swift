@@ -320,6 +320,9 @@ extension SelfTest {
         c.expect(ask(root.appendingPathComponent("2026.11.05-0900")), .idle, "activity: anything else is idle")
         jobs = TranscriptionCoordinator.activity(queued: [], current: now, summarizing: true)
         c.expect(ask(now), .summarizing, "activity: a transcript being summarized says so")
+        jobs = TranscriptionCoordinator.activity(queued: [next], summaries: [later], current: nil, summarizing: false)
+        c.expect([ask(next), ask(later)], [.queued, .summarizing],
+                 "activity: a summary waiting to be written again is summarizing, not queued for a transcript it has")
         c.expect(AppController.activity(of: now, recording: now, jobs: jobs), .recording,
                  "activity: recording outranks the queue")
         c.expect(TranscriptionCoordinator.activity(queued: [], current: nil, summarizing: false).isEmpty, true,
@@ -600,11 +603,18 @@ extension SelfTest {
             _ = try folder("2026.11.06-1300", ["transcript.json", "summary.json", TranscriptionCoordinator.summaryPending],
                            meta: true)
             let live = try folder("2026.11.06-1400", [])
+            let hopeless = try folder("2026.11.06-1500", [TranscriptionCoordinator.untranscribable], meta: true)
             func names(_ dirs: [URL]) -> [String] { dirs.map(\.lastPathComponent) }
 
             let midRun = TranscriptionCoordinator.pending(in: root, recover: false, skipping: [live])
             c.expect(names(midRun.transcribe), ["2026.11.06-1000"],
                      "resume after a model install: only stopped sessions, never the one recording")
+            try fm.removeItem(at: hopeless.appendingPathComponent(TranscriptionCoordinator.untranscribable))
+            c.expect(names(TranscriptionCoordinator.pending(in: root, recover: false, skipping: [live]).transcribe),
+                     ["2026.11.06-1000", "2026.11.06-1500"],
+                     "resume: a session no track of which could be transcribed is not failed again at every launch — "
+                        + "only once Retry has cleared its mark")
+            try fm.removeItem(at: hopeless)
             c.expect([crashed, live].map { fm.fileExists(atPath: $0.appendingPathComponent("meta.json").path) },
                      [false, false], "resume after a model install: no meta.json is rebuilt for a live folder")
             c.expect(names(midRun.summarize), ["2026.11.06-1200"],
@@ -630,17 +640,20 @@ extension SelfTest {
         }
     }
 
-    /// No track transcribed is a failure to retry; tracks that transcribed
-    /// and held no speech are a transcript with nothing said.
+    /// No track transcribed is a failure to retry, and so is a failed track
+    /// beside silent ones; tracks that transcribed and held no speech are a
+    /// transcript with nothing said, which gets no banner and no summary.
     private func nothingTranscribed(_ c: Checks) throws {
+        /// Throws for the files in `failing`, says a line for those in `speaking`.
         struct Stub: TranscriptionEngine {
-            let fails: Bool
+            var failing: Set<String> = []
+            var speaking: Set<String> = []
             var name: String { "stub" }
             var model: String { "stub" }
             func prepare() async throws {}
             func transcribe(_ audio: URL) async throws -> [TranscriptSegment] {
-                if fails { throw CocoaError(.fileReadCorruptFile) }
-                return []
+                if failing.contains(audio.lastPathComponent) { throw CocoaError(.fileReadCorruptFile) }
+                return speaking.contains(audio.lastPathComponent) ? [.init(start: 0, end: 1, text: "Hello.")] : []
             }
             func release() async {}
         }
@@ -648,10 +661,10 @@ extension SelfTest {
             for name in ["mic.caf", "system.caf"] { try Data(repeating: 7, count: 64).write(to: dir.appendingPathComponent(name)) }
             let both = SessionMeta(tracks: [.init(file: "mic.caf", speaker: "me", offsetMs: 0),
                                             .init(file: "system.caf", speaker: "them", offsetMs: 0)])
-            func outcome(_ meta: SessionMeta, fails: Bool) -> String {
+            func outcome(_ meta: SessionMeta, _ engine: Stub) -> String {
                 do {
                     let segments = try runBlocking {
-                        try await TranscriptionCoordinator.segments(of: meta, in: dir, engine: Stub(fails: fails), labeler: nil)
+                        try await TranscriptionCoordinator.segments(of: meta, in: dir, engine: engine, labeler: nil)
                     }
                     return "\(segments.count) segments"
                 } catch is TranscriptionCoordinator.NothingTranscribed {
@@ -660,17 +673,24 @@ extension SelfTest {
                     return "\(error)"
                 }
             }
-            c.expect(outcome(both, fails: true), "nothing transcribed",
+            c.expect(outcome(both, Stub(failing: ["mic.caf", "system.caf"])), "nothing transcribed",
                      "transcribe: every track failing is a failure, not an empty transcript saved as done")
             let missing = SessionMeta(tracks: [.init(file: "gone.caf", speaker: "me", offsetMs: 0)])
-            c.expect(outcome(missing, fails: false), "nothing transcribed", "transcribe: and so is no track there at all")
-            c.expect(outcome(both, fails: false), "0 segments",
+            c.expect(outcome(missing, Stub()), "nothing transcribed", "transcribe: and so is no track there at all")
+            c.expect(outcome(both, Stub()), "0 segments",
                      "transcribe: tracks that transcribed with nobody speaking are a transcript (“Nothing was said”)")
+            c.expect(outcome(both, Stub(failing: ["mic.caf"])), "nothing transcribed",
+                     "transcribe: in person, the mic failing beside a silent system track is a failure to retry, "
+                        + "not “Nothing was said”")
+            c.expect(outcome(both, Stub(failing: ["mic.caf"], speaking: ["system.caf"])), "1 segments",
+                     "transcribe: a failed track beside one with speech costs only its own part")
             try writeLPCM(dir.appendingPathComponent("short.caf"), frames: 1_600)
             let short = SessionMeta(tracks: [.init(file: "short.caf", speaker: "me", offsetMs: 0)])
-            c.expect(outcome(short, fails: true), "0 segments",
+            c.expect(outcome(short, Stub(failing: ["short.caf"])), "0 segments",
                      "transcribe: a track too short for a word (0.1 s) is nobody speaking, not a failure every launch")
         }
+        c.expect([0, 1].map(TranscriptionCoordinator.followsUp), [false, true],
+                 "transcribe: nothing said — no “Transcript ready” and no automatic summary; one line said — both")
     }
 
     /// Sleep while recording is counted, said, and after 15 minutes ends it.

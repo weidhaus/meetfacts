@@ -83,10 +83,15 @@ actor TranscriptionCoordinator {
 
     /// What the queue is doing with each session, from what it holds: the
     /// waiting ones queued, the current one transcribing or summarizing.
+    /// A summary waiting to be written again (`summaries`) is summarizing:
+    /// its transcript is done, so "queued" would read as one still to come.
     /// Sessions only; a voice note has no row in the window.
-    static func activity(queued: [URL], current: URL?, summarizing: Bool) -> [String: SessionActivity] {
+    static func activity(queued: [URL], summaries: [URL] = [], current: URL?, summarizing: Bool)
+        -> [String: SessionActivity]
+    {
         var out: [String: SessionActivity] = [:]
         for dir in queued { out[key(dir)] = .queued }
+        for dir in summaries { out[key(dir)] = .summarizing }
         if let current { out[key(current)] = summarizing ? .summarizing : .transcribing }
         return out
     }
@@ -97,8 +102,17 @@ actor TranscriptionCoordinator {
     private func publishActivity() {
         var summaryOnly = false
         if case .summary? = current { summaryOnly = true }
+        var sessions: [URL] = [], summaries: [URL] = []
+        for job in queue {
+            switch job {
+            case .session(let dir): sessions.append(dir)
+            case .summary(let dir): summaries.append(dir)
+            case .voiceNote: break
+            }
+        }
         activityHandler?(Self.activity(
-            queued: queue.compactMap(\.session), current: current?.session, summarizing: summarizing || summaryOnly))
+            queued: sessions, summaries: summaries, current: current?.session,
+            summarizing: summarizing || summaryOnly))
     }
 
     /// Queue a finished session. With transcription disabled in config, the
@@ -170,9 +184,10 @@ actor TranscriptionCoordinator {
     static let summaryPending = ".summary-pending"
 
     /// What `resumePending` queues, oldest first (folder names sort
-    /// chronologically): sessions with a meta.json and no transcript, and
-    /// transcripts carrying `summaryPending` with no summary. Never a folder
-    /// in `skipping`. With `recover`, rebuilds missing meta.json first.
+    /// chronologically): sessions with a meta.json and no transcript, unless
+    /// marked `untranscribable`, and transcripts carrying `summaryPending`
+    /// with no summary. Never a folder in `skipping`. With `recover`, rebuilds
+    /// missing meta.json first.
     static func pending(in root: URL, recover: Bool, skipping: [URL]) -> (transcribe: [URL], summarize: [URL]) {
         let fm = FileManager.default
         let skipped = Set(skipping.map(key))
@@ -190,7 +205,7 @@ actor TranscriptionCoordinator {
             for dir in candidates where !has(dir, "meta.json") { recoverMeta(in: dir) }
         }
         return (
-            candidates.filter { has($0, "meta.json") && !has($0, "transcript.json") },
+            candidates.filter { has($0, "meta.json") && !has($0, "transcript.json") && !has($0, untranscribable) },
             candidates.filter(summaryCutShort))
     }
 
@@ -357,17 +372,20 @@ actor TranscriptionCoordinator {
             }
             let title = SessionStore.load(dir: dir).title
             publish(.transcribing(title: title, queued: queue.count))
+            let gaveUp = dir.appendingPathComponent(Self.untranscribable)
             do {
                 Self.compressIfPending(in: dir)
-                try await transcribe(dir)
-                // Now, not after the summary: that can take minutes, and the
-                // transcript is ready to read while it is written.
-                notifyUser(
-                    title: "Meetfacts — Transcript ready", body: title,
-                    userInfo: [Notifications.sessionKey: dir.lastPathComponent])
-                // After the transcript, never instead of it: a summary that
-                // fails must not cost you the record it was made from.
-                await summarizeIfEnabled(dir)
+                try? FileManager.default.removeItem(at: gaveUp)
+                if Self.followsUp(segments: try await transcribe(dir)) {
+                    // Now, not after the summary: that can take minutes, and the
+                    // transcript is ready to read while it is written.
+                    notifyUser(
+                        title: "Meetfacts — Transcript ready", body: title,
+                        userInfo: [Notifications.sessionKey: dir.lastPathComponent])
+                    // After the transcript, never instead of it: a summary that
+                    // fails must not cost you the record it was made from.
+                    await summarizeIfEnabled(dir)
+                }
                 runHook(for: dir)
             } catch _ where !Self.exists(dir) {
                 // Went while it was being transcribed: as above, quietly.
@@ -394,6 +412,7 @@ actor TranscriptionCoordinator {
                 lastFailureWasModels = true
             } catch {
                 log(dir, "transcription failed: \(error)")
+                if error is NothingTranscribed { FileManager.default.createFile(atPath: gaveUp.path, contents: nil) }
                 lastFailure = (dir, title)
                 lastFailureWasModels = false
                 notifyUser(
@@ -418,7 +437,8 @@ actor TranscriptionCoordinator {
         drainIfIdle()
     }
 
-    private func transcribe(_ dir: URL) async throws {
+    /// Writes the transcript and says how many segments it holds.
+    private func transcribe(_ dir: URL) async throws -> Int {
         let meta = try SessionMeta.read(from: dir)
         let engine = try await preparedEngine()
         let labeler = await diarize(dir, meta)
@@ -431,13 +451,24 @@ actor TranscriptionCoordinator {
         )
         try transcript.write(to: dir)
         log(dir, "done — \(merged.count) segments")
+        return merged.count
     }
 
-    /// Every track failed, or none was there: nothing was transcribed, which
-    /// is not the same as nobody speaking. Thrown, so the session shows as
-    /// failed and can be retried, rather than saved as an empty transcript.
+    /// Whether a transcript gets its "Transcript ready" and its automatic
+    /// summary: not one with nothing said, which has nothing to read or sum up.
+    static func followsUp(segments: Int) -> Bool { segments > 0 }
+
+    /// Marks a session no track of which could be transcribed. The launch
+    /// scan leaves it alone, so it is not failed again, with a banner, at
+    /// every launch; Retry still queues it, and the next attempt removes it.
+    static let untranscribable = ".untranscribable"
+
+    /// Every track failed, or none was there, or one failed and the rest held
+    /// no speech: nothing was transcribed, which is not the same as nobody
+    /// speaking. Thrown, so the session shows as failed and can be retried,
+    /// rather than saved as an empty transcript.
     struct NothingTranscribed: Error, CustomStringConvertible {
-        var description: String { "no track could be transcribed" }
+        var description = "no track could be transcribed"
     }
 
     static func exists(_ dir: URL) -> Bool { FileManager.default.fileExists(atPath: dir.path) }
@@ -475,13 +506,16 @@ actor TranscriptionCoordinator {
 
     /// Each track transcribed and shifted by its start offset, merged by
     /// time. One bad track (empty, truncated) costs only its own part; no
-    /// track at all throws `NothingTranscribed`. Tracks that transcribed and
-    /// held no speech make a valid transcript with no segments.
+    /// track at all throws `NothingTranscribed`, and so does a failed track
+    /// beside ones with no speech — an in-person meeting's silent system
+    /// track must not turn a microphone that failed into "Nothing was said".
+    /// Tracks that all transcribed and held no speech make a valid transcript
+    /// with no segments.
     static func segments(
         of meta: SessionMeta, in dir: URL, engine: TranscriptionEngine, labeler: SpeakerLabeler?
     ) async throws -> [Transcript.Segment] {
         var merged: [Transcript.Segment] = []
-        var transcribed = 0
+        var transcribed = 0, failed = 0
         for track in meta.tracks {
             let audio = dir.appendingPathComponent(track.file)
             guard FileManager.default.fileExists(atPath: audio.path) else {
@@ -505,6 +539,7 @@ actor TranscriptionCoordinator {
                 segments = try await engine.transcribe(audio)
             } catch {
                 appendLog(dir, "skipping \(track.file): \(error)")
+                failed += 1
                 continue
             }
             transcribed += 1
@@ -525,6 +560,9 @@ actor TranscriptionCoordinator {
             }
         }
         guard transcribed > 0 else { throw NothingTranscribed() }
+        guard failed == 0 || !merged.isEmpty else {
+            throw NothingTranscribed(description: "a track could not be transcribed, and the rest held no speech")
+        }
         return merged.sorted { $0.start_ms < $1.start_ms }
     }
 
