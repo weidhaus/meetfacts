@@ -14,8 +14,11 @@ actor TranscriptionCoordinator {
         /// The speech model is being loaded from the installed copy. Nothing
         /// is fetched: a load never downloads (WEI-410).
         case preparingModel
-        case transcribing(session: String, queued: Int)
-        case failed(session: String)
+        /// `title` is what the window calls the session (`SessionStore`), or
+        /// a voice note's file name.
+        case transcribing(title: String, queued: Int)
+        /// The session to retry (nil for a voice note, which has none), and its title.
+        case failed(session: URL?, title: String)
         /// Transcription stopped because the models are not installed, or
         /// are damaged. Its own case because the remedy is the person's —
         /// install the models — and "failed, see the log" would hide that.
@@ -35,7 +38,7 @@ actor TranscriptionCoordinator {
     private var draining = false
     private var engine: TranscriptionEngine?
     private var diarizer: SpeakerDiarizer?
-    private var lastFailure: String?
+    private var lastFailure: (session: URL?, title: String)?
     private var lastFailureWasModels = false
     private var statusHandler: (@Sendable (Status) -> Void)?
 
@@ -50,6 +53,8 @@ actor TranscriptionCoordinator {
             runHook(for: sessionDir)
             return
         }
+        // A Retry pressed twice, or for a session already waiting, queues it once.
+        guard !queue.contains(.session(sessionDir)), current != .session(sessionDir) else { return }
         queue.append(.session(sessionDir))
         drainIfIdle()
     }
@@ -186,13 +191,17 @@ actor TranscriptionCoordinator {
                 await transcribeVoiceNote(file)
                 continue
             }
-            publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
+            let title = SessionStore.load(dir: dir).title
+            publish(.transcribing(title: title, queued: queue.count))
             do {
                 try await transcribe(dir)
                 // After the transcript, never instead of it: a summary that
                 // fails must not cost you the record it was made from.
                 await summarizeIfEnabled(dir)
-                notifyUser(title: "Meetfacts — transcript ready", body: dir.lastPathComponent)
+                // Read again: a summary can have named the session.
+                notifyUser(
+                    title: "Meetfacts — Transcript ready", body: SessionStore.load(dir: dir).title,
+                    userInfo: [Notifications.sessionKey: dir.lastPathComponent])
                 runHook(for: dir)
             } catch let problem as LocalModelProblem {
                 // The recording stays exactly where it is. With no
@@ -200,25 +209,26 @@ actor TranscriptionCoordinator {
                 // next time Meetfacts starts, or as soon as Settings › Models
                 // installs them.
                 log(dir, "not transcribed: \(problem)")
-                lastFailure = dir.lastPathComponent
+                lastFailure = (dir, title)
                 // Once per batch: every recording waiting behind this one
                 // is about to fail for the same reason.
                 if !lastFailureWasModels {
                     notifyUser(
-                        title: "Meetfacts — speech models needed",
-                        body: "Recording kept, not transcribed. Install the models under "
-                            + "Settings › Models; it is transcribed once they are there."
-                    )
+                        title: "Meetfacts — Speech model needed",
+                        body: "\(title) is kept, not transcribed. Install the model under "
+                            + "Settings › Models; it is transcribed once it’s there.",
+                        userInfo: [Notifications.linkKey: AppLink.models])
                 }
                 lastFailureWasModels = true
             } catch {
                 log(dir, "transcription failed: \(error)")
-                lastFailure = dir.lastPathComponent
+                lastFailure = (dir, title)
                 lastFailureWasModels = false
                 notifyUser(
-                    title: "Meetfacts — transcription failed",
-                    body: "\(dir.lastPathComponent) — see transcribe.log"
-                )
+                    title: "Meetfacts — Transcription failed",
+                    body: "\(title). The recording is kept.",
+                    category: Notifications.TranscriptionFailed.category,
+                    userInfo: [Notifications.sessionKey: dir.lastPathComponent])
             }
         }
         await engine?.release()
@@ -226,7 +236,10 @@ actor TranscriptionCoordinator {
         diarizer?.release()
         diarizer = nil
         let needsModels = lastFailureWasModels
-        publish(lastFailure.map { needsModels ? .modelsNeeded(session: $0) : .failed(session: $0) } ?? .idle)
+        publish(
+            lastFailure.map {
+                needsModels ? .modelsNeeded(session: $0.title) : .failed(session: $0.session, title: $0.title)
+            } ?? .idle)
         draining = false
         // An enqueue that landed between the loop exiting and the release
         // finishing would otherwise sit until the next enqueue.
@@ -316,7 +329,7 @@ actor TranscriptionCoordinator {
     /// left in the Inbox is not looked at again until Meetfacts restarts, so
     /// it would sit there with nothing saying why.
     private func transcribeVoiceNote(_ file: URL) async {
-        publish(.transcribing(session: file.lastPathComponent, queued: queue.count))
+        publish(.transcribing(title: file.lastPathComponent, queued: queue.count))
         let outcome = await VoiceNotes.process(
             file, in: VoiceNoteFolders(inboxFile: file), markdown: Config.voiceNotesMarkdown()
         ) { [self] audio in
@@ -325,13 +338,16 @@ actor TranscriptionCoordinator {
         }
         switch outcome {
         case .transcribed(let output, _):
-            notifyUser(title: "Meetfacts — voice note transcribed", body: output.lastPathComponent)
+            notifyUser(title: "Meetfacts — Voice note transcribed", body: output.lastPathComponent)
         case .failed(let report, _):
-            lastFailure = file.lastPathComponent
+            // Not a session, so nothing for Retry to queue: the report beside
+            // the note says why, and the notification opens it.
+            lastFailure = (nil, file.lastPathComponent)
             lastFailureWasModels = false
             notifyUser(
-                title: "Meetfacts — voice note not transcribed",
-                body: "\(file.lastPathComponent) — see \(report.lastPathComponent)")
+                title: "Meetfacts — Voice note not transcribed",
+                body: "\(file.lastPathComponent). Click to see why.",
+                userInfo: [Notifications.linkKey: report.absoluteString])
         }
     }
 

@@ -31,17 +31,37 @@ final class MenuBarController: NSObject {
     /// symptom is silence — which is indistinguishable from meetfacts not having
     /// anything to say.
     private let notificationsItem: NSMenuItem
-    private let problemItem: NSMenuItem
     private let updateItem: NSMenuItem
-    /// Shown while the speech model the config uses is not installed, so the
-    /// way to install it is one click from where you start a recording.
-    private let modelsItem: NSMenuItem
+    /// Every active problem, one row each, straight under the state line:
+    /// what is wrong as the title, what to do as the subtitle, and clicking
+    /// it opens the fix (`open(link:)`). A failing startup check used to exit
+    /// the process, which for an LSUIElement app means vanishing without a
+    /// word; a missing speech model is one of these rows too.
+    private var problemItems: [NSMenuItem] = []
+    /// The microphone lists hanging off problem rows, refilled with the main one.
+    private var problemMicMenus: [NSMenu] = []
+    /// A second meter, for the problem row whose fix is to listen.
+    private let problemSoundCheckMenu = NSMenu()
+    private let problemSoundCheckView = SoundCheckView(rows: 2)
+    /// Whichever meter is open.
+    private var activeSoundCheck: SoundCheckView?
+    /// Shown while a transcription has failed; queues it again.
+    private let retryItem: NSMenuItem
+    /// Shown while auto-stop counts down (`AutoStop`).
+    private let keepRecordingItem: NSMenuItem
 
     var onToggle: (() -> Void)?
-    private var problemSettingsURL: String?
+    var onRetryTranscription: (() -> Void)?
+    var onKeepRecording: (() -> Void)?
+    /// A choice made in this menu was written to the config, or failed to be
+    /// (`what` names it), so a failure is seen rather than left on stderr.
+    var onSettingSaved: ((_ what: String, _ error: Error?) -> Void)?
     /// What the menu-bar glyph shows (`BrandMark.State(recording:transcribing:)`).
     private var recording = false
     private var transcribing = false
+    /// The badge for the most severe problem, and the words for it.
+    private var badge: BrandMark.Badge?
+    private var alertText: String?
     var onQuit: (() -> Void)?
     /// Re-run the startup checks; a permission can be granted while meetfacts runs.
     var onMenuOpen: (() -> Void)?
@@ -81,18 +101,39 @@ final class MenuBarController: NSObject {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        stateLabel = NSMenuItem(title: "idle", action: nil, keyEquivalent: "")
+        stateLabel = NSMenuItem(title: "Idle", action: nil, keyEquivalent: "")
         stateLabel.isEnabled = false
         menu.addItem(stateLabel)
+
+        keepRecordingItem = NSMenuItem(
+            title: "Keep recording", action: #selector(keepRecordingClicked), keyEquivalent: "")
+        keepRecordingItem.isHidden = true
+        menu.addItem(keepRecordingItem)
+
+        notificationsItem = NSMenuItem(
+            title: "Notifications are off",
+            action: #selector(openNotificationSettings),
+            keyEquivalent: ""
+        )
+        notificationsItem.subtitle = "Problems show only in this menu, not as they happen."
+        notificationsItem.image = Self.warningImage(.warning)
+        notificationsItem.isHidden = true
+        menu.addItem(notificationsItem)
 
         transcriptionLabel = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         transcriptionLabel.isEnabled = false
         transcriptionLabel.isHidden = true
         menu.addItem(transcriptionLabel)
 
+        retryItem = NSMenuItem(
+            title: "Retry transcription", action: #selector(retryClicked), keyEquivalent: "")
+        retryItem.isHidden = true
+        menu.addItem(retryItem)
+
         licenceHint = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         licenceHint.isEnabled = false
         licenceHint.isHidden = true
+        licenceHint.image = Self.warningImage(.warning)
         menu.addItem(licenceHint)
 
         menu.addItem(.separator())
@@ -108,29 +149,6 @@ final class MenuBarController: NSObject {
             action: #selector(enableCalendarClicked),
             keyEquivalent: ""
         )
-
-        notificationsItem = NSMenuItem(
-            title: "⚠ Notifications are off — Open Settings…",
-            action: #selector(openNotificationSettings),
-            keyEquivalent: ""
-        )
-
-        // A failing startup check used to exit the process, which for an
-        // LSUIElement app means vanishing without a word. It is reported here
-        // instead, where it can be read and acted on.
-        problemItem = NSMenuItem(
-            title: "",
-            action: #selector(openProblemSettings),
-            keyEquivalent: ""
-        )
-        problemItem.isHidden = true
-
-        modelsItem = NSMenuItem(
-            title: "⚠ Speech models not installed — Set Up…",
-            action: #selector(modelsClicked),
-            keyEquivalent: ""
-        )
-        modelsItem.isHidden = true
 
         updateItem = NSMenuItem(
             title: "",
@@ -163,11 +181,12 @@ final class MenuBarController: NSObject {
         soundCheckMenu.addItem(meter)
         soundCheckMenu.delegate = self
         menu.addItem(soundCheckItem)
+        let problemMeter = NSMenuItem()
+        problemMeter.view = problemSoundCheckView
+        problemSoundCheckMenu.addItem(problemMeter)
+        problemSoundCheckMenu.delegate = self
 
         menu.addItem(calendarItem)
-        menu.addItem(notificationsItem)
-        menu.addItem(problemItem)
-        menu.addItem(modelsItem)
 
         menu.addItem(.separator())
 
@@ -214,8 +233,8 @@ final class MenuBarController: NSObject {
         menu.addItem(quit)
 
         for item in [
-            toggleItem, calendarItem, notificationsItem, problemItem, modelsItem, updateItem, sessions, settings, quit,
-            voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove,
+            toggleItem, calendarItem, notificationsItem, retryItem, keepRecordingItem, updateItem, sessions, settings,
+            quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove,
         ] {
             item.target = self
         }
@@ -224,10 +243,10 @@ final class MenuBarController: NSObject {
         menu.delegate = self
         rebuildAudioMenus()
 
-        if let button = statusItem.button {
-            button.image = Self.glyphs[.idle]
-            button.imagePosition = .imageLeft
-        }
+        // Image only, always: the problem badge is drawn into the glyph, so
+        // the item keeps one width and its neighbours never move.
+        statusItem.button?.imagePosition = .imageOnly
+        showState()
     }
 
     /// Copy audio dropped on the icon into the voice-note Inbox
@@ -255,8 +274,8 @@ final class MenuBarController: NSObject {
             try Config.setVoiceNotes("enabled", to: on)
         } catch {
             notifyUser(
-                title: "Meetfacts — voice notes not switched \(on ? "on" : "off")",
-                body: error.localizedDescription)
+                title: "Meetfacts — Voice notes weren’t switched \(on ? "on" : "off")",
+                body: Self.sentence(for: error, writing: Config.voiceNotesFolder()))
             return
         }
         onVoiceNotesChanged?()
@@ -264,7 +283,28 @@ final class MenuBarController: NSObject {
 
     /// Read when each note is written, so nothing needs restarting.
     @objc private func voiceNotesMarkdownToggled() {
-        try? Config.setVoiceNotes("markdown", to: !Config.voiceNotesMarkdown())
+        save("voice-note format") { try Config.setVoiceNotes("markdown", to: !Config.voiceNotesMarkdown()) }
+    }
+
+    /// Write one choice, and say whether it stuck.
+    private func save(_ what: String, _ write: () throws -> Void) {
+        do {
+            try write()
+            onSettingSaved?(what, nil)
+        } catch {
+            FileHandle.standardError.write(Data("could not save \(what): \(error)\n".utf8))
+            onSettingSaved?(what, error)
+        }
+    }
+
+    /// A file error as something to do about it, never the NSError text.
+    static func sentence(for error: Error, writing folder: URL) -> String {
+        let place = (folder.path as NSString).abbreviatingWithTildeInPath
+        switch (error as? CocoaError)?.code {
+        case .fileWriteOutOfSpace?: return "The disk is full."
+        case .fileWriteNoPermission?, .fileWriteVolumeReadOnly?: return "Meetfacts isn’t allowed to write to \(place)."
+        default: return "Meetfacts couldn’t write to \(place)."
+        }
     }
 
     @objc private func showVoiceNotesFolder() {
@@ -291,7 +331,7 @@ final class MenuBarController: NSObject {
             // With a tilde, like recordings_dir, so it survives a moved home.
             try Config.setVoiceNotes("folder", to: (url.path as NSString).abbreviatingWithTildeInPath)
         } catch {
-            notifyUser(title: "Meetfacts — folder not changed", body: error.localizedDescription)
+            notifyUser(title: "Meetfacts — Folder not changed", body: Self.sentence(for: error, writing: url))
             return
         }
         onVoiceNotesChanged?()
@@ -301,7 +341,7 @@ final class MenuBarController: NSObject {
     /// "Start recording" after you pressed it reads as a press that was lost.
     func updateStarting(_ starting: Bool) {
         guard starting else { return }
-        stateLabel.title = "starting…"
+        stateLabel.title = "Starting…"
         toggleItem.title = "Starting…"
         toggleItem.isEnabled = false
     }
@@ -310,9 +350,11 @@ final class MenuBarController: NSObject {
     /// bar shows only the mark (heavy and red while recording); the elapsed
     /// counter lives in the menu's state label. Call once a second while
     /// recording.
-    func update(recording: Bool, elapsed: String?) {
+    /// `title` is the meeting's, shown under the state while recording.
+    func update(recording: Bool, elapsed: String?, title: String? = nil) {
         toggleItem.isEnabled = true
-        stateLabel.title = recording ? "● recording · \(elapsed ?? "0:00")" : "idle"
+        stateLabel.title = recording ? "Recording · \(elapsed ?? "0:00")" : "Idle"
+        stateLabel.subtitle = recording ? title : nil
         toggleItem.title = recording ? "Stop recording" : "Start recording"
         self.recording = recording
         showState()
@@ -323,9 +365,10 @@ final class MenuBarController: NSObject {
     /// made (the model loading counts; a failure does not), which the glyph
     /// shows. Independent of recording state — a new recording can run while
     /// the last one transcribes.
-    func updateTranscription(_ text: String?, transcribing: Bool) {
+    func updateTranscription(_ text: String?, transcribing: Bool, canRetry: Bool = false) {
         transcriptionLabel.title = text ?? ""
         transcriptionLabel.isHidden = text == nil
+        retryItem.isHidden = !canRetry
         self.transcribing = transcribing
         showState()
     }
@@ -334,12 +377,32 @@ final class MenuBarController: NSObject {
     /// red adds to it while recording. The image is set before the tint
     /// because assigning an image drops contentTintColor.
     private func showState() {
-        statusItem.button?.image = Self.glyphs[BrandMark.State(recording: recording, transcribing: transcribing)]
+        let state = BrandMark.State(recording: recording, transcribing: transcribing)
+        guard var image = Self.glyphs[GlyphKey(state: state, badge: badge)] else { return }
+        if let alertText, let named = image.copy() as? NSImage {
+            named.accessibilityDescription = "\(image.accessibilityDescription ?? "Meetfacts"), \(alertText)"
+            image = named
+        }
+        statusItem.button?.image = image
+        statusItem.button?.toolTip = alertText.map { "Meetfacts — \($0)" }
         statusItem.button?.contentTintColor = recording ? .systemRed : nil
     }
 
-    /// Each state's glyph, drawn once.
-    private static let glyphs = Dictionary(uniqueKeysWithValues: BrandMark.State.allCases.map { ($0, glyph($0)) })
+    private struct GlyphKey: Hashable {
+        let state: BrandMark.State
+        let badge: BrandMark.Badge?
+    }
+
+    /// Each state's glyph, with and without each badge, drawn once.
+    private static let glyphs: [GlyphKey: NSImage] = {
+        var all: [GlyphKey: NSImage] = [:]
+        for state in BrandMark.State.allCases {
+            for badge in [nil] + BrandMark.Badge.allCases.map(Optional.some) {
+                all[GlyphKey(state: state, badge: badge)] = glyph(state, badge: badge)
+            }
+        }
+        return all
+    }()
 
     /// 18 pt template image for the menu bar, an optical redraw of the mark
     /// (`BrandMark.glyph`): idle a thin M, recording heavy with the cuts open
@@ -347,12 +410,12 @@ final class MenuBarController: NSObject {
     /// different shape and weight, so the state reads without colour, at 1x too.
     /// The handler is `@Sendable` because AppKit calls it on whatever thread
     /// draws the image; otherwise Swift 6 pins it to the main actor and traps.
-    nonisolated static func glyph(_ state: BrandMark.State) -> NSImage {
-        let mark = BrandMark.glyph(state)
+    /// With a `badge`, the alert variant (`BrandMark.glyphPath`): the same
+    /// 18 pt box, so the status item never changes width.
+    nonisolated static func glyph(_ state: BrandMark.State, badge: BrandMark.Badge? = nil) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { @Sendable _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            ctx.addPath(mark.lines)
-            ctx.addPath(mark.dotPath)
+            ctx.addPath(BrandMark.glyphPath(state, badge: badge))
             ctx.setFillColor(.black)
             ctx.fillPath()
             return true
@@ -377,37 +440,92 @@ final class MenuBarController: NSObject {
         }
     }
 
-    /// Show a failing startup check, with the pane that fixes it.
-    func setProblem(_ text: String, settingsURL: String?) {
-        problemSettingsURL = settingsURL
-        problemItem.title = settingsURL == nil ? "⚠ \(text)" : "⚠ \(text) — Open Settings…"
-        problemItem.isEnabled = settingsURL != nil
-        problemItem.isHidden = false
+    /// One row per problem, in `Health`'s order, and the badge on the mark
+    /// for the first: filled while you are not being recorded, a ring for a
+    /// warning. Stays in sight after the notification is gone.
+    func setProblems(_ problems: [Health.Problem]) {
+        guard let menu = statusItem.menu else { return }
+        for item in problemItems {
+            item.submenu = nil   // a menu has one supermenu; the meter's goes to the new row
+            menu.removeItem(item)
+        }
+        problemMicMenus = []
+        problemItems = problems.map(problemItem)
+        var slot = menu.index(of: notificationsItem)
+        for item in problemItems {
+            menu.insertItem(item, at: slot)
+            slot += 1
+        }
+        if !problemMicMenus.isEmpty {
+            let mics = AudioDevices.inputs(), configured = Config.inputDeviceUID()
+            for menu in problemMicMenus { fillMicMenu(menu, mics: mics, configured: configured) }
+        }
+        badge = problems.first.map { $0.severity == .critical ? .critical : .warning }
+        alertText = problems.first.map { first in
+            problems.count > 1 ? "\(first.text), and \(problems.count - 1) more" : first.text
+        }
+        showState()
     }
 
-    func clearProblem() {
-        problemSettingsURL = nil
-        problemItem.isHidden = true
+    /// Enabled, so it reads at full contrast and can be acted on. A problem
+    /// fixed by choosing a microphone or listening carries that submenu; the
+    /// rest open their pane, or the window.
+    private func problemItem(_ problem: Health.Problem) -> NSMenuItem {
+        let item = NSMenuItem(title: problem.text, action: #selector(problemClicked(_:)), keyEquivalent: "")
+        item.target = self
+        item.subtitle = problem.detail
+        item.image = Self.warningImage(problem.severity)
+        item.representedObject = problem.settingsURL
+        if problem.settingsURL == AppLink.microphone {
+            let mics = NSMenu()
+            problemMicMenus.append(mics)
+            item.submenu = mics
+        } else if problem.settingsURL == AppLink.soundCheck, problemSoundCheckMenu.supermenu == nil {
+            item.submenu = problemSoundCheckMenu
+        }
+        return item
     }
 
-    /// A ⚠ beside the mark while anything is wrong, so a problem stays in
-    /// sight after its notification is gone.
-    func setAlerting(_ alerting: Bool) {
-        statusItem.button?.title = alerting ? "⚠" : ""
-        statusItem.button?.imagePosition = alerting ? .imageLeading : .imageOnly
+    @objc private func problemClicked(_ sender: NSMenuItem) {
+        open(link: sender.representedObject as? String)
     }
 
-    /// Attribution has to reach the user — Apache-2.0 and CC-BY-4.0 both
-    /// require it — so it is a menu item, not a file in the repository.
-    @objc private func openProblemSettings() {
-        guard let string = problemSettingsURL, let url = URL(string: string) else { return }
-        NSWorkspace.shared.open(url)
+    /// Open what a problem or a notification points at: a System Settings
+    /// pane, Settings › Models, the update, or this menu for a fix that lives
+    /// in it. Nothing more specific opens the window.
+    func open(link: String?) {
+        switch link {
+        case nil: SessionsWindowController.shared.show()
+        case AppLink.models?: SessionsWindowController.shared.show(settings: true, tab: .models)
+        case AppLink.update?: Updater.shared.checkForUpdates()
+        case AppLink.menu?, AppLink.microphone?, AppLink.soundCheck?: statusItem.button?.performClick(nil)
+        case let string?: if let url = URL(string: string) { NSWorkspace.shared.open(url) }
+        }
     }
+
+    /// The menu's warning sign: red for "you are not being recorded", the
+    /// system's yellow otherwise, so the order is not the only difference.
+    static func warningImage(_ severity: Health.Severity) -> NSImage? {
+        let critical = severity == .critical
+        return NSImage(
+            systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: critical ? "Problem" : "Warning"
+        )?.withSymbolConfiguration(
+            critical ? NSImage.SymbolConfiguration(paletteColors: [.white, .systemRed]) : .preferringMulticolor())
+    }
+
+    /// Counting down to auto-stop: the seconds left, or nil to hide the row.
+    func setAutoStop(_ secondsLeft: Int?) {
+        keepRecordingItem.isHidden = secondsLeft == nil
+        keepRecordingItem.title = "Keep recording — stopping in \(secondsLeft ?? 0) s"
+    }
+
+    @objc private func keepRecordingClicked() { onKeepRecording?() }
+    @objc private func retryClicked() { onRetryTranscription?() }
 
     /// Show that an update is waiting. The menu is where it stays visible —
     /// a notification is a moment, this is a state.
     func setUpdateAvailable(_ version: String) {
-        updateItem.title = "Update to \(version) — Install…"
+        updateItem.title = "Update to Meetfacts \(version)…"
         updateItem.isHidden = false
     }
 
@@ -444,43 +562,36 @@ final class MenuBarController: NSObject {
         SessionsWindowController.shared.show(settings: true)
     }
 
-    func setModelsNeeded(_ needed: Bool) {
-        modelsItem.isHidden = !needed
-    }
-
-    @objc private func modelsClicked() {
-        SessionsWindowController.shared.show(settings: true, tab: .models)
-    }
-
     @objc private func quitClicked() { onQuit?() }
 
     // MARK: - Sound Check
 
     /// What opened, once it has. Ignored if the submenu closed first.
     func soundCheckOpened(_ opened: SoundCheck.Opened) {
-        guard soundCheckTimer != nil else { return }
+        guard soundCheckTimer != nil, let view = activeSoundCheck else { return }
         switch opened.mic {
-        case .success(let name): soundCheckView.setLabel("Microphone · \(name)", row: 0)
-        case .failure(let failure): soundCheckView.setLabel("⚠ \(failure.text)", row: 0)
+        case .success(let name): view.setLabel("Microphone · \(name)", row: 0)
+        case .failure(let failure): view.setLabel("⚠ \(failure.text)", row: 0)
         }
         switch opened.system {
-        case .success: soundCheckView.setLabel("System audio", row: 1)
-        case .failure(let failure): soundCheckView.setLabel("⚠ \(failure.text)", row: 1)
+        case .success: view.setLabel("System audio", row: 1)
+        case .failure(let failure): view.setLabel("⚠ \(failure.text)", row: 1)
         }
     }
 
-    private func startSoundCheck() {
-        soundCheckView.reset()
-        soundCheckView.setLabel("Microphone · opening…", row: 0)
-        soundCheckView.setLabel("System audio · opening…", row: 1)
+    private func startSoundCheck(_ view: SoundCheckView) {
+        activeSoundCheck = view
+        view.reset()
+        view.setLabel("Microphone · opening…", row: 0)
+        view.setLabel("System audio · opening…", row: 1)
         // Common modes: a menu being tracked runs the loop in event-tracking
         // mode, where a default-mode timer never fires.
         let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, let view = self.activeSoundCheck else { return }
                 let levels = self.soundCheckLevels?()
-                self.soundCheckView.setLevel(levels?.mic, row: 0)
-                self.soundCheckView.setLevel(levels?.system, row: 1)
+                view.setLevel(levels?.mic, row: 0)
+                view.setLevel(levels?.system, row: 1)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -502,10 +613,11 @@ extension MenuBarController: NSMenuDelegate {
     /// Rebuilt every time the menu opens: microphones are plugged and unplugged,
     /// and the list of apps playing audio changes second to second.
     func menuWillOpen(_ menu: NSMenu) {
-        if menu === soundCheckMenu {
-            startSoundCheck()
+        if menu === soundCheckMenu || menu === problemSoundCheckMenu {
+            startSoundCheck(menu === soundCheckMenu ? soundCheckView : problemSoundCheckView)
             return
         }
+        guard menu === statusItem.menu else { return }
         onMenuOpen?()
         rebuildAudioMenus()
         refreshVoiceNotes()
@@ -524,7 +636,7 @@ extension MenuBarController: NSMenuDelegate {
     /// The meter stops reading — and devices it opened close — the moment
     /// the submenu does.
     func menuDidClose(_ menu: NSMenu) {
-        if menu === soundCheckMenu { stopSoundCheck() }
+        if menu === soundCheckMenu || menu === problemSoundCheckMenu { stopSoundCheck() }
     }
 
     /// Say the grace window is nearly up, or say nothing. Read from the cached
@@ -535,34 +647,14 @@ extension MenuBarController: NSMenuDelegate {
             return
         }
         licenceHint.isHidden = false
-        licenceHint.title = "⚠ \(warning)"
+        licenceHint.title = warning
     }
 
     func rebuildAudioMenus() {
         let configuredMic = Config.inputDeviceUID()
-        micMenu.removeAllItems()
-        let systemDefault = NSMenuItem(
-            title: "System default", action: #selector(micPicked(_:)), keyEquivalent: "")
-        systemDefault.target = self
-        systemDefault.representedObject = ""
-        systemDefault.state = configuredMic == nil ? .on : .off
-        micMenu.addItem(systemDefault)
-        micMenu.addItem(.separator())
         let mics = AudioDevices.inputs()
-        for device in mics {
-            let item = NSMenuItem(
-                title: device.name, action: #selector(micPicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = device.uid
-            item.state = device.uid == configuredMic ? .on : .off
-            micMenu.addItem(item)
-        }
-        if let uid = configuredMic, !mics.contains(where: { $0.uid == uid }) {
-            micMenu.addItem(.separator())
-            let missing = NSMenuItem(
-                title: "⚠ chosen microphone not connected", action: nil, keyEquivalent: "")
-            missing.isEnabled = false
-            micMenu.addItem(missing)
+        for menu in [micMenu] + problemMicMenus {
+            fillMicMenu(menu, mics: mics, configured: configuredMic)
         }
 
         systemAudioMenu.removeAllItems()
@@ -602,7 +694,7 @@ extension MenuBarController: NSMenuDelegate {
         if rows.isEmpty {
             systemAudioMenu.addItem(.separator())
             let none = NSMenuItem(
-                title: "no apps are playing audio right now", action: nil, keyEquivalent: "")
+                title: "No apps are playing audio right now", action: nil, keyEquivalent: "")
             none.isEnabled = false
             systemAudioMenu.addItem(none)
             return
@@ -634,6 +726,33 @@ extension MenuBarController: NSMenuDelegate {
         systemAudioMenu.addItem(flip)
     }
 
+    private func fillMicMenu(_ menu: NSMenu, mics: [AudioDevices.Device], configured: String?) {
+        menu.removeAllItems()
+        let systemDefault = NSMenuItem(
+            title: "System default", action: #selector(micPicked(_:)), keyEquivalent: "")
+        systemDefault.target = self
+        systemDefault.representedObject = ""
+        systemDefault.state = configured == nil ? .on : .off
+        menu.addItem(systemDefault)
+        menu.addItem(.separator())
+        for device in mics {
+            let item = NSMenuItem(
+                title: device.name, action: #selector(micPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = device.uid
+            item.state = device.uid == configured ? .on : .off
+            menu.addItem(item)
+        }
+        if let uid = configured, !mics.contains(where: { $0.uid == uid }) {
+            menu.addItem(.separator())
+            let missing = NSMenuItem(
+                title: "Chosen microphone isn’t connected", action: nil, keyEquivalent: "")
+            missing.image = Self.warningImage(.warning)
+            missing.isEnabled = false
+            menu.addItem(missing)
+        }
+    }
+
     /// A readable name for an app that is not currently playing anything.
     ///
     /// Falls back to the bundle id, which is ugly but true — better than
@@ -654,25 +773,19 @@ extension MenuBarController: NSMenuDelegate {
         case .excluding(let ids): apps = ids; mode = "only"
         case .everything: return
         }
-        do {
-            try Config.set("system_audio", to: ["mode": mode, "apps": apps.sorted()])
-        } catch {
-            FileHandle.standardError.write(Data("could not save system audio: \(error)\n".utf8))
-        }
+        save("system audio") { try Config.set("system_audio", to: ["mode": mode, "apps": apps.sorted()]) }
         rebuildAudioMenus()
     }
 
     @objc private func micPicked(_ sender: NSMenuItem) {
         guard let uid = sender.representedObject as? String else { return }
-        do {
+        save("microphone") {
             if uid.isEmpty {
                 try Config.remove("input_device")
             } else {
                 // Store the uid: names are not unique and change with the port.
                 try Config.set("input_device", to: uid)
             }
-        } catch {
-            FileHandle.standardError.write(Data("could not save microphone: \(error)\n".utf8))
         }
         rebuildAudioMenus()
         onMicPicked?()
@@ -696,14 +809,12 @@ extension MenuBarController: NSMenuDelegate {
             selected.insert(bundleID)
         }
 
-        do {
+        save("system audio") {
             if selected.isEmpty {
                 try Config.remove("system_audio")
             } else {
                 try Config.set("system_audio", to: ["mode": mode, "apps": Array(selected).sorted()])
             }
-        } catch {
-            FileHandle.standardError.write(Data("could not save system audio: \(error)\n".utf8))
         }
         rebuildAudioMenus()
     }

@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import ArgumentParser
 import Foundation
+import UserNotifications
 
 @main
 struct Meetfacts: ParsableCommand {
@@ -577,7 +578,8 @@ final class AppController {
     /// Notices a meeting starting and nudges once, so a call is never
     /// discovered to have gone unrecorded only after it ends.
     private let meetingWatcher = MeetingWatcher()
-    /// Asks the others before every recording while `Consent.isEnabled` (D12).
+    /// Asks the others before every recording while `Consent.isEnabled` (D12),
+    /// which is opt-in (`consent_enabled`) and read at each start.
     private let consent = ConsentPanel()
     private var ticker: Timer?
     /// A start is in flight: not recording yet, and not idle either.
@@ -586,14 +588,28 @@ final class AppController {
     private let soundCheck = SoundCheck()
     /// The meter opened its own devices, so closing it must close them.
     private var soundCheckOwnsDevices = false
-    /// Everything currently wrong, and the one way the user hears of it.
-    private let health = Health()
+    /// Everything currently wrong, and the one way the user hears of it. Held
+    /// back while the welcome window is up or macOS has not yet asked about
+    /// notifications, and sent once either ends (`Health`).
+    private let health = Health(deferring: { AppController.onboardingVisible() || Notifications.isUndecided }) {
+        alertUser(title: $0.title, body: $0.body, urgent: $0.urgent,
+                  userInfo: $0.link.map { [Notifications.linkKey: $0] } ?? [:])
+    }
     /// The self-check and heartbeat, once a minute whether or not recording.
     private var healthTimer: Timer?
     /// Said once per recording: a forgotten one ran 71 hours over a weekend.
     private var longRecordingNoted = false
     /// The Transcribe drop folder, while `voice_notes.enabled` is on.
     private var voiceNotes: VoiceNoteWatcher?
+    /// What the menu, the heartbeat and notifications call the recording
+    /// running now: the meeting's title, else its date (`SessionStore`).
+    private var recordingTitle: String?
+    /// Auto-stop's view of the recording running now (`AutoStop`).
+    private var autoStop = AutoStop.Facts(now: 0, lastSound: 0, callAppSeen: false, callAppCapturing: false)
+    /// Asking Core Audio which apps hold the mic every second is waste; every five is plenty.
+    private var lastCallCheck: TimeInterval = 0
+    /// The session behind "Transcription failed", for the menu's Retry.
+    private var failedTranscription: URL?
 
     init(root: URL) {
         self.root = root
@@ -602,15 +618,12 @@ final class AppController {
         // Same shutdown from the window's ⌘Q, so a recording in progress is
         // finalized either way rather than cut off by a terminate.
         SessionsWindowController.shared.onQuit = { [weak self] in self?.shutdown() }
-        menuBar.onMenuOpen = { [weak self] in
-            self?.refreshProblem()
-            self?.refreshModels()
-        }
+        menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
         // An install in Settings › Models transcribes what was waiting for
         // it now, rather than at the next launch.
         ModelInstaller.shared.onInstalled = { [weak self] in
             guard let self else { return }
-            self.refreshModels()
+            self.refreshProblem()
             // Only once the speech model is there: speaker models alone would
             // send every waiting recording round to fail again.
             guard (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) != nil else { return }
@@ -624,19 +637,27 @@ final class AppController {
         Updater.shared.onUpdateFound = { [weak self] version in
             self?.menuBar.setUpdateAvailable(version)
             notifyUser(
-                title: "meetfacts \(version) is available",
-                body: "Choose “Update to \(version)” from the meetfacts menu to install it.")
+                title: "Meetfacts \(version) is available",
+                body: "Click to install it, or choose “Update to Meetfacts \(version)…” in the Meetfacts menu.",
+                userInfo: [Notifications.linkKey: AppLink.update])
         }
         menuBar.update(recording: false, elapsed: nil)
         health.onChange = { [weak self] in self?.showHealth() }
         // Picking a mic used to wait for the next recording, silently.
         menuBar.onMicPicked = { [weak self] in self?.session?.useMic(Config.inputDeviceUID()) }
+        // A choice that failed to save used to reach stderr and nowhere else.
+        menuBar.onSettingSaved = { [weak self] what, error in self?.settingSaved(what, error) }
+        menuBar.onRetryTranscription = { [weak self] in
+            guard let self, let dir = self.failedTranscription else { return }
+            self.retryTranscription(dir)
+        }
+        menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
         if let gone = Heartbeat.uncleanExit(Heartbeat.read()) {
             FileHandle.standardError.write(Data("\(Health.stamp()) previous run ended unexpectedly\n".utf8))
             // After Notifications.prepare has put its delegate in place, or
             // the banner is never shown.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                alertUser(title: "Meetfacts stopped unexpectedly", body: gone)
+                alertUser(title: "Meetfacts — Stopped unexpectedly", body: gone)
             }
         }
         beat(clean: false)
@@ -649,23 +670,42 @@ final class AppController {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.refreshProblem() } }
+        // The ends of a deferral: the welcome window closing, and macOS
+        // answering about notifications. A window has closed once this runs
+        // a turn later, so it no longer counts as visible.
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.health.releaseDeferred() } }
+        }
+        Notifications.onDecided = { [weak self] in MainActor.assumeIsolated { self?.health.releaseDeferred() } }
         healthTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshProblem()
+                self?.health.releaseDeferred()
                 self?.beat(clean: false)
             }
         }
-        refreshProblem()
-        refreshModels()
+        // Before the first check, so what that finds waits for the window.
         OnboardingWindow.shared.showIfNeeded()
+        refreshProblem()
 
-        // The notification's Start Recording button lands here.
-        Notifications.onAction { [weak self] identifier in
-            guard identifier == Notifications.Meeting.startRecording else { return }
-            guard let self, self.session == nil, !self.starting else { return }
-            self.askThenStart()
+        // Every notification click, and every button on one, lands here.
+        Notifications.onAction { [weak self] action, info in self?.handleNotification(action, info) }
+        // Always running: whether Pro allows it is asked at each tick, so a
+        // trial or a licence applies without a restart.
+        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
+        meetingWatcher.onMeetingDetected = { context in
+            let what = context?.title ?? context?.platform ?? "A meeting"
+            notifyUser(
+                title: "Meetfacts — \(what) looks live",
+                // Short on purpose: a banner truncates mid-sentence, and the
+                // button already says what to do.
+                body: "Not recording yet.",
+                category: Notifications.Meeting.category,
+                userInfo: [Notifications.linkKey: AppLink.menu])
         }
-        watchForMeetings()
+        meetingWatcher.start()
         menuBar.onVoiceNotesChanged = { [weak self] in self?.applyVoiceNotes() }
 
         // `weak self` belongs on the outer Task. Without it the Task captures
@@ -710,27 +750,38 @@ final class AppController {
         FileHandle.standardError.write(Data("voice notes · watching \(folders.inbox.path)\n".utf8))
     }
 
-    /// Watch for a meeting starting and offer to record it.
-    ///
-    /// Was duplicated verbatim in init and stopSession; one copy now, because
-    /// the notification it posts has a button and two copies would have drifted
-    /// the moment one of them changed.
-    private func watchForMeetings() {
-        // Pro. Free records what you tell it to; noticing a call has started
-        // is the work meetfacts does without being asked.
-        guard LicenceStore.allowsPro else { return }
-        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
-        meetingWatcher.onMeetingDetected = { context in
-            let what = context?.title ?? context?.platform ?? "A meeting"
-            notifyUser(
-                title: "Meetfacts — \(what) looks live",
-                // Short on purpose: a banner truncates mid-sentence, and the
-                // button already says what to do. The menu bar remains the
-                // route when the AppleScript fallback drops the button.
-                body: "Not recording yet.",
-                category: Notifications.Meeting.category)
+    /// The welcome window is open. Onboarding.swift keeps its window private,
+    /// so this asks AppKit: the window hosting OnboardingView.
+    static func onboardingVisible() -> Bool {
+        NSApp.windows.contains { window in
+            window.isVisible
+                && window.contentView.map { String(describing: type(of: $0)).contains("OnboardingView") } == true
         }
-        meetingWatcher.start()
+    }
+
+    /// A notification, or a button on one. The default action opens what it
+    /// is about: its session, its settings pane, or the menu.
+    private func handleNotification(_ action: String, _ info: [String: String]) {
+        switch action {
+        case Notifications.Meeting.startRecording:
+            guard session == nil, !starting else { return }
+            askThenStart()
+        case Notifications.TranscriptionFailed.retry:
+            if let name = info[Notifications.sessionKey] { retryTranscription(root.appendingPathComponent(name)) }
+        case Notifications.AutoStop.keepRecording:
+            keepRecording()
+        case UNNotificationDefaultActionIdentifier:
+            if let name = info[Notifications.sessionKey] {
+                SessionsWindowController.shared.show(session: name)
+            } else if info[Notifications.linkKey] == AppLink.keepRecording {
+                // Clicking the countdown is an answer; the cautious one.
+                keepRecording()
+            } else if let link = info[Notifications.linkKey] {
+                menuBar.open(link: link)
+            }
+        default:
+            break
+        }
     }
 
     /// Put the first failing startup check in the menu, or clear it once it
@@ -746,13 +797,17 @@ final class AppController {
             let id = "doctor.\(check.name)"
             switch check.status {
             case .fail(let detail):
-                health.report(id, "\(check.name): \(detail)", settingsURL: check.settingsURL)
+                let said = Self.sentence(check.name, detail, root: root)
+                health.report(id, said.text, detail: said.detail, settingsURL: check.settingsURL)
             // Not a failure to the CLI, but every recording would stay
-            // untranscribed until someone noticed.
+            // untranscribed until someone noticed. The one row for it, which
+            // opens Settings › Models.
             case .warn(let detail) where check.name == "transcription" && detail != "disabled in config":
-                health.report(id, "speech model: \(detail) — recordings won't be transcribed")
+                health.report(
+                    id, detail.hasSuffix("damaged") ? "The speech model is damaged" : "The speech model isn’t installed",
+                    detail: "Recordings are kept, but not transcribed until it is.", settingsURL: AppLink.models)
             default:
-                health.clear(id, resolved: "\(check.name) is OK again")
+                health.clear(id, resolved: Self.sentence(check.name, nil).text)
             }
         }
         // About 1 GB per recorded hour before compression.
@@ -760,34 +815,50 @@ final class AppController {
             .volumeAvailableCapacityForImportantUsage
         if let free, free < 2_000_000_000 {
             let gb = String(format: "%.1f", Double(free) / 1e9)
-            health.report("disk.space", "only \(gb) GB free — a long recording may not fit")
+            health.report(
+                "disk.space", "Only \(gb) GB of disk space left", detail: "A long recording may not fit.",
+                settingsURL: "x-apple.systempreferences:com.apple.settings.Storage")
         } else {
-            health.clear("disk.space", resolved: "disk space is OK again")
+            health.clear("disk.space", resolved: "There’s enough disk space again")
         }
     }
 
-    /// The menu says the oldest problem; the ⚠ beside the mark says there is one.
-    private func showHealth() {
-        if let first = health.problems.first {
-            let more = health.problems.count > 1 ? " (+\(health.problems.count - 1) more)" : ""
-            menuBar.setProblem(first.text + more, settingsURL: first.settingsURL)
-        } else {
-            menuBar.clearProblem()
+    /// A failing startup check as the menu says it, or with no `detail`, as
+    /// "it is fixed" says it. Doctor's words are for the terminal.
+    static func sentence(_ check: String, _ detail: String?, root: URL? = nil) -> (text: String, detail: String?) {
+        switch (check, detail) {
+        case ("microphone", nil): return ("Meetfacts can use the microphone again", nil)
+        case ("microphone", _):
+            return ("Meetfacts can’t use the microphone",
+                    "Your side of a call isn’t recorded. Allow Meetfacts under Privacy & Security › Microphone.")
+        case ("recordings folder", nil): return ("Recordings can be saved again", nil)
+        case ("recordings folder", _):
+            let place = ((root ?? Config.resolveRoot(cliOverride: nil)).path as NSString).abbreviatingWithTildeInPath
+            return ("Recordings can’t be saved",
+                    "Meetfacts can’t write to \(place). Make it writable, or pick another folder in Settings.")
+        case ("transcription", nil): return ("The speech model is ready", nil)
+        case (let name, nil): return ("\(name.prefix(1).uppercased() + name.dropFirst()) is OK again", nil)
+        case (let name, let detail?): return ("\(name.prefix(1).uppercased() + name.dropFirst()) isn’t working", detail)
         }
-        menuBar.setAlerting(!health.problems.isEmpty)
+    }
+
+    /// One row per problem in the menu, and the badge on the mark.
+    private func showHealth() {
+        menuBar.setProblems(health.problems)
+    }
+
+    /// A choice made in the menu did or did not reach the config file.
+    private func settingSaved(_ what: String, _ error: Error?) {
+        guard error != nil else { return health.clear("settings.save") }
+        let folder = Config.path.deletingLastPathComponent()
+        health.report(
+            "settings.save", "Your \(what) choice wasn’t saved",
+            detail: "Meetfacts can’t write its settings in \((folder.path as NSString).abbreviatingWithTildeInPath).",
+            settingsURL: folder.absoluteString)
     }
 
     private func beat(clean: Bool) {
-        Heartbeat.write(.init(at: Date(), clean: clean, recording: session?.dir.lastPathComponent))
-    }
-
-    /// Offer Settings › Models while the speech model the config uses is
-    /// not installed. Cheap — the receipt and the file sizes — so it is
-    /// asked again whenever the menu opens.
-    private func refreshModels() {
-        let speech = ModelsCommand.wanted()[0]
-        menuBar.setModelsNeeded(
-            Config.transcriptionEnabled() && (try? LocalModelStore.standard.ready(speech)) == nil)
+        Heartbeat.write(.init(at: Date(), clean: clean, recording: session.map { recordingTitle ?? $0.dir.lastPathComponent }))
     }
 
     /// A recording already has both devices open, so the meter reads those
@@ -863,8 +934,12 @@ final class AppController {
                 FileHandle.standardError.write(Data(
                     "microphone access is off — recording system audio only\n".utf8))
                 notifyUser(
-                    title: "Meetfacts — microphone is off",
-                    body: "Only the other side will be recorded. Turn meetfacts on in Privacy & Security → Microphone.")
+                    title: "Meetfacts — Microphone is off",
+                    body: "Only the other side will be recorded. Allow Meetfacts under Privacy & Security › Microphone.",
+                    userInfo: [
+                        Notifications.linkKey:
+                            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+                    ])
             }
             self?.openDevices(consent: record)
         }
@@ -903,8 +978,8 @@ final class AppController {
                 "still opening the audio devices after 5s — the microphone or the system-audio tap has not returned\n"
                     .utf8))
             notifyUser(
-                title: "Meetfacts — still starting",
-                body: "The audio devices have not opened yet.")
+                title: "Meetfacts — Still starting",
+                body: "The audio devices haven’t opened yet.")
         }
         Task { [weak self] in
             let outcome: Result<RecordingSession, Error> = await Task.detached {
@@ -932,7 +1007,15 @@ final class AppController {
                 self.session = newSession
                 FileHandle.standardError.write(Data(
                     "● recording → \(newSession.dir.path)\n".utf8))
-                self.menuBar.update(recording: true, elapsed: "0:00")
+                // Dropped, not cleared: the next failed start answers a press
+                // of the button, so it must not come back quietly.
+                self.health.clearAll("rec.start")
+                self.recordingTitle = SessionStore.load(dir: newSession.dir).title
+                self.autoStop = AutoStop.Facts(
+                    now: newSession.startedUptime, lastSound: newSession.startedUptime,
+                    callAppSeen: false, callAppCapturing: false)
+                self.lastCallCheck = 0
+                self.menuBar.update(recording: true, elapsed: "0:00", title: self.recordingTitle)
                 self.consent.recordingStarted()
                 self.ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
                     [weak self] _ in
@@ -942,68 +1025,132 @@ final class AppController {
                 self.refreshProblem()
             case .failure(let error):
                 FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
-                notifyUser(title: "Meetfacts — recording failed", body: "\(error)")
+                // A row in the menu until the next start succeeds, not only a
+                // banner that is gone in five seconds.
+                let why = RecordingSession.whyNotStarted(error)
+                self.health.report("rec.start", "Recording didn’t start", detail: why.detail, settingsURL: why.link)
                 self.consent.close()
                 self.menuBar.update(recording: false, elapsed: nil)
             }
         }
     }
 
-    private func stopSession() {
+    /// `automatically`: auto-stop ended it, and says so.
+    private func stopSession(automatically: Bool = false) {
         guard let session else { return }
         let shortfalls = session.shortfalls()
         session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
-            "\(Health.stamp()) ○ stopped · \(elapsed) · \(session.dir.path)\n".utf8
+            "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
         ))
         self.session = nil
+        recordingTitle = nil
         health.clearAll("rec.")
         longRecordingNoted = false
         beat(clean: false)
+        // meeting.json is final now; a summary can still rename it later.
+        let title = SessionStore.load(dir: session.dir).title
+        let opens = [Notifications.sessionKey: session.dir.lastPathComponent]
         // Right as the meeting ends — not at the next look at the transcript.
         if !shortfalls.isEmpty {
             FileHandle.standardError.write(Data("  incomplete: \(shortfalls.joined(separator: " "))\n".utf8))
-            alertUser(
-                title: "Meetfacts — \(session.dir.lastPathComponent) is incomplete",
-                body: shortfalls.joined(separator: " "))
+            alertUser(title: "Meetfacts — \(title) is incomplete", body: shortfalls.joined(separator: " "), userInfo: opens)
         }
+        if automatically {
+            // Replaces the countdown, under the same id.
+            notifyUser(
+                title: "Meetfacts — Recording stopped", body: "The meeting seemed over. \(title) is saved.",
+                id: Notifications.AutoStop.id, userInfo: opens)
+        } else if autoStop.promptedAt != nil {
+            withdrawNotification(Notifications.AutoStop.id)
+        }
+        autoStop.promptedAt = nil
+        menuBar.setAutoStop(nil)
         consent.close()
         ticker?.invalidate()
         ticker = nil
         menuBar.update(recording: false, elapsed: nil)
 
-        watchForMeetings()
+        meetingWatcher.start()
 
         let dir = session.dir
         Task { [transcription] in await transcription.enqueue(dir) }
     }
 
     private func showTranscription(_ status: TranscriptionCoordinator.Status) {
+        failedTranscription = nil
         switch status {
         case .idle:
             menuBar.updateTranscription(nil, transcribing: false)
         case .preparingModel:
-            menuBar.updateTranscription("loading speech model…", transcribing: true)
-        case .transcribing(let name, let queued):
+            menuBar.updateTranscription("Loading the speech model…", transcribing: true)
+        case .transcribing(let title, let queued):
             menuBar.updateTranscription(
-                queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)",
+                queued > 0 ? "Transcribing \(title) · \(queued) queued" : "Transcribing \(title)",
                 transcribing: true
             )
-        case .failed(let name):
-            menuBar.updateTranscription("transcription failed · \(name)", transcribing: false)
+        case .failed(let dir, let title):
+            failedTranscription = dir
+            menuBar.updateTranscription("Transcription failed · \(title)", transcribing: false, canRetry: dir != nil)
         case .modelsNeeded:
-            menuBar.updateTranscription(
-                "recording kept · speech models needed", transcribing: false)
-            refreshModels()
+            menuBar.updateTranscription("Recording kept, not transcribed", transcribing: false)
+            refreshProblem()
         }
+    }
+
+    /// Queue a failed transcription again, from the menu or the notification.
+    private func retryTranscription(_ dir: URL) {
+        Task { [transcription] in await transcription.enqueue(dir) }
     }
 
     private func tick() {
         guard let session else { return }
         let elapsed = Date().timeIntervalSince(session.startedAt)
-        menuBar.update(recording: true, elapsed: Self.format(elapsed))
+        menuBar.update(recording: true, elapsed: Self.format(elapsed), title: recordingTitle)
         watchRecording(session, elapsed: elapsed)
+        watchForMeetingEnd(session)
+    }
+
+    /// Once a second while recording: has the meeting ended without anyone
+    /// pressing stop? `AutoStop` decides; this gathers what it needs and acts.
+    private func watchForMeetingEnd(_ session: RecordingSession) {
+        let now = MicRecorder.uptime
+        autoStop.now = now
+        autoStop.lastSound = max(autoStop.lastSound, session.lastSoundUptime ?? 0)
+        if now - lastCallCheck >= 5 {
+            lastCallCheck = now
+            autoStop.callAppCapturing = !AudioProcesses.capturingBundleIDs().isDisjoint(with: MeetingDetector.callApps)
+            autoStop.callAppSeen = autoStop.callAppSeen || autoStop.callAppCapturing
+        }
+        switch AutoStop.decide(autoStop) {
+        case .wait:
+            break
+        case .prompt:
+            autoStop.promptedAt = now
+            FileHandle.standardError.write(Data("\(Health.stamp()) auto-stop: the meeting seems over\n".utf8))
+            notifyUser(
+                title: "Meeting seems over — stopping in 60 s",
+                body: (autoStop.callAppSeen ? "The call has ended and nothing has been heard for 2 minutes."
+                    : "Nothing has been heard for 10 minutes.") + " Keep Recording if it’s still going.",
+                category: Notifications.AutoStop.category, id: Notifications.AutoStop.id,
+                userInfo: [Notifications.linkKey: AppLink.keepRecording])
+        case .withdraw:
+            autoStop.promptedAt = nil
+            withdrawNotification(Notifications.AutoStop.id)
+        case .stop:
+            return stopSession(automatically: true)
+        }
+        menuBar.setAutoStop(autoStop.promptedAt.map { Int((AutoStop.grace - (now - $0)).rounded(.up)) })
+    }
+
+    /// "Keep Recording": no auto-stop for the next 15 minutes.
+    private func keepRecording() {
+        guard session != nil else { return }
+        autoStop.promptedAt = nil
+        autoStop.snoozedUntil = MicRecorder.uptime + AutoStop.snooze
+        withdrawNotification(Notifications.AutoStop.id)
+        menuBar.setAutoStop(nil)
     }
 
     /// Once a second while recording: every way this meeting can be going
@@ -1014,24 +1161,30 @@ final class AppController {
         let mic = session.micName
 
         // 11.05: the engine stopped 1.4 s in; the rest of a 72-minute call was lost.
+        // The details hold no running counts: a row that changed every
+        // second would be rebuilt every second, under the pointer.
         if micStalled >= 10 {
             health.report(
-                "rec.mic.stopped", "\(mic) stopped sending audio — you are not being recorded",
-                detail: "Nothing from \(mic) for \(Int(micStalled))s. Meetfacts keeps retrying; check the mic is connected.")
+                "rec.mic.stopped", "\(mic) stopped sending audio — you’re not being recorded",
+                detail: "Nothing has come from \(mic) for over 10 seconds. Meetfacts keeps retrying; "
+                    + "check it’s connected, or pick another microphone.",
+                settingsURL: AppLink.microphone)
         } else {
-            health.clear("rec.mic.stopped", resolved: "recording you again from \(mic)")
+            health.clear("rec.mic.stopped", resolved: "Recording you again from \(mic)")
         }
 
         // 10.13, 10.30: buffers kept coming, every sample exactly zero — a
         // muted or switched-off headset, or no permission. A live mic never
         // sends exact zeros for this long; a quiet room is not this.
-        if micStalled < MicRecorder.stallLimit, micZeros >= (session.micHeardSignal ? 30 : 10) {
+        let zerosLimit: TimeInterval = session.micHeardSignal ? 30 : 10
+        if micStalled < MicRecorder.stallLimit, micZeros >= zerosLimit {
             let cause = session.micIsLidMuted
-                ? "The lid is closed, which switches the built-in mic off. Pick another mic in the Meetfacts menu."
+                ? "The lid is closed, which switches the built-in mic off. Pick another microphone."
                 : "Is it muted, switched off or out of range?"
             health.report(
-                "rec.mic.zeros", "\(mic) is sending no signal — you are not being recorded",
-                detail: "\(mic) has sent only digital silence for \(Int(micZeros))s. \(cause)")
+                "rec.mic.zeros", "\(mic) is sending no signal — you’re not being recorded",
+                detail: "\(mic) has sent only digital silence for over \(Int(zerosLimit)) seconds. \(cause)",
+                settingsURL: AppLink.microphone)
         } else if micZeros < 1 {
             health.clear("rec.mic.zeros", resolved: "\(mic) is sending sound again")
         }
@@ -1039,28 +1192,37 @@ final class AppController {
         // 09.09, 09.24: the other side came out empty; 10.12, 10.23: it began half a minute late.
         if systemStalled >= 10 {
             health.report(
-                "rec.system.stopped", "other apps' audio stopped recording",
-                detail: "Nothing from the system audio tap for \(Int(systemStalled))s; Meetfacts keeps reopening it.")
+                "rec.system.stopped", "Other apps’ audio stopped recording",
+                detail: "Nothing has come from other apps for over 10 seconds; Meetfacts keeps reopening it. "
+                    + "Sound Check shows whether anything is playing.",
+                settingsURL: AppLink.soundCheck)
         } else {
-            health.clear("rec.system.stopped", resolved: "other apps' audio is recording again")
+            health.clear("rec.system.stopped", resolved: "Other apps’ audio is recording again")
         }
         if session.systemHeardSignal {
-            health.clear("rec.system.silent", resolved: "your call's audio is recording")
+            health.clear("rec.system.silent", resolved: "Your call’s audio is recording")
         } else if elapsed >= 180, !AudioProcesses.capturingBundleIDs().isEmpty {
             health.report(
-                "rec.system.silent", "no sound from your call is being recorded",
-                detail: "Three minutes into a call and nothing from other apps has been recorded. Check Screen & System Audio Recording for Meetfacts.",
+                "rec.system.silent", "No sound from your call is being recorded",
+                detail: "Three minutes into a call, nothing from other apps has been recorded. Check Meetfacts "
+                    + "is allowed under Screen & System Audio Recording.",
                 settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         }
 
-        if let error = session.writeError {
-            health.report("rec.write", "the recording can't be saved: \(error)")
+        // The error's own text is in the log; the row says what to do.
+        if session.writeError != nil {
+            health.report(
+                "rec.write", "Part of this recording isn’t being saved",
+                detail: "Writing it to disk failed. Check the disk with the recordings folder has space.",
+                settingsURL: "x-apple.systempreferences:com.apple.settings.Storage")
         }
+        // Kept beside auto-stop, which a meeting that never goes quiet never meets.
         if elapsed >= 3 * 3600, !longRecordingNoted {
             longRecordingNoted = true
             alertUser(
-                title: "Meetfacts — still recording after 3 hours",
-                body: "Stop it from the menu if the meeting is over.")
+                title: "Meetfacts — Still recording after 3 hours",
+                body: "Stop it from the menu if the meeting is over.",
+                userInfo: [Notifications.linkKey: AppLink.menu])
         }
     }
 
