@@ -32,8 +32,9 @@ enum Notifications {
         static let id = "meetfacts.auto-stop"
     }
 
-    /// userInfo keys: the session folder a notification is about, and a
-    /// System Settings URL or `AppLink` it opens. A click with neither does nothing.
+    /// userInfo keys: the session folder a notification is about (its full
+    /// path, `AppController.sessionDir`), and a System Settings URL or
+    /// `AppLink` it opens. A click with neither does nothing.
     static let sessionKey = "session"
     static let linkKey = "link"
 

@@ -79,8 +79,13 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         return true
     }
 
-    /// The recording has stopped: an update held back for it installs now,
-    /// unless another recording has already started.
+    /// The recording has stopped, or a start has failed: an update held back
+    /// for it installs now, unless another recording has already started.
+    ///
+    /// ponytail: a recording that starts after `install()` has fired is not
+    /// waited for — Sparkle's quit stops and saves it (`AppDelegate`), cut
+    /// short. Rare (seconds between the two); hold the quit in
+    /// `applicationShouldTerminate` if it ever bites.
     func recordingStopped() {
         guard !isRecording(), let install = postponed else { return }
         postponed = nil

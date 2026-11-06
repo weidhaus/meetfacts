@@ -161,6 +161,15 @@ final class MicRecorder: @unchecked Sendable {
     var willRestart: (() -> Void)?
     var didRestart: (() -> Void)?
 
+    /// The system track's level, set by the session before it starts: while
+    /// it carries sound, no input channel takes the track over (`ChannelPick`).
+    var otherSide: AudioLevel?
+    private var pick = ChannelPick()
+    private var otherSideQuiet: Bool {
+        guard let heard = otherSide?.lastSoundUptime else { return true }
+        return Self.uptime - heard > ChannelPick.hold
+    }
+
     // Liveness check state (voice-processing path only). Written from the tap
     // callback, read on main when deciding to fall back.
     private var livenessFrames = 0
@@ -309,41 +318,78 @@ final class MicRecorder: @unchecked Sendable {
         return out
     }
 
-    /// `buffer`'s channels mixed into one buffer of `format` (`mono(_:)`).
-    static func downmix(_ buffer: AVAudioPCMBuffer, to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+    /// The one-channel format a multichannel input is cut down to before the
+    /// converter (`downmix`), or nil to hand the converter the input as it
+    /// is: a mono input, a non-float one, and an interleaved one, whose one
+    /// data pointer holds every channel and cannot be read a channel at a time.
+    static func mixFormat(for input: AVAudioFormat) -> AVAudioFormat? {
+        guard input.channelCount > 1, input.commonFormat == .pcmFormatFloat32, !input.isInterleaved else { return nil }
+        return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: input.sampleRate, channels: 1, interleaved: false)
+    }
+
+    /// The channel of `buffer` that `pick` keeps, as a buffer of `format`.
+    /// Never a mix: see `ChannelPick`. Non-interleaved float only (`mixFormat`).
+    static func downmix(
+        _ buffer: AVAudioPCMBuffer, to format: AVAudioFormat, pick: inout ChannelPick, otherSideQuiet: Bool = true
+    ) -> AVAudioPCMBuffer? {
         let frames = Int(buffer.frameLength)
-        guard let data = buffer.floatChannelData,
+        guard !buffer.format.isInterleaved, let data = buffer.floatChannelData,
             let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
             let target = out.floatChannelData?[0]
         else { return nil }
-        let channels = (0..<Int(buffer.format.channelCount)).map { Array(UnsafeBufferPointer(start: data[$0], count: frames)) }
-        for (i, sample) in mono(channels).enumerated() { target[i] = sample }
+        let power = (0..<Int(buffer.format.channelCount)).map { channel -> Float in
+            let samples = UnsafeBufferPointer(start: data[channel], count: frames)
+            return samples.reduce(0) { $0 + $1 * $1 } / Float(max(frames, 1))
+        }
+        let kept = pick.take(
+            power: power, seconds: Double(frames) / buffer.format.sampleRate, otherSideQuiet: otherSideQuiet)
+        target.update(from: data[kept], count: frames)
         out.frameLength = buffer.frameLength
         return out
     }
 
-    /// One channel from several, each weighted by its share of the buffer's
-    /// power. The weights sum to one, so the mix never peaks above the
-    /// loudest channel: the same voice on every channel comes out as it went
-    /// in, never doubled into clipping. A voice on one channel of nine, the
-    /// rest carrying only their noise floor, keeps nearly all its level —
-    /// where averaging would cost it 19 dB.
+    /// Which one input channel the mic track takes. Never a mix of several:
+    /// creator interfaces (Rodecaster, Vocaster, a Scarlett's loopback) hand
+    /// the computer's own audio back as extra inputs, and any share of those
+    /// puts the other side of the call into "You".
     ///
-    /// ponytail: weights per buffer (~85 ms), unsmoothed; two people talking
-    /// at once on two inputs favour the louder. Smooth across buffers if a
-    /// multi-mic setup ever needs both voices at once.
-    static func mono(_ channels: [[Float]]) -> [Float] {
-        guard let frames = channels.first?.count else { return [] }
-        guard channels.count > 1 else { return channels[0] }
-        let power = channels.map { $0.reduce(0) { $0 + $1 * $1 } }
-        let total = power.reduce(0, +)
-        guard total > 0 else { return [Float](repeating: 0, count: frames) }
-        var out = [Float](repeating: 0, count: frames)
-        for (channel, p) in zip(channels, power) where p > 0 {
-            let weight = p / total
-            for i in 0..<min(frames, channel.count) { out[i] += weight * channel[i] }
+    /// Channel 1 first. Another takes over only once it has been at least
+    /// 6 dB louder for a second on end, so a cough or a knock never moves the
+    /// track, and a channel 1 sending digital silence gives way to the voice
+    /// on input 2. While the other side is heard (`otherSideQuiet` false) the
+    /// lead does not count — a loopback input is loud exactly when they talk,
+    /// a second microphone when you do — unless the kept channel is digital
+    /// silence, which is never your voice.
+    struct ChannelPick: Equatable {
+        /// 6 dB, as a ratio of power.
+        static let lead: Float = 3.981
+        static let hold: TimeInterval = 1
+
+        private(set) var channel = 0
+        private var rival = 0
+        private var ahead: TimeInterval = 0
+
+        /// Take one buffer, `seconds` long, as each channel's mean square
+        /// `power`, and say which channel to keep for it.
+        mutating func take(power: [Float], seconds: TimeInterval, otherSideQuiet: Bool = true) -> Int {
+            guard !power.isEmpty else { return 0 }
+            // Fewer channels than before: a restart onto another device.
+            if channel >= power.count { self = ChannelPick() }
+            let kept = power[channel]
+            guard let best = power.indices.filter({ $0 != channel }).max(by: { power[$0] < power[$1] }),
+                power[best] > 0, power[best] >= Self.lead * kept, otherSideQuiet || kept == 0
+            else {
+                ahead = 0
+                return channel
+            }
+            ahead = best == rival ? ahead + seconds : seconds
+            rival = best
+            if ahead >= Self.hold {
+                channel = best
+                ahead = 0
+            }
+            return channel
         }
-        return out
     }
 
     // MARK: -
@@ -538,33 +584,35 @@ final class MicRecorder: @unchecked Sendable {
         }
     }
 
-    /// Raw path: tap at the device's native format and downmix to mono —
+    /// Raw path: tap at the device's native format and take one channel —
     /// resampled too, after a restart onto a device at another rate.
     ///
-    /// Every channel is mixed (`mono(_:)`), not handed to the converter:
-    /// AVAudioConverter keeps channel 1 and drops the rest, so a USB
-    /// interface with the mic on input 2, or an aggregate device, recorded
-    /// silence and raised "no signal". Its `downmix` halves a stereo voice
-    /// and still drops a 4-channel one.
+    /// The channel is chosen (`ChannelPick`), not left to the converter:
+    /// AVAudioConverter keeps channel 1 whatever is on it, so a USB interface
+    /// with the mic on input 2, or an aggregate device, recorded silence and
+    /// raised "no signal". Its `downmix` halves a stereo voice and still
+    /// drops a 4-channel one.
     private func installRawTap(
         on input: AVAudioInputNode,
         inputFormat: AVAudioFormat,
         monoFormat: AVAudioFormat
     ) throws {
-        // Mixed at the device's rate, so the converter only resamples.
-        let mixFormat = inputFormat.channelCount > 1 && inputFormat.commonFormat == .pcmFormatFloat32
-            ? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: inputFormat.sampleRate, channels: 1, interleaved: false)
-            : nil
+        // Cut to one channel at the device's rate, so the converter only resamples.
+        let mixFormat = Self.mixFormat(for: inputFormat)
         guard let converter = AVAudioConverter(from: mixFormat ?? inputFormat, to: monoFormat) else {
             throw RecorderError.formatUnsupported(inputFormat)
         }
+        // Channel 1 again: a restart may be onto a device laid out otherwise.
+        // Only the tap's thread touches it from here on.
+        pick = ChannelPick()
         input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
             guard let self else { return }
             // No file is the Sound Check: convert and measure, write nothing.
             let file = self.file
             if file != nil { self.markBuffer() }
             do {
-                let source = mixFormat.map { Self.downmix(buffer, to: $0) } ?? buffer
+                let quiet = self.otherSideQuiet
+                let source = mixFormat.map { Self.downmix(buffer, to: $0, pick: &self.pick, otherSideQuiet: quiet) } ?? buffer
                 guard let source, let mono = try Self.convert(source, with: converter) else { return }
                 self.level.push(mono)
                 if let file { self.padIfPending(file) }

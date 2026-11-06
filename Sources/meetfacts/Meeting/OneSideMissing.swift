@@ -9,14 +9,18 @@ import Foundation
 /// working source always has. A quiet room is not this, and neither is a
 /// listener who says nothing for a minute.
 enum OneSideMissing {
-    /// A system track that has never carried signal in a call, on a Mac that
-    /// has never recorded system audio: almost always the Screen & System
-    /// Audio Recording permission, so said within a minute.
+    /// Certain causes, said within a minute: a Record System Audio From that
+    /// leaves the call app out, and a system track that has never carried
+    /// signal on a Mac that has never recorded system audio — almost always
+    /// the Screen & System Audio Recording permission.
     static let neverHeardLimit: TimeInterval = 60
     /// A system track that carried signal and went quiet may only mean the
     /// others are muted, so it waits three minutes — and is never said while
     /// you are the one talking: when you present, their silence is expected,
-    /// and a push mid-presentation is worse than a late alarm.
+    /// and a push mid-presentation is worse than a late alarm. A track that
+    /// never carried signal, on a Mac where system audio has worked, waits as
+    /// long (a lobby), but talking does not quiet it: a permission macOS reset
+    /// loses a normal two-way call, which is all talking.
     static let wentQuietLimit: TimeInterval = 180
     /// "You are talking": the microphone carried sound for at least this share
     /// of the quiet stretch.
@@ -38,6 +42,9 @@ enum OneSideMissing {
         /// Some recording on this Mac has carried system audio, so the
         /// permission was granted and silence is more likely a lobby.
         var workedOnThisMac = false
+        /// Record System Audio From leaves out the call app on the
+        /// microphone (`leftOut(by:callApps:)`).
+        var scopeLeavesOutCall = false
         var micSound: TimeInterval = 0
         /// The microphone's sound seconds when the system track last carried signal.
         var micSoundAtSystemSignal: TimeInterval = 0
@@ -50,10 +57,11 @@ enum OneSideMissing {
     static func them(_ f: Facts) -> Bool {
         guard let since = f.callSince, f.systemStalled < MicRecorder.stallLimit else { return false }
         let quiet = min(f.systemSilentFor, f.now - since)
-        // Once system audio has worked here, a never-heard track is a lobby
-        // or a call nobody has spoken in yet more often than a permission,
-        // so it waits as long as a track that went quiet.
-        guard f.systemHeard || f.workedOnThisMac else { return quiet > neverHeardLimit }
+        // Before any lobby rule: a scope without the call app is certain.
+        if f.scopeLeavesOutCall { return quiet > neverHeardLimit }
+        // Never carried signal in this recording: the permission, or (where
+        // system audio has worked) a lobby. Talking says nothing either way.
+        guard f.systemHeard else { return quiet > (f.workedOnThisMac ? wentQuietLimit : neverHeardLimit) }
         // Both marks are sound totals, which only grow: the larger is the later.
         let talked = f.micSound - max(f.micSoundAtCall, f.micSoundAtSystemSignal)
         return quiet > wentQuietLimit && talked / max(quiet, 1) < talkingShare
@@ -89,7 +97,9 @@ enum OneSideMissing {
     /// early, a lobby, a call nobody had spoken in. Once system audio has
     /// worked on this Mac the permission has been granted (macOS has no
     /// public way to ask whether it still is), so that is "not yet", a
-    /// warning; only a Mac that never recorded any is told to allow it.
+    /// warning that names the permission as the other possibility — a macOS
+    /// update or a re-signed build can reset it; only a Mac that never
+    /// recorded any is told outright to allow it.
     static func words(heardThisRecording: Bool, workedOnThisMac: Bool, leftOut app: String?) -> Words {
         if let app {
             return Words(
@@ -109,7 +119,8 @@ enum OneSideMissing {
             return Words(
                 id: "rec.system.quiet", text: "No sound from the other side yet",
                 detail: "Nothing from other apps has been recorded since the call began — expected in a lobby "
-                    + "or before anyone speaks. If they are talking, Sound Check shows what is playing.",
+                    + "or before anyone speaks. If they are talking, Sound Check shows what is playing; if macOS "
+                    + "reset the permission, allow Meetfacts under Privacy & Security › Screen & System Audio Recording.",
                 link: AppLink.soundCheck)
         }
         return Words(
