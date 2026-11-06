@@ -983,6 +983,11 @@ private struct SessionDetail: View {
         // one's audio. Loaded only when it is a different session, so
         // closing and reopening the window keeps the place in the recording.
         .task(id: session.id) { model.player.open(session.dir) }
+        // Reopened, or the recording finished and its tracks were rewritten
+        // (compressed, or still being recorded when it was first selected):
+        // `open` reloads only if the files on disk are not the ones playing.
+        .onChange(of: model.reloads) { model.player.open(session.dir) }
+        .onChange(of: session.duration) { model.player.load(session.dir) }
         .onChange(of: pane) { if pane == .summary { summaryOpened = true } }
         // Both, because Rename on an already-selected session leaves this view
         // in place (onChange fires) while Rename on another rebuilds it

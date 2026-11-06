@@ -28,8 +28,10 @@ final class SessionPlayer: ObservableObject {
     private var you: AVAudioPlayer?
     private var them: AVAudioPlayer?
     private var ticker: Timer?
-    /// The session whose audio is open.
+    /// The session whose audio is open, and its track files as they were
+    /// when they were opened.
     private(set) var dir: URL?
+    private var stamp: [TrackStamp] = []
 
     var hasYou: Bool { you != nil }
     var hasThem: Bool { them != nil }
@@ -41,6 +43,7 @@ final class SessionPlayer: ObservableObject {
     func load(_ dir: URL) {
         stop()
         self.dir = dir
+        stamp = Self.stamp(of: dir)
         trouble = nil
         you = open(dir.appendingPathComponent("mic.caf"))
         them = open(dir.appendingPathComponent("system.caf"))
@@ -50,10 +53,28 @@ final class SessionPlayer: ObservableObject {
 
     /// Open a session's audio unless it is the one already open, which keeps
     /// its place: the window closing and opening again is not a reason to
-    /// start the recording over.
+    /// start the recording over. The same folder with different files is
+    /// different audio, though — a session selected while it was still
+    /// recording has its tracks replaced when it finishes — so that reloads.
     func open(_ dir: URL) {
-        guard dir != self.dir else { return }
+        guard dir != self.dir || Self.stamp(of: dir) != stamp else { return }
         load(dir)
+    }
+
+    /// One track file as found on disk; nil fields when it is not there.
+    struct TrackStamp: Equatable {
+        let modified: Date?
+        let size: Int?
+    }
+
+    nonisolated static func stamp(of dir: URL) -> [TrackStamp] {
+        ["mic.caf", "system.caf"].map { name in
+            let attributes = try? FileManager.default.attributesOfItem(
+                atPath: dir.appendingPathComponent(name).path)
+            return TrackStamp(
+                modified: attributes?[.modificationDate] as? Date,
+                size: (attributes?[.size] as? NSNumber)?.intValue)
+        }
     }
 
     func toggle() {
@@ -91,6 +112,7 @@ final class SessionPlayer: ObservableObject {
     func stop() {
         pause()
         dir = nil
+        stamp = []
         you = nil
         them = nil
         duration = 0

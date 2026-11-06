@@ -10,6 +10,7 @@ extension SelfTest {
         purchaseLinks(c)
         noTranscriptReasons(c)
         try correctionFailures(c)
+        try playerReloads(c)
         speakerChangeFailures(c)
     }
 
@@ -156,6 +157,24 @@ extension SelfTest {
         let block = SessionStore.blocks(from: try Transcript.read(from: dir).segments)[0]
         try SessionStore.correct(block, to: "Hello.", in: dir)
         c.expect(try Transcript.read(from: dir).segments.map(\.text), ["Hello."], "a good correction still saves")
+    }
+
+    /// The player reopens a folder only when its tracks are not the files it
+    /// has open: a session selected while still recording gets new ones.
+    private func playerReloads(_ c: Checks) throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("meetfacts-uxwindow-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mic = dir.appendingPathComponent("mic.caf")
+        try Data(count: 100).write(to: mic)
+        let first = SessionPlayer.stamp(of: dir)
+        c.expect(SessionPlayer.stamp(of: dir), first, "the same files stamp the same")
+        try Data(count: 400).write(to: mic)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: mic.path)
+        c.expect(SessionPlayer.stamp(of: dir) != first, true, "a rewritten track stamps differently")
+        c.expect(SessionPlayer.stamp(of: dir)[1].size, nil, "a missing track is part of the stamp")
     }
 
     private func speakerChangeFailures(_ c: Checks) {
