@@ -924,7 +924,9 @@ extension SelfTest {
         let prompt = SummaryPrompt.build(transcript: "me: Hallo zusammen.", context: nil)
         c.expect(prompt.contains(SummaryPrompt.language) && SummaryPrompt.language.contains("German meeting gets a German summary"),
                  true, "language: the summary, title and action items are asked for in the transcript's language")
-        c.expect(SummaryPrompt.condense(chunk: "me: Hallo.").contains("Write them in the language the transcript is spoken in."),
+        c.expect(SummaryPrompt.language.contains("in the language most of the transcript is spoken in, all of them in that one language"),
+                 true, "language: one language, the one most of it is spoken in — never half German, half English")
+        c.expect(SummaryPrompt.condense(chunk: "me: Hallo.").contains("Write them all in the language most of it is spoken in."),
                  true, "language: and so are the notes a long meeting is condensed into")
 
         let remote = URL(string: "https://mac-studio.local:8000")!
