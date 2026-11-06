@@ -137,7 +137,7 @@ struct Run: ParsableCommand {
 struct NotifyCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "notify",
-        abstract: "Post a test notification, to check it appears and carries meetfacts's icon."
+        abstract: "Post a test notification, to check it appears and carries Meetfacts’ icon."
     )
 
     @Flag(name: .long, help: "Send a test notification.")
@@ -194,7 +194,7 @@ struct NotifyCommand: ParsableCommand {
 
         if status == .denied {
             print("✗ notifications are switched off for meetfacts — the daemon cannot post either")
-            print("  → System Settings → Notifications → meetfacts")
+            print("  → System Settings › Notifications › Meetfacts")
             throw ExitCode(1)
         }
 
@@ -230,7 +230,7 @@ struct NotifyCommand: ParsableCommand {
             notifyViaAppleScriptForTest()
             return
         }
-        print("✓ posted — expect meetfacts's icon, the M with the amber dot")
+        print("✓ posted — expect Meetfacts’ icon, the M with the amber dot")
     }
 }
 
@@ -337,7 +337,7 @@ struct MeetingCommand: ParsableCommand {
                 switch before {
                 case .denied, .restricted:
                     print("✗ calendar access is denied — macOS will not ask again")
-                    print("  → System Settings → Privacy & Security → Calendars")
+                    print("  → System Settings › Privacy & Security › Calendars")
                 default:
                     // Undetermined going in, refused coming out: nothing was
                     // recorded against meetfacts, so the request was never really
@@ -349,8 +349,8 @@ struct MeetingCommand: ParsableCommand {
                     print("  this was attributed to your terminal rather than to meetfacts — which")
                     print("  is why meetfacts may not even appear under Calendars.")
                     print()
-                    print("  Ask as meetfacts instead:  menu bar ▸ Enable calendar access…")
-                    print("  The daemon runs as meetfacts.app, so that request is unambiguous.")
+                    print("  Ask as meetfacts instead:  switch on the calendar in Settings › Meetings")
+                    print("  The app runs as meetfacts.app, so that request is unambiguous.")
                 }
                 print()
                 print("  (status before asking: \(CalendarLookup.name(of: before)))")
@@ -361,7 +361,7 @@ struct MeetingCommand: ParsableCommand {
             print()
         }
 
-        print("calendar: \(Config.calendarEnabled() ? "enabled" : "off — Settings ▸ Meetings, or `meetfacts meeting --enable-calendar`")")
+        print("calendar: \(Config.calendarEnabled() ? "enabled" : "off — Settings › Meetings, or `meetfacts meeting --enable-calendar`")")
         if Config.calendarEnabled(), CalendarLookup.authorization != .fullAccess {
             print("  ⚠ enabled in config but access is not granted")
         }
@@ -1070,7 +1070,8 @@ final class AppController {
                     now: newSession.startedUptime, lastSound: newSession.startedUptime,
                     callAppCapturing: false, micFault: false)
                 self.lastCallCheck = 0
-                self.menuBar.update(recording: true, elapsed: "0:00", title: self.recordingTitle)
+                self.menuBar.update(
+                    recording: true, elapsed: "0:00", title: self.recordingTitle, mic: newSession.micName)
                 self.activityChanged()
                 self.consent.recordingStarted()
                 self.ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
