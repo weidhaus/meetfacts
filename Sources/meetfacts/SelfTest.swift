@@ -64,6 +64,8 @@ struct SelfTest: ParsableCommand {
             ("labelling", labelling),
             ("transcode", transcode),
             ("soundCheck", soundCheck),
+            ("micRestart", micRestart),
+            ("health", health),
             ("summaryParsing", summaryParsing),
             ("meetingDetection", meetingDetection),
             ("audioProcesses", audioProcesses),
@@ -2991,6 +2993,177 @@ struct SelfTest: ParsableCommand {
         c.expect(
             SoundCheckView.meterFraction(0.05) > 0.5, true,
             "ordinary speech already shows past half the bar")
+    }
+
+    /// A mic restart keeps writing the same track: whatever device it lands on
+    /// is converted to the track's format, and the time nothing was captured
+    /// becomes silence so the rest still lines up with the system track.
+    private func micRestart(_ c: Checks) throws {
+        print("\nMicRecorder.convert")
+        let track = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
+        let stereo = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)!
+        let input = AVAudioPCMBuffer(pcmFormat: stereo, frameCapacity: 4096)!
+        input.frameLength = 4096
+        for ch in 0..<2 {
+            for i in 0..<4096 { input.floatChannelData![ch][i] = sin(Float(i) / 10) * 0.5 }
+        }
+        let oneShot = AVAudioPCMBuffer(pcmFormat: track, frameCapacity: 4096)!
+        try AVAudioConverter(from: stereo, to: track)!.convert(to: oneShot, from: input)
+        let block = try MicRecorder.convert(input, with: AVAudioConverter(from: stereo, to: track)!)!
+        c.expect(block.frameLength, oneShot.frameLength, "same rate: as many frames as the old one-shot downmix")
+        var maxDiff: Float = 0
+        for i in 0..<Int(min(block.frameLength, oneShot.frameLength)) {
+            maxDiff = max(maxDiff, abs(block.floatChannelData![0][i] - oneShot.floatChannelData![0][i]))
+        }
+        c.expect(maxDiff < 1e-6, true, "and the same samples")
+
+        // A Bluetooth headset in call mode runs at 16–24 kHz; the track stays 48.
+        let headset = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+        let resampler = AVAudioConverter(from: headset, to: track)!
+        let chunk = AVAudioPCMBuffer(pcmFormat: headset, frameCapacity: 1024)!
+        chunk.frameLength = 1024
+        for i in 0..<1024 { chunk.floatChannelData![0][i] = sin(Float(i) / 10) * 0.5 }
+        var resampled: AVAudioFrameCount = 0
+        for _ in 0..<20 { resampled += try MicRecorder.convert(chunk, with: resampler)?.frameLength ?? 0 }
+        c.expect(
+            abs(Int(resampled) - 40_960) < 256, true,
+            "24 kHz device onto a 48 kHz track: twice the frames (got \(resampled) of 40960)")
+
+        print("\nMicRecorder.padSilence")
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("meetfacts-pad-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let file = try AVAudioFile(
+                forWriting: url,
+                settings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000.0,
+                    AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+                ],
+                commonFormat: .pcmFormatFloat32, interleaved: false)
+            let half = AVAudioPCMBuffer(pcmFormat: track, frameCapacity: 24_000)!
+            half.frameLength = 24_000
+            for i in 0..<24_000 { half.floatChannelData![0][i] = 0.25 }
+            try file.write(from: half)
+            c.expect(file.length, 24_000, "length counts the frames written so far")
+            try MicRecorder.padSilence(file, to: 0.2)
+            c.expect(file.length, 24_000, "padding to before the end writes nothing")
+            try MicRecorder.padSilence(file, to: 2.5)
+            c.expect(file.length, 120_000, "a 2 s gap becomes 2 s of silence, in 1 s chunks")
+            try file.write(from: half)
+        }
+        let read = try AVAudioFile(forReading: url)
+        c.expect(read.length, 144_000, "and the audio after it lands at 2.5 s")
+        let back = AVAudioPCMBuffer(pcmFormat: read.processingFormat, frameCapacity: 144_000)!
+        try read.read(into: back)
+        c.expect(back.floatChannelData![0][60_000], 0, "the gap is silence")
+        c.expect(abs(back.floatChannelData![0][130_000] - 0.25) < 0.001, true, "the audio after it is intact")
+    }
+
+    /// The monitor that tells the user, while it still matters, that a
+    /// meeting is going unrecorded — and does not cry wolf doing it.
+    private func health(_ c: Checks) throws {
+        print("\nHealth")
+        // Steps run on the main actor; the checks are made outside it.
+        let steps: [(String, String, String)] = MainActor.assumeIsolated {
+            nonisolated(unsafe) var alerts: [String] = []
+            var out: [(String, String, String)] = []
+            func note(_ actual: Any?, _ expected: Any?, _ label: String) {
+                out.append(("\(actual.map { "\($0)" } ?? "nil")", "\(expected.map { "\($0)" } ?? "nil")", label))
+            }
+            let health = Health { title, _, urgent in alerts.append((urgent ? "!" : "✓") + title) }
+            health.report("rec.mic.zeros", "Jabra is sending no signal")
+            note(alerts, ["!Meetfacts — Jabra is sending no signal"], "a new problem alerts once")
+            health.report("rec.mic.zeros", "Jabra is sending no signal")
+            health.report("rec.mic.zeros", "Jabra Link 390 is sending no signal")
+            note(alerts.count, 1, "the same problem again, even reworded, does not alert again")
+            note(health.problems.first?.text, "Jabra Link 390 is sending no signal", "but the menu shows the new text")
+            health.report("doctor.microphone", "microphone: denied")
+            health.clear("rec.mic.zeros", resolved: "Jabra is sending sound again")
+            note(alerts.last, "✓Meetfacts — Jabra is sending sound again", "clearing says it is over")
+            health.clear("rec.mic.zeros", resolved: "again")
+            note(alerts.count, 3, "clearing what is not raised says nothing")
+            health.report("rec.system.stopped", "other apps' audio stopped recording")
+            health.clearAll("rec.")
+            note(health.problems.map(\.id), ["doctor.microphone"], "a stopped recording drops only its own problems")
+            note(alerts.count, 4, "and does so silently")
+            return out
+        }
+        for (actual, expected, label) in steps { c.expect(actual, expected, label) }
+
+        print("\nPush.request")
+        let topic = URL(string: "https://ntfy.example.org/monitoring")!
+        let request = Push.request(title: "Meetfacts — mic", body: "läuft nicht", urgent: true, url: topic, token: "tk_1")!
+        c.expect(request.url?.absoluteString, "https://ntfy.example.org/", "published as JSON to the server root")
+        c.expect(request.value(forHTTPHeaderField: "Authorization"), "Bearer tk_1", "with the token as a bearer token")
+        let json = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]
+        c.expect(json?["topic"] as? String, "monitoring", "the topic is the URL's last path component")
+        c.expect(json?["title"] as? String, "Meetfacts — mic", "a title with a dash survives, unlike in a header")
+        c.expect(Push.request(title: "", body: "", urgent: true, url: URL(string: "https://ntfy.example.org/")!, token: nil) == nil, true, "a URL without a topic is refused")
+
+        print("\nHeartbeat")
+        let beatURL = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-beat-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: beatURL) }
+        let at = Date(timeIntervalSince1970: 1_793_900_000)
+        Heartbeat.write(.init(at: at, clean: false, recording: "2026.11.05-1402"), to: beatURL)
+        let read = Heartbeat.read(from: beatURL)
+        c.expect(read?.recording, "2026.11.05-1402", "a beat reads back")
+        c.expect(Heartbeat.uncleanExit(read)?.contains("2026.11.05-1402"), true, "an unclean exit names the recording it cut")
+        c.expect(Heartbeat.uncleanExit(.init(at: at, clean: true, recording: nil)), nil, "an orderly quit says nothing")
+        c.expect(Heartbeat.uncleanExit(nil), nil, "nor does a first launch")
+
+        print("\nRecordingSession.shortfalls")
+        func shortfalls(_ d: TimeInterval, micHeard: Bool = true, missing: TimeInterval = 0, system: Bool = true, write: String? = nil) -> [String] {
+            RecordingSession.shortfalls(duration: d, micHeard: micHeard, micMissing: missing, systemHeard: system, writeError: write)
+        }
+        c.expect(shortfalls(4337), [], "a whole meeting says nothing")
+        c.expect(shortfalls(4337, micHeard: false).first?.contains("missing entirely"), true, "11.05: no mic at all is said plainly")
+        c.expect(shortfalls(4733, missing: 1660).first, "Your side is missing for about 28 of 79 min.", "10.30: a mic that went to zeros mid-call")
+        c.expect(shortfalls(4337, missing: 20), [], "a 20 s headset reconnect is not worth an alarm")
+        c.expect(shortfalls(3377, system: false).count, 1, "09.24: the other side missing is said")
+        c.expect(shortfalls(20, micHeard: false), [], "a recording stopped straight away says nothing")
+
+        print("\nAudioLevel.zeroSeconds")
+        let mono = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let silent = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: 24_000)!
+        silent.frameLength = 24_000
+        silent.floatChannelData![0].update(repeating: 0, count: 24_000)
+        let level = AudioLevel()
+        level.push(silent)
+        level.push(silent)
+        c.expect(level.zeroSeconds, 1, "two half-second buffers of exact zeros count a second")
+        c.expect(level.lastSignalUptime == nil, true, "and no signal yet")
+        silent.floatChannelData![0][5] = 0.001
+        level.push(silent)
+        c.expect(level.lastSignalUptime != nil, true, "one sample of noise floor is signal")
+        c.expect(level.zeroSeconds, 1, "and is not counted as zeros")
+
+        print("\nMicRecorder.retryInterval")
+        c.expect((0..<6).map { MicRecorder.retryInterval(afterFailures: $0) }, [3, 6, 12, 24, 30, 30], "a dead device is retried less and less often, never more than 30 s apart")
+
+        print("\nMicRecorder.padSilence on the stereo system track")
+        let stereoURL = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-pad2-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: stereoURL) }
+        let interleaved = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)!
+        do {
+            let file = try AVAudioFile(
+                forWriting: stereoURL,
+                settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000.0, AVNumberOfChannelsKey: 2,
+                           AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false],
+                commonFormat: .pcmFormatFloat32, interleaved: true)
+            let padded = try MicRecorder.padSilence(file, to: 1.5)
+            c.expect(padded, 72_000, "pads the interleaved stereo format the tap delivers")
+        }
+        let back = try AVAudioFile(forReading: stereoURL, commonFormat: .pcmFormatFloat32, interleaved: true)
+        let samples = AVAudioPCMBuffer(pcmFormat: interleaved, frameCapacity: 72_000)!
+        try back.read(into: samples)
+        var peak: Float = 0
+        for i in 0..<144_000 { peak = max(peak, abs(samples.floatChannelData![0][i])) }
+        c.expect(peak, 0, "and both channels are silence, not leftover memory")
     }
 
     private func transcode(_ c: Checks) throws {

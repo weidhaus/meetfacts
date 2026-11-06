@@ -22,8 +22,67 @@ final class RecordingSession: @unchecked Sendable {
     var systemLevel: Float { system.level.value }
     /// False while the microphone has delivered nothing but digital zeros.
     var micHeardSignal: Bool { mic.level.heardSignal }
+    var systemHeardSignal: Bool { system.level.heardSignal }
+    /// Uptime at record start, the reference for "silent since".
+    let startedUptime = MicRecorder.uptime
+
+    /// Once a second while recording: restarts whichever track has stalled
+    /// and says how long each has gone without buffers, and how long the mic
+    /// has sent nothing but exact zeros while buffers did arrive.
+    func keepAlive() -> (micStalled: TimeInterval, micZeros: TimeInterval, systemStalled: TimeInterval) {
+        let micStalled = mic.keepAlive()
+        let systemStalled = system.keepAlive()
+        let micZeros = MicRecorder.uptime - (mic.level.lastSignalUptime ?? startedUptime)
+        return (micStalled, micZeros, systemStalled)
+    }
+
+    var writeError: String? { mic.writeError ?? system.writeError }
+
+    /// Move the recording onto another microphone (nil: the system default).
+    func useMic(_ uid: String?) { mic.switchDevice(to: uid) }
+
+    /// What the finished recording is missing, one sentence each; empty when
+    /// nothing is. Read before `stop()` resets the levels.
+    func shortfalls(endingAt end: TimeInterval = MicRecorder.uptime) -> [String] {
+        Self.shortfalls(
+            duration: end - startedUptime,
+            micHeard: mic.level.heardSignal,
+            // A stall still running at stop was never padded, so add it here.
+            micMissing: mic.paddedSeconds + mic.level.zeroSeconds
+                + (mic.stalledSeconds >= MicRecorder.stallLimit ? mic.stalledSeconds : 0),
+            systemHeard: system.level.heardSignal,
+            writeError: writeError)
+    }
+
+    /// Thresholds: a minute, or a tenth of the meeting, before a gap counts —
+    /// a headset reconnect costs seconds and is not worth an alarm afterwards.
+    static func shortfalls(
+        duration: TimeInterval, micHeard: Bool, micMissing: TimeInterval,
+        systemHeard: Bool, writeError: String?
+    ) -> [String] {
+        guard duration >= 30 else { return [] }
+        func minutes(_ s: TimeInterval) -> String { "\(max(1, Int((s / 60).rounded())))" }
+        var lines: [String] = []
+        if !micHeard {
+            lines.append("Your microphone sent no signal — your side is missing entirely.")
+        } else if micMissing >= 60 || micMissing >= duration / 10 {
+            lines.append(
+                "Your side is missing for about \(minutes(micMissing)) of \(minutes(duration)) min.")
+        }
+        if !systemHeard && duration >= 120 {
+            lines.append(
+                "No sound from other apps was recorded — check Screen & System Audio Recording.")
+        }
+        if let writeError { lines.append("Part of it could not be saved: \(writeError).") }
+        return lines
+    }
     var micName: String {
         mic.activeDevice?.name ?? AudioDevices.defaultInput()?.name ?? "system default"
+    }
+    /// The built-in mic, with the lid shut: it can only ever send zeros.
+    var micIsLidMuted: Bool {
+        (mic.activeDevice ?? AudioDevices.defaultInput())?.uid == "BuiltInMicrophoneDevice"
+            && AudioDevices.isLidClosed()
     }
 
     private static let folderFormat: DateFormatter = {
@@ -75,6 +134,8 @@ final class RecordingSession: @unchecked Sendable {
         mark("meeting")
         mic.preferredDeviceUID = Config.inputDeviceUID()
         system.scope = Config.systemAudioScope()
+        mic.willRestart = { [system] in system.suspend() }
+        mic.didRestart = { [system] in system.resume() }
         mark("config")
         // Microphone first, then the system tap — the order is the whole
         // difference between instant and unusable.

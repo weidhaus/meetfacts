@@ -104,6 +104,18 @@ enum Config {
         load()?["voice_notes"] as? [String: Any]
     }
 
+    /// An ntfy topic URL (https://host/topic) that every alert is also pushed
+    /// to, for the phone; nil keeps alerts on the Mac.
+    static func alertsNtfyURL() -> URL? {
+        guard let string = load()?["alerts_ntfy_url"] as? String, !string.isEmpty else { return nil }
+        return URL(string: string)
+    }
+
+    /// ntfy access token for that topic, sent as a bearer token.
+    static func alertsNtfyToken() -> String? {
+        load()?["alerts_ntfy_token"] as? String
+    }
+
     /// Preferred microphone uid, or nil to follow the system default.
     static func inputDeviceUID() -> String? {
         guard let uid = load()?["input_device"] as? String, !uid.isEmpty else { return nil }
@@ -271,6 +283,13 @@ enum Config {
         let data = try JSONSerialization.data(
             withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: path, options: .atomic)
+        try ownerOnly()
+    }
+
+    /// The file can hold an ntfy token, and an atomic write lands with the
+    /// default umask — readable by every account on the Mac.
+    private static func ownerOnly() throws {
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
     }
 
     /// Write a single top-level key, preserving everything else in the file.
@@ -282,6 +301,7 @@ enum Config {
         let data = try JSONSerialization.data(
             withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: path, options: .atomic)
+        try ownerOnly()
     }
 
     /// Write one key inside "transcription", keeping the rest of it.

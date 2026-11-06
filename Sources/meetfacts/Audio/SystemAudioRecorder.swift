@@ -44,6 +44,9 @@ final class SystemAudioRecorder {
     private let lock = NSLock()
     private var _file: AVAudioFile?
     private var _firstBufferAt: Date?
+    private var _firstBufferUptime: TimeInterval?
+    private var _lastBufferUptime: TimeInterval?
+    private var _writeError: String?
 
     private var file: AVAudioFile? {
         get { lock.lock(); defer { lock.unlock() }; return _file }
@@ -57,11 +60,37 @@ final class SystemAudioRecorder {
         set { lock.lock(); defer { lock.unlock() }; _firstBufferAt = newValue }
     }
 
-    private func markFirstBuffer() {
+    /// Uptime of the first and latest buffers; see `MicRecorder.uptime`.
+    private var firstBufferUptime: TimeInterval? {
+        lock.lock(); defer { lock.unlock() }; return _firstBufferUptime
+    }
+
+    private var lastBufferUptime: TimeInterval? {
+        get { lock.lock(); defer { lock.unlock() }; return _lastBufferUptime }
+        set { lock.lock(); defer { lock.unlock() }; _lastBufferUptime = newValue }
+    }
+
+    /// The first failed write, for the user.
+    private(set) var writeError: String? {
+        get { lock.lock(); defer { lock.unlock() }; return _writeError }
+        set { lock.lock(); defer { lock.unlock() }; if _writeError == nil { _writeError = newValue } }
+    }
+
+    private func markBuffer() {
         lock.lock()
         defer { lock.unlock() }
-        if _firstBufferAt == nil { _firstBufferAt = Date() }
+        let now = MicRecorder.uptime
+        if _firstBufferAt == nil {
+            _firstBufferAt = Date()
+            _firstBufferUptime = now
+        }
+        _lastBufferUptime = now
     }
+
+    /// When the tap was last reopened, and how many reopenings in a row
+    /// brought no audio. Main thread only.
+    private var reopenedAt: TimeInterval = 0
+    private var failedReopens = 0
 
     /// Start capturing system audio, encoding AAC into `url` (use a .caf
     /// extension — CAF needs no finalization pass, so a crash mid-meeting
@@ -88,7 +117,53 @@ final class SystemAudioRecorder {
     /// nil writes nothing and only keeps `level` current: the Sound Check.
     func start(writingTo url: URL?) throws {
         guard !isRecording else { return }
+        try open(creatingFileAt: url)
+        isRecording = true
+        lastBufferUptime = MicRecorder.uptime
+    }
 
+    /// Close the tap but keep the track, so the microphone can be reopened
+    /// with no tap running; `resume()` reopens it onto the same file.
+    func suspend() {
+        guard isRecording, tapID != kAudioObjectUnknown else { return }
+        if let procID, aggregateID != kAudioObjectUnknown {
+            AudioDeviceStop(aggregateID, procID)
+        }
+        let track = file
+        cleanup()
+        file = track
+    }
+
+    func resume() {
+        guard isRecording, tapID == kAudioObjectUnknown else { return }
+        reopenedAt = MicRecorder.uptime
+        do {
+            try open(creatingFileAt: nil)
+        } catch {
+            FileHandle.standardError.write(Data("system tap reopen failed: \(error) — retrying\n".utf8))
+        }
+    }
+
+    /// Seconds the tap has gone without delivering a buffer; past the retry
+    /// interval it reopens the tap. Opening a tap opens no input device, so
+    /// unlike the microphone this is always the fast path. Once a second.
+    func keepAlive(now: TimeInterval = MicRecorder.uptime) -> TimeInterval {
+        guard isRecording, file != nil, let last = lastBufferUptime else { return 0 }
+        if last > reopenedAt { failedReopens = 0 }
+        if now - max(last, reopenedAt) > MicRecorder.retryInterval(afterFailures: failedReopens) {
+            failedReopens += 1
+            FileHandle.standardError.write(Data(
+                "\(Health.stamp()) warning: system audio delivered nothing for \(Int(now - last))s — reopening the tap\n"
+                    .utf8))
+            suspend()
+            resume()
+        }
+        return now - last
+    }
+
+    /// Tap, aggregate device and IO proc. A resume keeps writing the track it
+    /// has, after silence for the time it was closed.
+    private func open(creatingFileAt url: URL?) throws {
         let description = try tapDescription()
         description.name = "meetfacts system tap"
         description.isPrivate = true
@@ -99,17 +174,23 @@ final class SystemAudioRecorder {
         guard status == noErr else { throw RecorderError.tapCreationFailed(status) }
         tapID = newTapID
 
+        let track = file
         do {
             let format = try tapStreamFormat()
             try createAggregateDevice(tapUUID: description.uuid)
-            file = try url.map { try makeFile(url: $0, format: format) }
+            if let track {
+                if let started = firstBufferUptime {
+                    try MicRecorder.padSilence(track, to: MicRecorder.uptime - started)
+                }
+            } else {
+                file = try url.map { try makeFile(url: $0, format: format) }
+            }
             try installIOProc(format: format)
         } catch {
             cleanup()
+            file = track
             throw error
         }
-
-        isRecording = true
     }
 
     /// Build the tap for the configured scope, resolving bundle ids now.
@@ -215,11 +296,16 @@ final class SystemAudioRecorder {
     }
 
     private func installIOProc(format: AVAudioFormat) throws {
+        // A reopened tap can come back in another format (the output device
+        // changed rate); the track keeps the one it was created with.
+        let converter = file.flatMap {
+            $0.processingFormat == format ? nil : AVAudioConverter(from: format, to: $0.processingFormat)
+        }
         var status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) {
             [weak self] _, inInputData, _, _, _ in
             guard let self else { return }
             let file = self.file
-            if file != nil { self.markFirstBuffer() }
+            if file != nil { self.markBuffer() }
             guard let buffer = AVAudioPCMBuffer(
                 pcmFormat: format,
                 bufferListNoCopy: inInputData,
@@ -229,8 +315,14 @@ final class SystemAudioRecorder {
             // No file is the Sound Check: measured above, written nowhere.
             guard let file else { return }
             do {
-                try file.write(from: buffer)
+                if let converter {
+                    guard let converted = try MicRecorder.convert(buffer, with: converter) else { return }
+                    try file.write(from: converted)
+                } else {
+                    try file.write(from: buffer)
+                }
             } catch {
+                self.writeError = error.localizedDescription
                 FileHandle.standardError.write(Data("system track write failed: \(error)\n".utf8))
             }
         }
