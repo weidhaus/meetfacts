@@ -972,62 +972,90 @@ extension SelfTest {
             "and nothing that would start a test or give up a permission")
     }
 
-    /// Item 5: Space is Controls › Play anywhere in the library window, but
-    /// only once nothing with focus wanted it.
+    /// Item 5, after review: Controls › Play is ⌥⌘P and nothing in the menu
+    /// bar answers Space, which AppKit matched with Shift too and took from
+    /// every text field, and played with no window to see it by. Plain Space
+    /// plays from the library window alone: while it is key, with nothing
+    /// that types in focus, once a press.
     private func spaceRouting(_ c: Checks) {
-        struct Seen: Sendable { var menuSent = false, played = 0, typed = "", itemFired = false, idleFired = false }
+        struct Seen: Sendable {
+            var onSpace: [String] = [], play: [String] = [], clashes: [String] = [], menuTook: [Bool] = []
+            var typed = "", played = 0, plays: [Bool] = [], typing: [Bool] = []
+        }
         let seen: Seen = MainActor.assumeIsolated {
-            final class Item: NSObject {
-                var fired = false
-                @objc func play(_ sender: Any?) { fired = true }
+            final class KeyLibrary: SessionsWindow {
+                override var isKeyWindow: Bool { true }
             }
-            final class Window: NSWindow {
-                var sent: [NSEvent] = []
-                override func sendEvent(_ event: NSEvent) { sent.append(event) }
+            final class Composing: NSView, @preconcurrency NSTextInputClient {
+                func insertText(_ string: Any, replacementRange: NSRange) {}
+                func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {}
+                func unmarkText() {}
+                func selectedRange() -> NSRange { NSRange(location: 1, length: 0) }
+                func markedRange() -> NSRange { NSRange(location: 0, length: 1) }
+                func hasMarkedText() -> Bool { true }
+                func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?)
+                    -> NSAttributedString? { nil }
+                func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+                func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect { .zero }
+                func characterIndex(for point: NSPoint) -> Int { 0 }
             }
-            let space = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
-                characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
+            func space(_ flags: NSEvent.ModifierFlags = [], held: Bool = false) -> NSEvent {
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                    characters: " ", charactersIgnoringModifiers: " ", isARepeat: held, keyCode: 49)!
+            }
             var seen = Seen()
-            let keys = LineEditingKeys(), item = Item()
-            let menu = NSMenu()
-            menu.delegate = keys
-            let play = NSMenuItem(title: "Play", action: #selector(Item.play), keyEquivalent: " ")
-            play.keyEquivalentModifierMask = []
-            play.target = item
-            menu.addItem(play)
-            let probe = Window(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [], backing: .buffered, defer: true)
-            keys.keyWindow = { probe }
-            _ = menu.performKeyEquivalent(with: space)
-            seen.menuSent = probe.sent.count == 1
-            seen.itemFired = item.fired
-            keys.keyWindow = { nil }
-            _ = menu.performKeyEquivalent(with: space)
-            seen.idleFired = item.fired
-
-            // The window itself: an editable text view with focus types it,
-            // the window with focus plays.
-            let library = SessionsWindow(
+            // Never ordered front: key only by its own say-so.
+            let window = KeyLibrary(
                 contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered,
                 defer: true)
-            library.onSpace = { seen.played += 1; return true }
+            window.onSpace = { seen.played += 1; return true }
+
+            // The menu bar the library installs, over a model that never
+            // reads the licence; no window is key, as after ⌘M.
+            let library = SessionsWindowController(model: SessionsModel(allowsPro: false))
+            let bar = library.mainMenu()
+            func items(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) } }
+            let all = items(bar).filter { !$0.keyEquivalent.isEmpty }
+            seen.onSpace = all.filter {
+                $0.keyEquivalent == " " && $0.keyEquivalentModifierMask.isDisjoint(with: [.command, .control, .option])
+            }.map(\.title)
+            seen.play = all.filter { $0.title == "Play" }
+                .map { "\($0.keyEquivalent) \($0.keyEquivalentModifierMask == [.command, .option])" }
+            let keys = all.map { "\($0.keyEquivalent) \($0.keyEquivalentModifierMask.rawValue)" }
+            seen.clashes = all.filter { item in
+                keys.filter { $0 == "\(item.keyEquivalent) \(item.keyEquivalentModifierMask.rawValue)" }.count > 1
+            }.map(\.title)
+            seen.menuTook = withExtendedLifetime(library) { [space(.shift), space()].map(bar.performKeyEquivalent) }
+
+            // The window: a text view with focus types Space and ⇧Space; the
+            // window with focus plays, once for a held key.
             let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
-            library.contentView?.addSubview(text)
-            library.makeFirstResponder(text)
-            library.sendEvent(space)
+            window.contentView?.addSubview(text)
+            window.makeFirstResponder(text)
+            window.sendEvent(space())
+            window.sendEvent(space(.shift))
             seen.typed = text.string
-            library.makeFirstResponder(nil)
-            library.sendEvent(space)
+            window.makeFirstResponder(nil)
+            window.sendEvent(space())
+            window.sendEvent(space(held: true))
+            seen.plays = [
+                SessionsWindow.isPlayKey(space(), isKey: false, focus: nil),
+                SessionsWindow.isPlayKey(space(.shift), isKey: true, focus: nil),
+                SessionsWindow.isPlayKey(space(.capsLock), isKey: true, focus: nil),
+            ]
+            text.isEditable = false
+            seen.typing = [NSTextView(), text, Composing()].map(SessionsWindow.isTextInput)
             return seen
         }
-        c.expect(seen.menuSent && !seen.itemFired, true, "Space: the menu hands it to the key window, not to Play")
-        c.expect(seen.idleFired, true, "no key window: Play itself")
-        c.expect(seen.typed, " ", "Space in an editable text view types a space")
-        c.expect(seen.played, 1, "and only Space nothing took plays")
-        let shifted = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0, windowNumber: 0, context: nil,
-            characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)
-        c.expect(shifted.map(LineEditingKeys.isSpace), false, "⇧Space is not the Play key")
+        c.expect(seen.onSpace, [], "no menu item answers Space or ⇧Space")
+        c.expect(seen.play, ["p true"], "Controls › Play is ⌥⌘P")
+        c.expect(seen.clashes, [], "and no two menu items share a shortcut")
+        c.expect(seen.menuTook, [false, false], "the menu bar takes neither ⇧Space nor Space: with no key window nothing plays")
+        c.expect(seen.typed, "  ", "Space and ⇧Space in an editable text view type spaces")
+        c.expect(seen.played, 1, "Space nothing took plays, and held down plays once")
+        c.expect(seen.plays, [false, false, true], "not with the window in the background, nor ⇧Space; Caps Lock is no matter")
+        c.expect(seen.typing, [true, false, true], "typing is an editable text or marked text, not text only to read")
     }
 
     /// Items 1 and 6: what Voice Control can be told, matching what is shown.

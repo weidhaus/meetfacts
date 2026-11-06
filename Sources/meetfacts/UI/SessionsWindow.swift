@@ -21,7 +21,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// the selection, the search, the scroll position, the player and any
     /// half-typed correction (interaction spec §8). Reopening re-reads the
     /// sessions into this, rather than replacing the view to do it.
-    let model = SessionsModel()
+    let model: SessionsModel
     /// Settings, in its own window: it no longer blocks the library, and a
     /// deep link reaches it whatever sheet the library has open.
     private(set) lazy var settings = SettingsWindowController(model: model) { [weak self] closing in
@@ -61,6 +61,11 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         didSet { recordItem.isHidden = onToggleRecording == nil }
     }
     var isRecording: (() -> Bool)?
+
+    /// `model` for the selftest, one that never reads the licence.
+    init(model: SessionsModel = SessionsModel()) {
+        self.model = model
+    }
 
     func windowWillClose(_ notification: Notification) {
         // Nothing to see it by and nothing to stop it with: audio carrying on
@@ -175,13 +180,17 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// what the setting says, and the menu item says which.
     func installMainMenu() {
         guard NSApp.mainMenu == nil else { return }
+        NSApp.mainMenu = mainMenu()
+    }
+
+    func mainMenu() -> NSMenu {
         let main = NSMenu()
         for menu in [appMenu(), fileMenu(), editMenu(), viewMenu(), controlsMenu(), windowMenu()] {
             let item = NSMenuItem()
             item.submenu = menu
             main.addItem(item)
         }
-        NSApp.mainMenu = main
+        return main
     }
 
     /// An item aimed at this controller. A capital letter for `key` means
@@ -299,10 +308,10 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     private func controlsMenu() -> NSMenu {
         let menu = NSMenu(title: "Controls")
         menu.delegate = lineKeys
-        // Space anywhere in the window that does not use it itself: the
-        // menu hands it on (`LineEditingKeys`) and the window plays when
-        // nothing on the way took it (`SessionsWindow.keyDown`).
-        menu.addItem(item("Play", #selector(playPause), " ", []))
+        // ⌥⌘P, as Keynote plays: a menu key without ⌘ is matched with Shift
+        // too and taken from every text field, even greyed out. Plain Space
+        // plays as well, from the window itself (`SessionsWindow.keyDown`).
+        menu.addItem(item("Play", #selector(playPause), "p", [.command, .option]))
         menu.addItem(item("Back 15 Seconds", #selector(skipBack), Self.key(NSLeftArrowFunctionKey)))
         menu.addItem(item("Forward 15 Seconds", #selector(skipForward), Self.key(NSRightArrowFunctionKey)))
         menu.addItem(.separator())
@@ -448,9 +457,11 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
     /// always show the same set of menu items), and the items that are
     /// states say which one is on.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        // The library in front, not Settings or a sheet over it. With no key
-        // window at all the app is not active and no menu can be used.
-        let inLibrary = NSApp.keyWindow.map { $0 is SessionsWindow } ?? true
+        // The library in front, not Settings or a sheet over it. No key
+        // window is not the library either: after ⌘M, or once the last
+        // window closes, Meetfacts can still be the active app, and Play
+        // would then sound a meeting nobody can see, into a call perhaps.
+        let inLibrary = NSApp.keyWindow is SessionsWindow
         let session = inLibrary ? model.selected : nil
         let player = model.player
         let audio = inLibrary && session != nil && !player.isEmpty
@@ -520,15 +531,33 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
 }
 
 /// The library's window. Its own class so the menus can tell it from
-/// Settings and the sheets over it.
-final class SessionsWindow: NSWindow {
+/// Settings and the sheets over it. Not final: the selftest stands in a key
+/// one, which a window kept off the screen cannot be.
+class SessionsWindow: NSWindow {
     /// Space that went the whole way up the responder chain unclaimed: no
     /// text, button or other control with focus wanted it. True if it played.
     var onSpace: () -> Bool = { false }
 
     override func keyDown(with event: NSEvent) {
-        if LineEditingKeys.isSpace(event), onSpace() { return }
+        // Held down, once: not play, pause, play at the key-repeat rate.
+        if Self.isPlayKey(event, isKey: isKeyWindow, focus: firstResponder), event.isARepeat || onSpace() { return }
         super.keyDown(with: event)
+    }
+
+    /// Plain Space, in this window while it has the keyboard, and nothing
+    /// that types has focus. Not a menu key, which would be matched before
+    /// any of that is known; and not Shift-Space, which a text field types.
+    static func isPlayKey(_ event: NSEvent, isKey: Bool, focus: NSResponder?) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        return isKey && event.type == .keyDown && modifiers.isEmpty && event.charactersIgnoringModifiers == " "
+            && !isTextInput(focus)
+    }
+
+    /// A field editor, a text view or TextEditor taking typing, or anything
+    /// an input method is composing in.
+    static func isTextInput(_ responder: NSResponder?) -> Bool {
+        (responder as? NSText)?.isEditable == true || (responder as? NSTextInputClient)?.hasMarkedText() == true
     }
 }
 
@@ -547,28 +576,14 @@ final class LineEditingKeys: NSObject, NSMenuDelegate {
         guard let text = NSApp.keyWindow?.firstResponder as? NSText, text.isEditable else { return nil }
         return text
     }
-    /// The window a keystroke is sent on to. Swappable for selftest.
-    var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     private var pending: (text: NSText, event: NSEvent)?
-    private var pendingSpace: (window: NSWindow, event: NSEvent)?
 
     /// Claims the keystroke and sends it on. Answering false is not enough:
     /// AppKit then searches the menu's items itself and the item takes it.
-    ///
-    /// Space too, which is Controls › Play: a menu key without a modifier
-    /// would take it from a search field, a focused button or a checkbox.
-    /// So it goes to the window like any key, and what has focus gets it
-    /// first; only Space nothing took reaches `SessionsWindow.keyDown`.
     func menuHasKeyEquivalent(
         _ menu: NSMenu, for event: NSEvent, target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
         action: UnsafeMutablePointer<Selector?>
     ) -> Bool {
-        if Self.isSpace(event), let window = keyWindow() {
-            pendingSpace = (window, event)
-            target.pointee = self
-            action.pointee = #selector(sendSpace)
-            return true
-        }
         guard Self.isLineEditingKey(event), let text = focusedText() else { return false }
         pending = (text, event)
         target.pointee = self
@@ -580,19 +595,6 @@ final class LineEditingKeys: NSObject, NSMenuDelegate {
         guard let (text, event) = pending else { return }
         pending = nil
         text.keyDown(with: event)
-    }
-
-    @objc private func sendSpace(_ sender: Any?) {
-        guard let (window, event) = pendingSpace else { return }
-        pendingSpace = nil
-        window.sendEvent(event)
-    }
-
-    /// Space with no modifiers, the Play key.
-    nonisolated static func isSpace(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            .subtracting([.numericPad, .function, .capsLock])
-        return event.type == .keyDown && modifiers.isEmpty && event.charactersIgnoringModifiers == " "
     }
 
     nonisolated static func isLineEditingKey(_ event: NSEvent) -> Bool {
@@ -623,7 +625,7 @@ final class SessionsModel {
     var columns: NavigationSplitViewVisibility = .all
     /// Re-read with the sessions, and when a window comes to the front, so a
     /// licence activated in Settings unlocks the summary without a restart.
-    var allowsPro = LicenceStore.allowsPro
+    var allowsPro: Bool
     /// Light or dark for both windows. Here rather than read from the config
     /// in each, so a change in Settings shows at once in the library too.
     var appearance = AppearanceMode.named(Config.appearanceMode())
@@ -707,7 +709,9 @@ final class SessionsModel {
         let message: String
     }
 
-    init() {
+    /// `allowsPro` given only by the selftest, which must not read the keychain.
+    init(allowsPro: Bool = LicenceStore.allowsPro) {
+        self.allowsPro = allowsPro
         // A recording that stops, a transcript that lands, a summary that is
         // written: each re-reads the list, so the pane that was waiting for
         // it fills in without the window being reopened. Only while the
@@ -1875,7 +1879,7 @@ private struct TranscriptPane: View {
     /// The reading surface. Space plays and pauses here only when no control
     /// inside has focus, so a focused button, a field, or a correction being
     /// typed keeps its Space; elsewhere in the window, Space nothing took
-    /// is Controls › Play (`SessionsWindow.keyDown`).
+    /// plays too (`SessionsWindow.keyDown`).
     private func reading(_ proxy: ScrollViewProxy) -> some View {
         ScrollView { column }
             // Turn by turn, for VoiceOver: a heading on every paragraph made
@@ -1899,8 +1903,11 @@ private struct TranscriptPane: View {
                     .opacity(surfaceFocused ? 1 : 0)
                     .allowsHitTesting(false)
             }
-            .onKeyPress(.space) {
-                guard focus == nil, !model.player.isEmpty else { return .ignored }
+            // Once a press, not at the key-repeat rate, and plain Space only:
+            // the window passes on the rest (`SessionsWindow.isPlayKey`).
+            .onKeyPress(.space, phases: .down) { press in
+                guard press.modifiers.subtracting(.capsLock).isEmpty,
+                      focus == nil, !model.player.isEmpty else { return .ignored }
                 model.player.toggle()
                 return .handled
             }
