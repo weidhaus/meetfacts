@@ -10,6 +10,7 @@ final class AudioLevel: @unchecked Sendable {
     private var lastSignal: TimeInterval?
     private var lastSound: TimeInterval?
     private var zeros: TimeInterval = 0
+    private var sound: TimeInterval = 0
 
     /// RMS a buffer must reach to count as sound rather than a noise floor:
     /// -45 dBFS. Room hiss on a laptop mic sits near -60, speech at -30 to -20.
@@ -34,6 +35,14 @@ final class AudioLevel: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return lastSignal
+    }
+
+    /// Seconds of buffers at or above `soundFloor` since the last reset: how
+    /// much of a stretch somebody was talking into this source.
+    var soundSeconds: TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return sound
     }
 
     /// Seconds of buffers that held nothing but exact zeros since the last reset.
@@ -85,13 +94,17 @@ final class AudioLevel: @unchecked Sendable {
         lastSignal = nil
         lastSound = nil
         zeros = 0
+        sound = 0
         lock.unlock()
     }
 
     private func set(_ value: Float, heard nonZero: Bool, seconds: TimeInterval) {
         lock.lock()
         rms = value
-        if value >= Self.soundFloor { lastSound = MicRecorder.uptime }
+        if value >= Self.soundFloor {
+            lastSound = MicRecorder.uptime
+            sound += seconds
+        }
         if nonZero {
             heard = true
             lastSignal = MicRecorder.uptime

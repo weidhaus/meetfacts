@@ -110,8 +110,9 @@ struct Run: ParsableCommand {
         app.setActivationPolicy(.accessory)
         // Before anything can post: the delegate has to be in place for a
         // banner to be shown at all, and asking once here is what puts meetfacts
-        // in System Settings → Notifications.
-        Notifications.prepare()
+        // in System Settings › Notifications. Not while the welcome window is
+        // still to come: it asks at its own step, where the question makes sense.
+        Notifications.prepare(ask: !AppController.onboardingPending())
         // Checks the feed on its own schedule; Sparkle asks permission before
         // the first one, so nothing reaches the network unannounced.
         Updater.shared.start()
@@ -136,7 +137,7 @@ struct Run: ParsableCommand {
 struct NotifyCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "notify",
-        abstract: "Post a test notification, to check it appears and carries meetfacts's icon."
+        abstract: "Post a test notification, to check it appears and carries Meetfacts’ icon."
     )
 
     @Flag(name: .long, help: "Send a test notification.")
@@ -193,7 +194,7 @@ struct NotifyCommand: ParsableCommand {
 
         if status == .denied {
             print("✗ notifications are switched off for meetfacts — the daemon cannot post either")
-            print("  → System Settings → Notifications → meetfacts")
+            print("  → System Settings › Notifications › Meetfacts")
             throw ExitCode(1)
         }
 
@@ -229,7 +230,7 @@ struct NotifyCommand: ParsableCommand {
             notifyViaAppleScriptForTest()
             return
         }
-        print("✓ posted — expect meetfacts's icon, the M with the amber dot")
+        print("✓ posted — expect Meetfacts’ icon, the M with the amber dot")
     }
 }
 
@@ -336,7 +337,7 @@ struct MeetingCommand: ParsableCommand {
                 switch before {
                 case .denied, .restricted:
                     print("✗ calendar access is denied — macOS will not ask again")
-                    print("  → System Settings → Privacy & Security → Calendars")
+                    print("  → System Settings › Privacy & Security › Calendars")
                 default:
                     // Undetermined going in, refused coming out: nothing was
                     // recorded against meetfacts, so the request was never really
@@ -348,8 +349,8 @@ struct MeetingCommand: ParsableCommand {
                     print("  this was attributed to your terminal rather than to meetfacts — which")
                     print("  is why meetfacts may not even appear under Calendars.")
                     print()
-                    print("  Ask as meetfacts instead:  menu bar ▸ Enable calendar access…")
-                    print("  The daemon runs as meetfacts.app, so that request is unambiguous.")
+                    print("  Ask as meetfacts instead:  switch on the calendar in Settings › Meetings")
+                    print("  The app runs as meetfacts.app, so that request is unambiguous.")
                 }
                 print()
                 print("  (status before asking: \(CalendarLookup.name(of: before)))")
@@ -360,7 +361,7 @@ struct MeetingCommand: ParsableCommand {
             print()
         }
 
-        print("calendar: \(Config.calendarEnabled() ? "enabled" : "off — Settings ▸ Meetings, or `meetfacts meeting --enable-calendar`")")
+        print("calendar: \(Config.calendarEnabled() ? "enabled" : "off — Settings › Meetings, or `meetfacts meeting --enable-calendar`")")
         if Config.calendarEnabled(), CalendarLookup.authorization != .fullAccess {
             print("  ⚠ enabled in config but access is not granted")
         }
@@ -611,8 +612,18 @@ final class AppController {
     private var autoStop = AutoStop.Facts(now: 0, lastSound: 0, callAppCapturing: false, micFault: false)
     /// Asking Core Audio which apps hold the mic every second is waste; every five is plenty.
     private var lastCallCheck: TimeInterval = 0
+    /// The one-side-missing watch's view of the recording running now (`OneSideMissing`).
+    private var oneSide = OneSideMissing.Facts()
     /// The session behind "Transcription failed", for the menu's Retry.
     private var failedTranscription: URL?
+    /// The transcription queue's sessions as it last reported them, keyed by
+    /// `TranscriptionCoordinator.key`: the coordinator is an actor, and the
+    /// window asks synchronously, on the main actor.
+    private var jobs: [String: SessionActivity] = [:]
+    /// Sessions just stopped and on their way into the queue, which reads as
+    /// queued until the coordinator has them — rather than a moment of
+    /// "Not Transcribed Yet" between the recording ending and the enqueue.
+    private var handingOver: Set<String> = []
 
     init(root: URL) {
         self.root = root
@@ -622,6 +633,11 @@ final class AppController {
         // finalized either way rather than cut off by a terminate.
         SessionsWindowController.shared.onQuit = { [weak self] in self?.shutdown() }
         SessionsWindowController.shared.onRetryTranscription = { [weak self] in self?.retryTranscription($0) }
+        SessionsWindowController.shared.activity = { [weak self] dir in
+            guard let self else { return .idle }
+            return Self.activity(
+                of: dir, recording: self.session?.dir, jobs: self.jobs, handingOver: self.handingOver)
+        }
         menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
         // An install in Settings › Models transcribes what was waiting for
         // it now, rather than at the next launch.
@@ -677,9 +693,18 @@ final class AppController {
         // The ends of a deferral: the welcome window closing, and macOS
         // answering about notifications. A window has closed once this runs
         // a turn later, so it no longer counts as visible.
+        // Launch left the notifications question to the welcome window; closed
+        // before its page, nothing would ask it this session, and every alert
+        // would be dropped until the next launch. So it is asked on the way out.
         NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: nil, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let window = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                if window.map(Self.isOnboarding) == true, Notifications.neverAnswered {
+                    Notifications.ask { _ in }
+                }
+            }
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.health.releaseDeferred() } }
         }
         Notifications.onDecided = { [weak self] in MainActor.assumeIsolated { self?.health.releaseDeferred() } }
@@ -726,6 +751,11 @@ final class AppController {
                     self?.showTranscription(status)
                 }
             }
+            // The main queue rather than a Task: it runs in order, so an older
+            // snapshot can never land after a newer one.
+            await transcription.setActivityHandler { snapshot in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.jobsChanged(snapshot) } }
+            }
             await transcription.resumePending(root: root)
         }
         applyVoiceNotes()
@@ -765,13 +795,43 @@ final class AppController {
         undecided || (onboarding && !id.hasPrefix("rec."))
     }
 
+    /// What the app is doing with session folder `dir` (`SessionActivity`):
+    /// recording wins, then whatever the transcription queue said, then
+    /// queued for one being handed over to it.
+    nonisolated static func activity(
+        of dir: URL, recording: URL?, jobs: [String: SessionActivity], handingOver: Set<String> = []
+    ) -> SessionActivity {
+        let key = TranscriptionCoordinator.key(dir)
+        if let recording, TranscriptionCoordinator.key(recording) == key { return .recording }
+        return jobs[key] ?? (handingOver.contains(key) ? .queued : .idle)
+    }
+
+    private func jobsChanged(_ snapshot: [String: SessionActivity]) {
+        guard snapshot != jobs else { return }
+        jobs = snapshot
+        activityChanged()
+    }
+
+    /// Tell the window a session's `SessionActivity` changed.
+    private func activityChanged() {
+        NotificationCenter.default.post(name: .sessionActivityChanged, object: nil)
+    }
+
+    /// The welcome window will open at this launch, and ask about
+    /// notifications itself, in context (`Notifications.ask`). The same test
+    /// `OnboardingWindow.showIfNeeded` makes, read before it marks itself seen.
+    static func onboardingPending() -> Bool {
+        !Config.onboarded() && (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) == nil
+    }
+
     /// The welcome window is open. Onboarding.swift keeps its window private,
     /// so this asks AppKit: the window hosting OnboardingView.
     static func onboardingVisible() -> Bool {
-        NSApp.windows.contains { window in
-            window.isVisible
-                && window.contentView.map { String(describing: type(of: $0)).contains("OnboardingView") } == true
-        }
+        NSApp.windows.contains { $0.isVisible && isOnboarding($0) }
+    }
+
+    static func isOnboarding(_ window: NSWindow) -> Bool {
+        window.contentView.map { String(describing: type(of: $0)).contains("OnboardingView") } == true
     }
 
     /// A notification, or a button on one. The default action opens what it
@@ -1030,7 +1090,10 @@ final class AppController {
                     now: newSession.startedUptime, lastSound: newSession.startedUptime,
                     callAppCapturing: false, micFault: false)
                 self.lastCallCheck = 0
-                self.menuBar.update(recording: true, elapsed: "0:00", title: self.recordingTitle)
+                self.oneSide = OneSideMissing.Facts()
+                self.menuBar.update(
+                    recording: true, elapsed: "0:00", title: self.recordingTitle, mic: newSession.micName)
+                self.activityChanged()
                 self.consent.recordingStarted()
                 self.ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
                     [weak self] _ in
@@ -1062,7 +1125,11 @@ final class AppController {
         FileHandle.standardError.write(Data(
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
         ))
+        let dir = session.dir
+        let key = TranscriptionCoordinator.key(dir)
+        handingOver.insert(key)
         self.session = nil
+        activityChanged()
         recordingTitle = nil
         health.clearAll("rec.")
         longRecordingNoted = false
@@ -1092,8 +1159,14 @@ final class AppController {
 
         meetingWatcher.start()
 
-        let dir = session.dir
-        Task { [transcription] in await transcription.enqueue(dir) }
+        // On the main actor: the coordinator's snapshot of the enqueue is on
+        // the main queue ahead of this continuation, so the hand-over ends
+        // only once the queue has spoken (or, with transcription off, declined).
+        Task { [weak self, transcription] in
+            await transcription.enqueue(dir)
+            self?.handingOver.remove(key)
+            self?.activityChanged()
+        }
     }
 
     private func showTranscription(_ status: TranscriptionCoordinator.Status) {
@@ -1125,9 +1198,27 @@ final class AppController {
     private func tick() {
         guard let session else { return }
         let elapsed = Date().timeIntervalSince(session.startedAt)
-        menuBar.update(recording: true, elapsed: Self.format(elapsed), title: recordingTitle)
-        watchRecording(session, elapsed: elapsed)
+        let mic = session.micName
+        menuBar.update(recording: true, elapsed: Self.format(elapsed), title: recordingTitle, mic: mic)
+        watchCall()
+        watchRecording(session, mic: mic, elapsed: elapsed)
         watchForMeetingEnd(session)
+    }
+
+    /// Whether a call app holds the microphone, for the one-side-missing
+    /// alarm and auto-stop, every five seconds (`lastCallCheck`).
+    private func watchCall() {
+        let now = MicRecorder.uptime
+        guard now - lastCallCheck >= 5 else { return }
+        lastCallCheck = now
+        let capturing = !AudioProcesses.capturingBundleIDs().isDisjoint(with: MeetingDetector.callApps)
+        if autoStop.callAppCapturing, !capturing { autoStop.callAppReleasedAt = now }
+        if !autoStop.callAppCapturing, capturing {
+            oneSide.callSince = now
+            oneSide.micSoundAtCall = session?.micSoundSeconds ?? 0
+        }
+        if !capturing { oneSide.callSince = nil }
+        autoStop.callAppCapturing = capturing
     }
 
     /// Once a second while recording: has the meeting ended without anyone
@@ -1139,12 +1230,8 @@ final class AppController {
         // A muted headset sends zeros and a stalled mic nothing; both read as
         // silence. watchRecording has just raised whichever applies.
         autoStop.micFault = health.problems.contains { $0.id.hasPrefix("rec.mic.") }
-        if now - lastCallCheck >= 5 {
-            lastCallCheck = now
-            let capturing = !AudioProcesses.capturingBundleIDs().isDisjoint(with: MeetingDetector.callApps)
-            if autoStop.callAppCapturing, !capturing { autoStop.callAppReleasedAt = now }
-            autoStop.callAppCapturing = capturing
-        }
+        // Settings › Meetings, read live: off takes back a countdown already running.
+        autoStop.enabled = Config.autoStopEnabled()
         switch AutoStop.decide(autoStop) {
         case .wait:
             break
@@ -1154,7 +1241,7 @@ final class AppController {
             // Pushed as well: with notifications off, the countdown would
             // otherwise run out unseen.
             alertUser(
-                title: "Meeting seems over — stopping in 60 s",
+                title: "Meetfacts — Meeting seems over, stopping in 60 s",
                 body: (AutoStop.quietLimit(autoStop) == AutoStop.quietAfterCall
                     ? "The call has ended and nothing has been heard for 2 minutes."
                     : "Nothing has been heard for 10 minutes.") + " Keep Recording if it’s still going.",
@@ -1181,9 +1268,8 @@ final class AppController {
     /// Once a second while recording: every way this meeting can be going
     /// unrecorded right now, raised within seconds and cleared when it is
     /// over. Each one is the pattern of a meeting that was actually lost.
-    private func watchRecording(_ session: RecordingSession, elapsed: TimeInterval) {
-        let (micStalled, micZeros, systemStalled) = session.keepAlive()
-        let mic = session.micName
+    private func watchRecording(_ session: RecordingSession, mic: String, elapsed: TimeInterval) {
+        let (micStalled, micZeros, systemStalled, systemZeros) = session.keepAlive()
 
         // 11.05: the engine stopped 1.4 s in; the rest of a 72-minute call was lost.
         // The details hold no running counts: a row that changed every
@@ -1201,8 +1287,8 @@ final class AppController {
         // 10.13, 10.30: buffers kept coming, every sample exactly zero — a
         // muted or switched-off headset, or no permission. A live mic never
         // sends exact zeros for this long; a quiet room is not this.
-        let zerosLimit: TimeInterval = session.micHeardSignal ? 30 : 10
-        if micStalled < MicRecorder.stallLimit, micZeros >= zerosLimit {
+        if OneSideMissing.you(silentFor: micZeros, heardBefore: session.micHeardSignal, stalled: micStalled) {
+            let zerosLimit = OneSideMissing.zerosLimit(heardBefore: session.micHeardSignal)
             let cause = session.micIsLidMuted
                 ? "The lid is closed, which switches the built-in mic off. Pick another microphone."
                 : "Is it muted, switched off or out of range?"
@@ -1224,14 +1310,33 @@ final class AppController {
         } else {
             health.clear("rec.system.stopped", resolved: "Other apps’ audio is recording again")
         }
-        if session.systemHeardSignal {
-            health.clear("rec.system.silent", resolved: "Your call’s audio is recording")
-        } else if elapsed >= 180, !AudioProcesses.capturingBundleIDs().isEmpty {
+        // The category's first complaint: a call recorded with one side missing.
+        // Never heard at all is the permission; heard, then gone, is the
+        // call's audio going somewhere the recording isn't.
+        let callActive = autoStop.callAppCapturing
+        let never = !session.systemHeardSignal
+        oneSide.now = MicRecorder.uptime
+        oneSide.systemSilentFor = systemZeros
+        oneSide.systemStalled = systemStalled
+        oneSide.systemHeard = !never
+        oneSide.micSound = session.micSoundSeconds
+        if systemZeros < 1 { oneSide.micSoundAtSystemSignal = oneSide.micSound }
+        if OneSideMissing.them(oneSide) {
             health.report(
                 "rec.system.silent", "No sound from your call is being recorded",
-                detail: "Three minutes into a call, nothing from other apps has been recorded. Check Meetfacts "
-                    + "is allowed under Screen & System Audio Recording.",
-                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                detail: never
+                    ? "A call has been on for over a minute and nothing from other apps has been recorded. "
+                        + "Allow Meetfacts under Privacy & Security › Screen & System Audio Recording."
+                    : "Nothing from other apps for minutes while a call is on. Check Record System Audio "
+                        + "From includes your call app; Sound Check shows what is playing.",
+                settingsURL: never
+                    ? "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                    : AppLink.soundCheck)
+        } else if systemZeros < 1 {
+            health.clear("rec.system.silent", resolved: "Your call’s audio is recording")
+        } else if !callActive {
+            // The call ended: nothing to record, and nothing recovered either.
+            health.clear("rec.system.silent")
         }
 
         // The error's own text is in the log; the row says what to do.

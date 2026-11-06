@@ -111,6 +111,33 @@ enum SpeakerNaming {
         try transcript.write(to: dir)
     }
 
+    /// Whether merging `label` into `target` would teach the voice profile:
+    /// only a named target learns, and only from a voice diarization kept.
+    static func mergeTeachesVoice(_ label: String, into target: String, in dir: URL) -> Bool {
+        let source = canonical(label).lowercased()
+        guard SessionStore.isNamed(target) else { return false }
+        return SessionSpeakers.read(from: dir)?.speakers.contains { $0.label.lowercased() == source }
+            ?? false
+    }
+
+    /// What the merge confirmation says (interaction spec §6): both names,
+    /// how many paragraphs change hands, and what happens to the voice
+    /// profile — the part of a merge that outlives this transcript.
+    static func mergeConfirmation(
+        _ label: String, into target: String, paragraphs: Int, teachesVoice: Bool
+    ) -> (title: String, message: String, button: String) {
+        let count = paragraphs == 1 ? "Its one paragraph is" : "All \(paragraphs) of its paragraphs are"
+        let voice = teachesVoice
+            ? " Meetfacts also adds this voice to \(target)’s voice profile, so later meetings "
+                + "label either voice \(target)."
+            : " No voice profile changes."
+        return (
+            "Merge “\(label)” into \(target)?",
+            "\(count) relabelled \(target) in this transcript.\(voice) There is no undo.",
+            "Merge into \(target)"
+        )
+    }
+
     // MARK: -
 
     @discardableResult

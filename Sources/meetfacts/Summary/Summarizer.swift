@@ -61,19 +61,17 @@ enum Summarizer {
         case engine(SummaryEngine, skipped: [Skip])
         /// Every engine's reason, so the user is told what to fix rather than
         /// just that nothing worked.
-        case none(reasons: String)
+        case none(skipped: [Skip])
     }
 
     /// An engine that was passed over, and why.
     ///
     /// The two are kept apart because the window shows only the reason — the
-    /// engine that did run is already named in the line above it — while the
-    /// command line has no such line and needs both.
+    /// engine that did run is already named in the line above it — while
+    /// "no engine can run" has no such line and names both (`noEngine`).
     struct Skip: Sendable, Equatable {
         let engine: String
         let reason: String
-
-        var line: String { "\(engine): \(reason)" }
     }
 
     /// The first engine that can actually run, or every reason none could.
@@ -86,10 +84,15 @@ enum Summarizer {
                 skipped.append(Skip(engine: engine.name, reason: why))
             }
         }
-        return .none(
-            reasons: skipped.map { "  " + $0.line }.joined(separator: "\n")
-                + "\n\nGet one from Models in the sessions window, "
-                + "or run `meetfacts summarize --download`.")
+        return .none(skipped: skipped)
+    }
+
+    /// Why no engine can write a summary, and where to fix it, in sentences:
+    /// what the window shows above the button and what a failed run says.
+    static func noEngine(_ skipped: [Skip]) -> String {
+        (["No model can write a summary on this Mac right now."]
+            + skipped.map { "\($0.engine): \($0.reason)." }
+            + ["You can choose a model under Settings › Summaries."]).joined(separator: "\n")
     }
 
     /// What the window says above an unsummarized session: which engine will
@@ -106,9 +109,9 @@ enum Summarizer {
             // Only the first: a second skip means nothing could run, which is
             // the other branch entirely.
             guard let first = skipped.first else { return head }
-            return head + "\n" + first.reason + ". Download it in Settings › Summaries."
-        case .none(let reasons):
-            return "No summary engine is available.\n" + reasons
+            return head + "\n" + first.reason + "."
+        case .none(let skipped):
+            return noEngine(skipped)
         }
     }
 
@@ -134,17 +137,16 @@ enum Summarizer {
         guard LicenceStore.allowsPro else { throw SummaryError.needsPro }
         onProgress?(.starting)
         let transcript = try Transcript.read(from: dir)
-        let text = transcript.rendered(title: dir.lastPathComponent)
 
         let engine: SummaryEngine
         switch await resolveEngine() {
         case .engine(let resolved, _): engine = resolved
-        case .none(let reasons): throw SummaryError.unavailable("\n" + reasons)
+        case .none(let skipped): throw SummaryError.unavailable(noEngine(skipped))
         }
 
         let meeting = loadMeeting(in: dir)
         var summary = try await summarize(
-            text: text, context: meeting, engine: engine, onProgress: onProgress)
+            transcript, context: meeting, engine: engine, onProgress: onProgress)
         // Re-summarizing must not lose what was already ticked off, nor strand
         // the reminders those ticks were linked to.
         if let old = SessionStore.summary(in: dir) {
@@ -162,9 +164,10 @@ enum Summarizer {
     ///
     /// Only where there is nothing better. A calendar title, or a name someone
     /// typed, always wins: a model's guess is a good label for "Sep 11, 2026
-    /// at 14:03" and a poor replacement for anything a person chose.
+    /// at 14:03" and a poor replacement for anything a person chose. Never
+    /// from a summary of part of the meeting: that names its first minutes.
     static func nameIfUnnamed(_ dir: URL, from summary: MeetingSummary) {
-        guard Config.autoNameSessions(), LicenceStore.allowsPro,
+        guard summary.coverage == nil, ProFeature.autoName.isActive(),
             let suggested = summary.title
         else { return }
         let session = SessionStore.load(dir: dir)
@@ -193,50 +196,96 @@ enum Summarizer {
         }
     }
 
-    /// Summarize text, condensing first when it cannot fit in one request.
+    /// How many condensing passes are tried before the notes are cut to fit.
+    /// Each shrinks the text several times over; two fit a long afternoon
+    /// even into Apple's small window.
+    static let condenseRounds = 4
+
+    /// Text for the model, and how far into the meeting it reaches, in seconds.
+    struct Piece: Equatable {
+        var text: String
+        var reach: Int
+    }
+
+    /// Summarize a transcript, condensing it first — again and again, for
+    /// every engine — while it cannot fit in one request.
+    ///
+    /// An hour of conversation fits neither a 7B model's window nor Apple's,
+    /// which holds roughly the first ten minutes. Condensing each part loses
+    /// far less than truncating, which silently drops the rest of the meeting
+    /// under a page that looks complete. Only if the notes still do not fit
+    /// after `condenseRounds`, or condensing stops shrinking them, are they
+    /// cut between parts, and the summary then says how much of the meeting
+    /// they reach (`coverage`).
     static func summarize(
-        text: String, context: MeetingContext?, engine: SummaryEngine,
+        _ transcript: Transcript, context: MeetingContext?, engine: SummaryEngine,
         onProgress: (@Sendable (Stage) -> Void)? = nil
     ) async throws -> MeetingSummary {
-        guard text.count > engine.contextBudget else {
-            onProgress?(.writing)
-            return try await engine.summarize(text, context: context)
-        }
-        // An hour of conversation does not fit in a 7B model's window.
-        // Condensing each part first loses far less than truncating, which is
-        // the obvious alternative and silently discards the end of the meeting.
-        guard let omlx = engine as? OMLXEngine else {
-            // Engines without a condense pass get as much as they can hold.
-            onProgress?(.writing)
-            return try await engine.summarize(
-                String(text.prefix(engine.contextBudget)), context: context)
-        }
-        let parts = chunks(of: text, size: engine.contextBudget)
-        var notes: [String] = []
-        for (index, chunk) in parts.enumerated() {
-            onProgress?(.condensing(part: index + 1, of: parts.count))
-            notes.append(try await omlx.condense(chunk))
+        let budget = engine.contextBudget
+        var pieces = turns(of: transcript)
+        for _ in 0..<condenseRounds where joined(pieces).count > budget {
+            let parts = groups(pieces, size: budget)
+            var notes: [Piece] = []
+            for (index, part) in parts.enumerated() {
+                onProgress?(.condensing(part: index + 1, of: parts.count))
+                notes.append(Piece(text: try await engine.condense(joined(part)), reach: part.last?.reach ?? 0))
+            }
+            guard joined(notes).count < joined(pieces).count else { break }
+            pieces = notes
         }
         onProgress?(.writing)
-        return try await engine.summarize(notes.joined(separator: "\n\n"), context: context)
+        var used = -1
+        var kept = pieces.prefix { used += $0.text.count + 1; return used <= budget }
+        // ponytail: one part bigger than the whole window is cut mid-part and
+        // counted whole; a part that size means condensing failed outright.
+        if kept.isEmpty, let first = pieces.first {
+            kept = [Piece(text: String(first.text.prefix(budget)), reach: first.reach)]
+        }
+        var summary = try await engine.summarize(joined(Array(kept)), context: context)
+        if kept.count < pieces.count {
+            summary.coverage = .init(coveredSeconds: kept.last?.reach ?? 0, totalSeconds: pieces.last?.reach ?? 0)
+        }
+        return summary
+    }
+
+    /// Each turn as the model reads it — `Transcript.rendered`'s line for it —
+    /// with how far into the meeting the transcript has reached by then.
+    static func turns(of transcript: Transcript) -> [Piece] {
+        var reach = 0
+        return transcript.segments.map { segment in
+            reach = max(reach, segment.end_ms / 1000)
+            let alone = Transcript(engine: "", model: "", created_at: "", segments: [segment])
+            let line = alone.rendered(title: "").split(separator: "\n").last.map(String.init) ?? segment.text
+            return Piece(text: line, reach: reach)
+        }
+    }
+
+    static func joined(_ pieces: [Piece]) -> String { pieces.map(\.text).joined(separator: "\n") }
+
+    /// Consecutive pieces, as many as fit in `size` characters each, so a
+    /// turn — or a part's notes — is never cut in half.
+    static func groups(_ pieces: [Piece], size: Int) -> [[Piece]] {
+        var out: [[Piece]] = [], current: [Piece] = [], used = 0
+        for piece in pieces {
+            if used + piece.text.count + 1 > size, !current.isEmpty {
+                out.append(current)
+                current = []
+                used = 0
+            }
+            current.append(piece)
+            used += piece.text.count + 1
+        }
+        if !current.isEmpty { out.append(current) }
+        return out
     }
 
     /// Split on speaker-line boundaries so a turn is never cut in half.
     static func chunks(of text: String, size: Int) -> [String] {
         guard size > 0 else { return [text] }
-        var chunks: [String] = []
-        var current = ""
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if current.count + line.count + 1 > size, !current.isEmpty {
-                chunks.append(current)
-                current = ""
-            }
-            current += line + "\n"
-        }
-        if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            chunks.append(current)
-        }
-        return chunks
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { Piece(text: String($0), reach: 0) }
+        var out = groups(lines, size: size).map { $0.map { $0.text + "\n" }.joined() }
+        if out.last?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { out.removeLast() }
+        return out
     }
 
     static func loadMeeting(in dir: URL) -> MeetingContext? {

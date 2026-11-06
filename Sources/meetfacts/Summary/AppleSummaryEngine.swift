@@ -13,7 +13,8 @@ import Foundation
 struct AppleSummaryEngine: SummaryEngine {
     var name: String { "Apple on-device model" }
 
-    /// Apple's model has a smaller window than a 7B served by oMLX.
+    /// Apple's model has a smaller window than a 7B served by oMLX: about
+    /// ten minutes of talk, so most meetings are condensed first (`Summarizer`).
     var contextBudget: Int { 8_000 }
 
     func availability() async -> SummaryAvailability {
@@ -23,18 +24,18 @@ struct AppleSummaryEngine: SummaryEngine {
                 return .available
             case .unavailable(.appleIntelligenceNotEnabled):
                 return .unavailable(
-                    "Apple Intelligence is off — System Settings → Apple Intelligence & Siri")
+                    "Apple Intelligence is off — turn it on in System Settings › Apple Intelligence & Siri")
             case .unavailable(.deviceNotEligible):
-                return .unavailable("this Mac does not support Apple Intelligence")
+                return .unavailable("This Mac doesn’t support Apple Intelligence")
             case .unavailable(.modelNotReady):
-                return .unavailable("the model is still downloading — try again shortly")
+                return .unavailable("Apple’s model is still downloading — try again shortly")
             case .unavailable(let other):
-                return .unavailable("unavailable (\(other))")
+                return .unavailable("Apple’s model isn’t available (\(other))")
             @unknown default:
-                return .unavailable("unavailable for an unknown reason")
+                return .unavailable("Apple’s model isn’t available right now")
             }
         #else
-            return .unavailable("built without FoundationModels")
+            return .unavailable("This copy of Meetfacts was built without Apple’s model")
         #endif
     }
 
@@ -49,7 +50,17 @@ struct AppleSummaryEngine: SummaryEngine {
             summary.engine = name
             return summary
         #else
-            throw SummaryError.unavailable("built without FoundationModels")
+            throw SummaryError.unavailable("This copy of Meetfacts was built without Apple’s model.")
+        #endif
+    }
+
+    /// A fresh session per part, so no part's notes count against the next
+    /// one's window.
+    func condense(_ text: String) async throws -> String {
+        #if canImport(FoundationModels)
+            try await LanguageModelSession().respond(to: SummaryPrompt.condense(chunk: text)).content
+        #else
+            throw SummaryError.unavailable("This copy of Meetfacts was built without Apple’s model.")
         #endif
     }
 }

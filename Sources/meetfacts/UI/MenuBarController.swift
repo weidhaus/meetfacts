@@ -19,7 +19,8 @@ final class MenuBarController: NSObject {
     private let toggleItem: NSMenuItem
     private let micMenu = NSMenu()
     private let systemAudioMenu = NSMenu()
-    /// Only shown while access is missing. Asking from here matters: a request
+    /// Only shown while calendar lookup is on (Pro, and switched on in
+    /// Settings) and macOS has not granted access. Asking from here matters: a request
     /// made by a binary run from a terminal is attributed to the terminal, not
     /// to meetfacts, so `meetfacts meeting --enable-calendar` can be refused on behalf
     /// of something that is not meetfacts. The daemon runs as meetfacts.app, so a
@@ -49,6 +50,13 @@ final class MenuBarController: NSObject {
     private let retryItem: NSMenuItem
     /// Shown while auto-stop counts down (`AutoStop`).
     private let keepRecordingItem: NSMenuItem
+    /// While recording: both tracks' live levels under the state line, "You"
+    /// and "Them". A silent recording is the failure this app exists to
+    /// prevent; the problem rows say when capture is broken, these show it
+    /// working. Fed only while the menu is open.
+    private let liveMeterItem = NSMenuItem()
+    private let liveMeter = SoundCheckView(rows: 2)
+    private var liveMeterTimer: Timer?
 
     var onToggle: (() -> Void)?
     var onRetryTranscription: (() -> Void)?
@@ -82,14 +90,14 @@ final class MenuBarController: NSObject {
     private let voiceNotesMenu = NSMenu()
     private let voiceNotesFolderLabel = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let voiceNotesToggle = NSMenuItem(
-        title: "Transcribe dropped audio", action: #selector(MenuBarController.voiceNotesToggled), keyEquivalent: "")
+        title: "Transcribe Dropped Audio", action: #selector(MenuBarController.voiceNotesToggled), keyEquivalent: "")
     private let voiceNotesMarkdown = NSMenuItem(
-        title: "Write Markdown with a date header", action: #selector(MenuBarController.voiceNotesMarkdownToggled),
+        title: "Write Markdown with a Date Header", action: #selector(MenuBarController.voiceNotesMarkdownToggled),
         keyEquivalent: "")
     private let voiceNotesShow = NSMenuItem(
-        title: "Show folder in Finder", action: #selector(MenuBarController.showVoiceNotesFolder), keyEquivalent: "")
+        title: "Show Folder in Finder", action: #selector(MenuBarController.showVoiceNotesFolder), keyEquivalent: "")
     private let voiceNotesMove = NSMenuItem(
-        title: "Change folder…", action: #selector(MenuBarController.changeVoiceNotesFolder), keyEquivalent: "")
+        title: "Change Folder…", action: #selector(MenuBarController.changeVoiceNotesFolder), keyEquivalent: "")
     /// Voice notes were switched on or off, or their folder moved.
     var onVoiceNotesChanged: (() -> Void)?
     /// A microphone was chosen in the menu — applied to a recording in progress too.
@@ -105,8 +113,13 @@ final class MenuBarController: NSObject {
         stateLabel.isEnabled = false
         menu.addItem(stateLabel)
 
+        liveMeterItem.view = liveMeter
+        liveMeterItem.isHidden = true
+        liveMeter.setLabel("Them · system audio", row: 1)
+        menu.addItem(liveMeterItem)
+
         keepRecordingItem = NSMenuItem(
-            title: "Keep recording", action: #selector(keepRecordingClicked), keyEquivalent: "")
+            title: "Keep Recording", action: #selector(keepRecordingClicked), keyEquivalent: "")
         keepRecordingItem.isHidden = true
         menu.addItem(keepRecordingItem)
 
@@ -126,7 +139,7 @@ final class MenuBarController: NSObject {
         menu.addItem(transcriptionLabel)
 
         retryItem = NSMenuItem(
-            title: "Retry transcription", action: #selector(retryClicked), keyEquivalent: "")
+            title: "Retry Transcription", action: #selector(retryClicked), keyEquivalent: "")
         retryItem.isHidden = true
         menu.addItem(retryItem)
 
@@ -139,13 +152,13 @@ final class MenuBarController: NSObject {
         menu.addItem(.separator())
 
         toggleItem = NSMenuItem(
-            title: "Start recording",
+            title: "Start Recording",
             action: #selector(toggleClicked),
             keyEquivalent: "r"
         )
 
         calendarItem = NSMenuItem(
-            title: "Enable calendar access…",
+            title: "Enable Calendar Access…",
             action: #selector(enableCalendarClicked),
             keyEquivalent: ""
         )
@@ -167,7 +180,7 @@ final class MenuBarController: NSObject {
         micItem.submenu = micMenu
         menu.addItem(micItem)
 
-        let systemItem = NSMenuItem(title: "Record system audio from", action: nil, keyEquivalent: "")
+        let systemItem = NSMenuItem(title: "Record System Audio From", action: nil, keyEquivalent: "")
         systemItem.submenu = systemAudioMenu
         menu.addItem(systemItem)
 
@@ -212,7 +225,7 @@ final class MenuBarController: NSObject {
         voiceNotesMenu.addItem(voiceNotesShow)
         voiceNotesMenu.addItem(voiceNotesMove)
         voiceNotesMenu.autoenablesItems = false
-        let voiceNotesItem = NSMenuItem(title: "Voice notes", action: nil, keyEquivalent: "")
+        let voiceNotesItem = NSMenuItem(title: "Voice Notes", action: nil, keyEquivalent: "")
         voiceNotesItem.submenu = voiceNotesMenu
         menu.addItem(voiceNotesItem)
 
@@ -338,7 +351,7 @@ final class MenuBarController: NSObject {
     }
 
     /// Opening the devices can take a moment, and a menu that still says
-    /// "Start recording" after you pressed it reads as a press that was lost.
+    /// "Start Recording" after you pressed it reads as a press that was lost.
     func updateStarting(_ starting: Bool) {
         guard starting else { return }
         stateLabel.title = "Starting…"
@@ -350,12 +363,15 @@ final class MenuBarController: NSObject {
     /// bar shows only the mark (heavy and red while recording); the elapsed
     /// counter lives in the menu's state label. Call once a second while
     /// recording.
-    /// `title` is the meeting's, shown under the state while recording.
-    func update(recording: Bool, elapsed: String?, title: String? = nil) {
+    /// `title` is the meeting's, shown under the state while recording, and
+    /// `mic` the microphone's, over its meter.
+    func update(recording: Bool, elapsed: String?, title: String? = nil, mic: String? = nil) {
         toggleItem.isEnabled = true
         stateLabel.title = recording ? "Recording · \(elapsed ?? "0:00")" : "Idle"
         stateLabel.subtitle = recording ? title : nil
-        toggleItem.title = recording ? "Stop recording" : "Start recording"
+        toggleItem.title = recording ? "Stop Recording" : "Start Recording"
+        liveMeterItem.isHidden = !recording
+        if let mic { liveMeter.setLabel("You · \(mic)", row: 0) }
         self.recording = recording
         showState()
     }
@@ -374,8 +390,8 @@ final class MenuBarController: NSObject {
     }
 
     /// Static glyphs, no animation: the shape says the state at a glance, and
-    /// red adds to it while recording. The image is set before the tint
-    /// because assigning an image drops contentTintColor.
+    /// red adds to it while recording (`isRed`). The image is set before the
+    /// tint because assigning an image drops contentTintColor.
     private func showState() {
         let state = BrandMark.State(recording: recording, transcribing: transcribing)
         guard var image = Self.glyphs[GlyphKey(state: state, badge: badge)] else { return }
@@ -385,7 +401,15 @@ final class MenuBarController: NSObject {
         }
         statusItem.button?.image = image
         statusItem.button?.toolTip = alertText.map { "Meetfacts — \($0)" }
-        statusItem.button?.contentTintColor = recording ? .systemRed : nil
+        statusItem.button?.contentTintColor = Self.isRed(recording: recording, badge: badge) ? .systemRed : nil
+    }
+
+    /// Red means you are being recorded, so it goes the moment you are not: a
+    /// critical problem while recording shows the heavy M in the menu bar's
+    /// own colour with the filled badge. Left red, the badge was red on red
+    /// and the failure differed from a working recording by a 3.8 pt dot.
+    nonisolated static func isRed(recording: Bool, badge: BrandMark.Badge?) -> Bool {
+        recording && badge != .critical
     }
 
     private struct GlyphKey: Hashable {
@@ -429,10 +453,12 @@ final class MenuBarController: NSObject {
         return image
     }
 
-    /// Ask for calendar access as meetfacts itself, then remember it.
     /// macOS will not re-prompt once notifications are denied, so this opens
-    /// the pane rather than asking again and appearing to do nothing.
+    /// the pane rather than asking again and appearing to do nothing. Never
+    /// asked yet (the welcome window was closed before its step), the pane
+    /// has nothing to switch on, so this asks.
     @objc private func openNotificationSettings() {
+        if Notifications.neverAnswered { return Notifications.ask { _ in } }
         if let url = URL(
             string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
         {
@@ -516,7 +542,7 @@ final class MenuBarController: NSObject {
     /// Counting down to auto-stop: the seconds left, or nil to hide the row.
     func setAutoStop(_ secondsLeft: Int?) {
         keepRecordingItem.isHidden = secondsLeft == nil
-        keepRecordingItem.title = "Keep recording — stopping in \(secondsLeft ?? 0) s"
+        keepRecordingItem.title = "Keep Recording — Stopping in \(secondsLeft ?? 0) s"
     }
 
     @objc private func keepRecordingClicked() { onKeepRecording?() }
@@ -532,7 +558,6 @@ final class MenuBarController: NSObject {
     @objc private func enableCalendarClicked() {
         Task { @MainActor in
             if await CalendarLookup.requestAccess() {
-                try? Config.set("calendar_enabled", to: true)
                 calendarItem.isHidden = true
                 return
             }
@@ -559,7 +584,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func settingsClicked() {
-        SessionsWindowController.shared.show(settings: true)
+        SessionsWindowController.shared.show(settings: true, tab: SessionsWindowController.shared.settings.lastTab)
     }
 
     @objc private func quitClicked() { onQuit?() }
@@ -599,6 +624,23 @@ final class MenuBarController: NSObject {
         onSoundCheckStart?()
     }
 
+    /// The recording's own levels, at the Sound Check's rate, while the menu is
+    /// open on a recording. Reads the devices the recording already holds.
+    private func startLiveMeter() {
+        guard recording, liveMeterTimer == nil else { return }
+        liveMeter.reset()
+        let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.recording else { return }
+                let levels = self.soundCheckLevels?()
+                self.liveMeter.setLevel(levels?.mic, row: 0)
+                self.liveMeter.setLevel(levels?.system, row: 1)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        liveMeterTimer = timer
+    }
+
     private func stopSoundCheck() {
         guard let timer = soundCheckTimer else { return }
         timer.invalidate()
@@ -619,16 +661,22 @@ extension MenuBarController: NSMenuDelegate {
         }
         guard menu === statusItem.menu else { return }
         onMenuOpen?()
+        startLiveMeter()
         rebuildAudioMenus()
         refreshVoiceNotes()
         // Access can be granted or revoked in System Settings while meetfacts is
-        // running, so this is only true at the moment the menu opens.
-        calendarItem.isHidden = CalendarLookup.authorization == .fullAccess
+        // running, so this is only true at the moment the menu opens. Offered
+        // only to someone whose calendar lookup is on: anyone else would be
+        // granting access to a feature that then reads nothing.
+        calendarItem.isHidden = !Config.calendarActive() || CalendarLookup.authorization == .fullAccess
         // Asked again on every open, since this is switched in System Settings
         // rather than here. The answer arrives asynchronously, so this menu
         // shows the previous one and the next open is current — which beats
         // blocking the menu on a round trip.
         notificationsItem.isHidden = !Notifications.isBundled || Notifications.isAuthorized
+        // Not off, only never asked (the welcome window closed before its
+        // step): clicking asks, so the row says that.
+        notificationsItem.title = Notifications.neverAnswered ? "Notifications aren’t set up" : "Notifications are off"
         Notifications.refresh()
         refreshLicenceHint()
     }
@@ -637,6 +685,10 @@ extension MenuBarController: NSMenuDelegate {
     /// the submenu does.
     func menuDidClose(_ menu: NSMenu) {
         if menu === soundCheckMenu || menu === problemSoundCheckMenu { stopSoundCheck() }
+        if menu === statusItem.menu {
+            liveMeterTimer?.invalidate()
+            liveMeterTimer = nil
+        }
     }
 
     /// Say the grace window is nearly up, or say nothing. Read from the cached
@@ -703,7 +755,7 @@ extension MenuBarController: NSMenuDelegate {
         systemAudioMenu.addItem(.separator())
 
         let heading = NSMenuItem(
-            title: excluding ? "Everything except:" : "Only these:", action: nil, keyEquivalent: "")
+            title: excluding ? "Everything Except:" : "Only These:", action: nil, keyEquivalent: "")
         heading.isEnabled = false
         systemAudioMenu.addItem(heading)
 
@@ -718,7 +770,7 @@ extension MenuBarController: NSMenuDelegate {
 
         systemAudioMenu.addItem(.separator())
         let flip = NSMenuItem(
-            title: excluding ? "Switch to: only these" : "Switch to: everything except these",
+            title: excluding ? "Switch to Only These" : "Switch to Everything Except These",
             action: #selector(systemAudioModeFlipped), keyEquivalent: "")
         flip.target = self
         // Nothing chosen means nothing to invert.
@@ -729,7 +781,7 @@ extension MenuBarController: NSMenuDelegate {
     private func fillMicMenu(_ menu: NSMenu, mics: [AudioDevices.Device], configured: String?) {
         menu.removeAllItems()
         let systemDefault = NSMenuItem(
-            title: "System default", action: #selector(micPicked(_:)), keyEquivalent: "")
+            title: "System Default", action: #selector(micPicked(_:)), keyEquivalent: "")
         systemDefault.target = self
         systemDefault.representedObject = ""
         systemDefault.state = configured == nil ? .on : .off

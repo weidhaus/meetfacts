@@ -12,6 +12,7 @@ import SwiftUI
 /// Nothing here waits on the network. The pane opens on the cached
 /// entitlement and a re-check, if one is due, lands underneath it.
 struct LicencePane: View {
+    @Environment(SessionsModel.self) private var model
     @State private var entitlement: Entitlement = LicenceStore.entitlement()
     @State private var record: LicenceRecord? = LicenceStore.record()
     @State private var diagnostics: [String] = LicenceStore.diagnostics()
@@ -77,7 +78,7 @@ struct LicencePane: View {
             }
             // Free or in the trial: the key below has to come from somewhere.
             if record == nil {
-                BuyPro()
+                BuyPro(enterKey: false)
                     .padding(.top, Studio.Space.xs)
             }
         }
@@ -314,6 +315,8 @@ struct LicencePane: View {
         record = LicenceStore.record()
         entitlement = LicenceStore.entitlement()
         diagnostics = LicenceStore.diagnostics()
+        // The other panes, and the library behind, unlock or lock with it.
+        model.allowsPro = entitlement.allowsPro
     }
 
     private func remove() {

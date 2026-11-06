@@ -48,6 +48,14 @@ struct MeetingSummary: Codable, Equatable {
     /// transcript — one is a record, the other is a guess.
     var engine: String = ""
     var generatedAt: Date = Date()
+    /// How much of the meeting the engine actually read, when it read less
+    /// than all of it. Nil for a summary of the whole transcript.
+    var coverage: Coverage? = nil
+
+    struct Coverage: Codable, Equatable {
+        let coveredSeconds: Int
+        let totalSeconds: Int
+    }
 
     /// A title alone is not a summary: it is one line a model guessed, and
     /// showing a page for it would be showing nothing.
@@ -78,7 +86,10 @@ struct MeetingSummary: Codable, Equatable {
             for k in keyPoints { out += "- \(k)\n" }
             out += "\n"
         }
-        out += "---\n\n*Written by \(engine). Summaries can be wrong — transcript.md is the record.*\n"
+        out += "---\n\n"
+        // The window's words, so the file and the page cannot disagree.
+        if let coverage { out += "*\(SessionStore.coverageText(coverage)).*\n\n" }
+        out += "*Written by \(engine). Summaries can be wrong — transcript.md is the record.*\n"
         return out
     }
 
@@ -132,6 +143,9 @@ protocol SummaryEngine: Sendable {
     /// Roughly how much transcript fits in one request, in characters.
     var contextBudget: Int { get }
     func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary
+    /// Terse notes on one part of a transcript too long for one request,
+    /// for `summarize` to read in its place (`SummaryPrompt.condense`).
+    func condense(_ text: String) async throws -> String
 }
 
 enum SummaryAvailability: Equatable {
@@ -141,17 +155,35 @@ enum SummaryAvailability: Equatable {
     var isAvailable: Bool { self == .available }
 }
 
-enum SummaryError: Error, CustomStringConvertible {
+/// `errorDescription` is what the window shows: a sentence and what to do.
+/// `description` keeps the detail, for the session's log and the terminal.
+enum SummaryError: LocalizedError, CustomStringConvertible {
+    /// Already a sentence saying why, and what to do (`Summarizer.noEngine`).
     case unavailable(String)
     case badResponse(String)
+    /// oMLX answered with an error of its own, in its own words.
+    case server(String)
     /// The trial ended and there is no licence. Distinct from `unavailable`,
     /// which means something is broken — this means nothing is wrong.
     case needsPro
 
+    var errorDescription: String? {
+        switch self {
+        case .unavailable(let why): return why
+        case .badResponse:
+            return "The model’s answer couldn’t be read as a summary. Try again; if it keeps happening, "
+                + "choose another model under Settings › Summaries."
+        case .server(let message): return "oMLX couldn’t write the summary: \(message)"
+        case .needsPro: return "Summaries are part of Meetfacts Pro."
+        }
+    }
+
     var description: String {
         switch self {
-        case .unavailable(let why): return "summary engine unavailable: \(why)"
+        // Already the sentence the window shows, and complete for a log too.
+        case .unavailable(let why): return why
         case .badResponse(let why): return "could not read the model's reply: \(why)"
+        case .server(let message): return "oMLX error: \(message)"
         case .needsPro: return "summaries are a Pro feature"
         }
     }

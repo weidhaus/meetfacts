@@ -10,9 +10,24 @@ import SwiftUI
 /// rather than a demo with the lights off. And it says how to get it: a lock
 /// with no way to open it is a dead end.
 struct ProLocked: View {
-    let feature: ProFeature
+    let headline: String
+    let blurb: String
     /// What still works without it.
     var note: String?
+
+    init(feature: ProFeature, note: String? = nil) {
+        headline = "\(feature.label) \(feature.isPlural ? "are" : "is") a Pro feature"
+        blurb = feature.blurb
+        self.note = note
+    }
+
+    /// For a control that needs Pro without being a feature of its own —
+    /// Reminders gets its action items from summaries, which are.
+    init(headline: String, blurb: String, note: String? = nil) {
+        self.headline = headline
+        self.blurb = blurb
+        self.note = note
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
@@ -20,10 +35,10 @@ struct ProLocked: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Studio.textSecondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(feature.label) \(feature.isPlural ? "are" : "is") a Pro feature")
+                Text(headline)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Studio.textPrimary)
-                Text(feature.blurb)
+                Text(blurb)
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -66,16 +81,27 @@ enum Purchase {
     }
 }
 
-/// "Buy Meetfacts Pro…", and optionally the bundle with HoldFn.
+/// "Buy Meetfacts Pro…", the way in for a key already bought, and
+/// optionally the bundle with HoldFn.
 struct BuyPro: View {
     /// The bundle offer is for the licence pane, where the buying decision
     /// is made; repeating it under every lock is a sales page.
     var bundle = true
+    /// Off in the licence pane, where the key field is right there. Under a
+    /// lock, someone who has already paid needs a way past it that is not
+    /// paying again.
+    var enterKey = true
 
     var body: some View {
         HStack(spacing: Studio.Space.m) {
             Button("Buy Meetfacts Pro…") { NSWorkspace.shared.open(Purchase.url(Purchase.pro)) }
                 .help("Opens Polar’s checkout in your browser")
+            if enterKey {
+                Button("Enter Licence Key…") {
+                    SessionsWindowController.shared.show(settings: true, tab: .licence)
+                }
+                .help("Settings › Licence")
+            }
             if bundle {
                 Button("Bundle with HoldFn…") { NSWorkspace.shared.open(Purchase.url(Purchase.bundle)) }
                     .buttonStyle(.link)

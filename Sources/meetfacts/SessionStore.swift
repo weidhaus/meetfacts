@@ -70,6 +70,56 @@ struct Session: Identifiable, Equatable {
 
     /// Names worth offering when labelling this session's speakers.
     var speakerCandidates: [String] { meeting?.speakerCandidates ?? [] }
+
+    /// True when the title is only the date it was recorded.
+    var isTitledByDate: Bool { name == nil && meetingName == nil && date != nil }
+
+    /// The line under the document title: date, length, organizer.
+    ///
+    /// A session with no name is titled by its date already, so the line
+    /// gives the weekday instead of saying the date a second time.
+    var detailSubtitle: String {
+        var parts: [String] = []
+        if let date {
+            parts.append(
+                isTitledByDate
+                    ? date.formatted(.dateTime.weekday(.wide))
+                    : date.formatted(date: .abbreviated, time: .shortened))
+        }
+        if let d = duration { parts.append(Format.duration(d)) }
+        if let organizer = meeting?.organizer, !organizer.isEmpty { parts.append(organizer) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The sidebar row's second line. What the app is doing with the session
+    /// wins over what the files say: a recording in progress has no duration
+    /// and no transcript yet, and "not transcribed" would be wrong.
+    func rowSubtitle(activity: SessionActivity) -> String {
+        var parts: [String] = []
+        if let d = duration { parts.append(Format.duration(d)) }
+        if let busy = activity.rowLabel {
+            parts.append(busy)
+        } else if !hasTranscript {
+            parts.append("not transcribed")
+        }
+        if parts.isEmpty, let date {
+            parts.append(date.formatted(date: .omitted, time: .shortened))
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+extension SessionActivity {
+    /// The word the sidebar shows while the app is busy with a session.
+    var rowLabel: String? {
+        switch self {
+        case .idle: return nil
+        case .recording: return "Recording…"
+        case .queued: return "Queued"
+        case .transcribing: return "Transcribing…"
+        case .summarizing: return "Summarizing…"
+        }
+    }
 }
 
 /// A run of consecutive lines from one speaker.
@@ -393,6 +443,54 @@ enum SessionStore {
             + " Try again; if it keeps failing, check that the session’s folder still exists."
     }
 
+    /// The paragraph ⌘E corrects when the pointer is not on one.
+    ///
+    /// A paragraph with keyboard focus, then the one under the pointer, then
+    /// the current search match. Failing those, the one being played — but
+    /// only once something has played; a player parked at 0:00 says nothing
+    /// about where you are reading — and otherwise the first one on screen.
+    static func paragraphToEdit(
+        in blocks: [TranscriptBlock], focused: Int?, hovered: Int?, match: Int?,
+        playheadMs: Int?, visible: Set<Int>
+    ) -> Int? {
+        if let id = focused ?? hovered ?? match { return id }
+        if let playheadMs, let playing = blocks.last(where: { $0.startMs <= playheadMs }) {
+            return playing.id
+        }
+        return blocks.first { visible.contains($0.id) }?.id ?? blocks.first?.id
+    }
+
+    /// "Covers the first 9 of 47 min", under the summary pill when the
+    /// engine read only part of the meeting. Rounded down, so it never
+    /// claims more than was read.
+    static func coverageText(_ coverage: MeetingSummary.Coverage) -> String {
+        let total = max(1, Int((Double(coverage.totalSeconds) / 60).rounded()))
+        let covered = coverage.coveredSeconds / 60
+        guard covered > 0 else { return "Covers less than the first minute of \(total) min" }
+        return "Covers the first \(min(covered, total)) of \(total) min"
+    }
+
+    /// A summary that did not get written, as a sentence that says what to
+    /// do. Never the error's debug text.
+    static func summaryFailure(_ error: Error) -> String {
+        switch error as? SummaryError {
+        case .needsPro?:
+            return "Summaries are part of Meetfacts Pro, so nothing was written."
+        case .unavailable(let why)? where !why.isEmpty:
+            // Already sentences, one per line, naming each model and why it
+            // could not run (`Summarizer.noEngine`). The reason is the useful
+            // part; the banner wants it as one paragraph.
+            return why.split(separator: "\n").joined(separator: " ")
+        case .badResponse?:
+            return "The model’s reply could not be read, so the summary was not written. "
+                + "Try again; another model in Settings › Summaries may do better."
+        default:
+            if let said = (error as? LocalizedError)?.errorDescription, !said.isEmpty { return said }
+            return "The summary could not be written. The transcript and any earlier summary "
+                + "are unchanged; try again."
+        }
+    }
+
     /// Distinct speakers in reading order, for the bar above the transcript.
     static func speakerOrder(in blocks: [TranscriptBlock]) -> [String] {
         var seen: Set<String> = []
@@ -509,6 +607,38 @@ enum SessionStore {
             let log = try? String(
                 contentsOf: dir.appendingPathComponent("transcribe.log"), encoding: .utf8)
             return log?.split(whereSeparator: \.isNewline).last.map(String.init)
+        }
+
+        /// What the empty transcript pane says: the app's own answer about
+        /// the session first, the files on disk only for what the app is not
+        /// doing. `activity` is nil when there is no app behind the window
+        /// (`meetfacts sessions`), and then nothing is queued or running.
+        enum Shown: Equatable {
+            case recording, queued, transcribing, off, modelsMissing, failed
+            /// Idle, nothing failed, and not in the queue: it needs a push.
+            case notQueued
+            /// No app to ask: it is transcribed the next time Meetfacts runs.
+            case waitingForApp
+        }
+
+        static func shown(activity: SessionActivity?, reason: NoTranscript, retried: Bool = false)
+            -> Shown
+        {
+            switch activity {
+            case .recording?: return .recording
+            case .transcribing?, .summarizing?: return .transcribing
+            default: break
+            }
+            // Ahead of the queue: a queued recording with no models, or with
+            // transcription off, is not going anywhere until that is fixed.
+            switch reason {
+            case .off: return .off
+            case .modelsMissing: return .modelsMissing
+            default: break
+            }
+            if activity == .queued || retried { return .queued }
+            if reason == .failed { return .failed }
+            return activity == nil ? .waitingForApp : .notQueued
         }
 
         static func reason(in dir: URL) -> NoTranscript {

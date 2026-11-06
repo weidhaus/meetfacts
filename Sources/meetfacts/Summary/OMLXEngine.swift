@@ -161,7 +161,7 @@ struct OMLXEngine: SummaryEngine {
     /// Why oMLX cannot answer. Kept apart from "not running", because the
     /// three have completely different remedies and reporting all of them as
     /// silence sends people to reinstall a server that was already up.
-    enum Trouble: Error, Equatable {
+    enum Trouble: LocalizedError, Equatable {
         case unreachable
         case needsKey
         case insecureTransport
@@ -170,6 +170,22 @@ struct OMLXEngine: SummaryEngine {
         /// else is a wrong address, not a server that is down, and the two
         /// have nothing in common to do about them.
         case redirected(to: String?)
+
+        /// What the window says when a summary stops on one of these.
+        var errorDescription: String? {
+            switch self {
+            case .unreachable: return "oMLX isn’t answering. Check it’s running."
+            case .needsKey:
+                return "oMLX needs an API key. Paste one under Settings › Summaries, or turn off the key "
+                    + "check for this Mac in oMLX’s dashboard."
+            case .insecureTransport:
+                return "Meetfacts won’t send a transcript over plain HTTP to another Mac. Use an https:// "
+                    + "address, or allow plain HTTP for it under Settings › Summaries."
+            case .redirected:
+                return "The oMLX address points somewhere else, and Meetfacts doesn’t follow it. "
+                    + "Point the setting at oMLX itself, under Settings › Summaries."
+            }
+        }
     }
 
     /// What a status code means for an oMLX request. Shared by both request
@@ -199,17 +215,17 @@ struct OMLXEngine: SummaryEngine {
             served = try await models()
         } catch Trouble.insecureTransport {
             return .unavailable(
-                "\(host.host() ?? "that server") is an http:// address on another machine — use https://, "
-                    + "or allow plain HTTP for it in Settings → Model")
+                "\(host.host() ?? "That server") is an http:// address on another Mac — use https://, "
+                    + "or allow plain HTTP for it under Settings › Summaries")
         } catch Trouble.redirected(let elsewhere) {
             return .unavailable(
-                "\(host.host() ?? "that server") answered with a redirect"
+                "\(host.host() ?? "That server") answered with a redirect"
                     + (elsewhere.map { " to \($0)" } ?? "")
                     + " — Meetfacts does not follow one, because the address it names was never "
                     + "checked; point the setting at oMLX itself")
         } catch Trouble.needsKey {
             return .unavailable(
-                "oMLX needs an API key — paste one in Settings, or turn off the key check for localhost in its dashboard")
+                "oMLX needs an API key — paste one under Settings › Summaries, or turn off the key check for this Mac in its dashboard")
         } catch {
             return .unavailable("oMLX is not running on this Mac")
         }
@@ -336,7 +352,7 @@ struct OMLXEngine: SummaryEngine {
             // half and is worth showing rather than a status code.
             let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
                 .flatMap { ($0?["error"] as? [String: Any])?["message"] as? String }
-            throw SummaryError.badResponse(detail ?? "oMLX returned \(http.statusCode)")
+            throw SummaryError.server(detail ?? "it answered HTTP \(http.statusCode)")
         }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let choices = object["choices"] as? [[String: Any]],

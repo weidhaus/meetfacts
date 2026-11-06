@@ -111,7 +111,8 @@ enum Notifications {
         return current == .authorized || current == .provisional
     }
 
-    /// When `prepare()` asked, in uptime seconds.
+    /// When the question was last put, or launch when launch left it to the
+    /// welcome window, in uptime seconds: `undecidedLimit` runs from here.
     nonisolated(unsafe) private static var askedAt: TimeInterval?
     /// How long an unanswered question holds alerts back. Someone who never
     /// answers it must still hear of a dead microphone, by push if nothing else.
@@ -119,13 +120,22 @@ enum Notifications {
 
     /// macOS has not asked yet, or the question is still on screen. A post now
     /// is silently dropped, so problems wait for the answer (`Health`) — for
-    /// `undecidedLimit` at most. The bare binary never gets asked; it posts
-    /// through AppleScript instead.
+    /// `undecidedLimit` at most, from launch or from the question, whichever
+    /// came last. The bare binary never gets asked; it posts through
+    /// AppleScript instead.
     static var isUndecided: Bool {
         lock.lock()
         defer { lock.unlock() }
         guard isBundled, current == .notDetermined else { return false }
         return askedAt.map { ProcessInfo.processInfo.systemUptime - $0 < undecidedLimit } ?? true
+    }
+
+    /// Nobody has answered yet: there is nothing in System Settings to switch
+    /// on, so the fix is to ask.
+    static var neverAnswered: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isBundled && current == .notDetermined
     }
 
     private static func setStatus(_ value: UNAuthorizationStatus) {
@@ -136,14 +146,15 @@ enum Notifications {
         if decided { DispatchQueue.main.async { onDecided?() } }
     }
 
-    /// Ask once, at startup, and say what happened.
+    /// Set up at startup, and ask then unless `ask` is false — while the
+    /// welcome window is still to come, which asks at its own step.
     ///
     /// The old code requested authorization inside every post, on a background
     /// thread, and quietly fell back to AppleScript whenever the answer was
     /// anything but yes. An unanswered request is not a denial — but it took
     /// the same branch, so every notification came out wearing Script Editor's
     /// icon and nothing ever said why.
-    static func prepare() {
+    static func prepare(ask: Bool = true) {
         guard isBundled else {
             FileHandle.standardError.write(Data(
                 "notifications: running outside the app bundle — alerts will use the generic script icon\n"
@@ -156,25 +167,56 @@ enum Notifications {
         // it did here, because this used to be called on the line above
         // NSApplication.run().
         DispatchQueue.main.async {
-            lock.lock()
-            askedAt = ProcessInfo.processInfo.systemUptime
-            lock.unlock()
             let center = UNUserNotificationCenter.current()
             center.delegate = presenter
             registerCategories(on: center)
-            center.requestAuthorization(options: [.alert, .sound]) { ok, error in
-                // The answer itself, not `ok`: a failed request is not a denial.
+            if ask {
+                request(nil)
+            } else {
+                // Not asked, but the clock still starts: alerts must not wait
+                // forever on a question that is never put.
+                lock.lock()
+                askedAt = ProcessInfo.processInfo.systemUptime
+                lock.unlock()
                 refresh()
-                if let error {
+            }
+        }
+    }
+
+    /// Ask macOS for permission now — from onboarding, in context. Calls back
+    /// on the main queue with whether alerts may show. Answers at once, with
+    /// no prompt, once the question has been answered before.
+    static func ask(_ done: @escaping @MainActor (Bool) -> Void) {
+        guard isBundled else {
+            return DispatchQueue.main.async { MainActor.assumeIsolated { done(false) } }
+        }
+        DispatchQueue.main.async {
+            UNUserNotificationCenter.current().delegate = presenter
+            request { ok in DispatchQueue.main.async { MainActor.assumeIsolated { done(ok) } } }
+        }
+    }
+
+    /// The one request, and what it said.
+    private static func request(_ answered: (@Sendable (Bool) -> Void)?) {
+        lock.lock()
+        askedAt = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, error in
+            if let error {
+                // A failed request is not a denial: read what the system holds.
+                refresh()
+                FileHandle.standardError.write(Data(
+                    "notifications: authorization failed — \(error.localizedDescription)\n".utf8))
+            } else {
+                // Now, not on the next refresh, so the menu and the alerts
+                // held for this answer see it straight away.
+                setStatus(ok ? .authorized : .denied)
+                if !ok {
                     FileHandle.standardError.write(Data(
-                        "notifications: authorization failed — \(error.localizedDescription)\n"
-                            .utf8))
-                } else if !ok {
-                    FileHandle.standardError.write(Data(
-                        "notifications: not allowed — System Settings → Notifications → meetfacts\n".utf8
-                    ))
+                        "notifications: not allowed — System Settings › Notifications › Meetfacts\n".utf8))
                 }
             }
+            answered?(ok)
         }
     }
 

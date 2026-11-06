@@ -19,7 +19,7 @@ final class SystemAudioRecorder {
         var description: String {
             switch self {
             case .tapCreationFailed(let s):
-                return "process tap creation failed (OSStatus \(s)) — check System Settings → Privacy & Security → Screen & System Audio Recording"
+                return "process tap creation failed (OSStatus \(s)) — check System Settings › Privacy & Security › Screen & System Audio Recording"
             case .tapFormatUnreadable(let s): return "couldn't read tap stream format (OSStatus \(s))"
             case .aggregateCreationFailed(let s): return "aggregate device creation failed (OSStatus \(s))"
             case .ioProcCreationFailed(let s): return "IO proc creation failed (OSStatus \(s))"
