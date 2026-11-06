@@ -17,6 +17,7 @@ struct OnboardingView: View {
 
     private var installer: ModelInstaller { .shared }
     @State private var asking = false
+    @State private var askedForNotifications = false
     /// Internal so a preview can open on the failed state.
     @State var systemAudioProblem: String?
     /// The closing Sound Check: owned here so it stops when the window does.
@@ -229,6 +230,9 @@ struct OnboardingView: View {
         case .microphone where micDenied: return "Continue Without Microphone"
         case .systemAudio where systemAudioProblem != nil: return "Continue Without System Audio"
         case .models where !modelsInstalled: return downloading ? "Continue While It Downloads" : "Not Now"
+        // Always a way on: macOS may never show its prompt (asked before,
+        // or Focus holding it back), and the answer is not needed to continue.
+        case .notifications: return "Not Now"
         case .tryIt where check.phase == .idle: return "Skip the Test"
         case .tryIt where check.phase == .done: return "Test Again"
         default: return nil
@@ -254,11 +258,20 @@ struct OnboardingView: View {
             advance()
         case .notifications:
             // Asked here, where what they are for has just been said, rather
-            // than at launch before anything has happened.
+            // than at launch before anything has happened. Pressed again
+            // after the wait below, it moves on without asking twice.
+            guard !askedForNotifications else { return advance() }
+            askedForNotifications = true
             asking = true
             Notifications.ask { _ in
+                guard page == .notifications else { return }
                 asking = false
                 advance()
+            }
+            // Whatever macOS does, Continue works again after a few seconds.
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                if page == .notifications { asking = false }
             }
         case .tryIt:
             if check.phase == .done { finish() } else { check.start() }
