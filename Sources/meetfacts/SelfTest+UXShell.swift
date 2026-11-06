@@ -24,6 +24,13 @@ extension SelfTest {
         startErrors(c)
         alertGlyph(c)
         try consentSwitch(c)
+        activity(c)
+        try coverage(c)
+        oneSideMissing(c)
+        try autoStopSwitch(c)
+        badgeTint(c)
+        try proGates(c)
+        summaryWords(c)
     }
 
     /// The policy holdfn shares: alert when raised unless deferred, then once
@@ -267,7 +274,18 @@ extension SelfTest {
 
     /// Consent is opt-in: off with nothing stored, on only for `consent_enabled`.
     private func consentSwitch(_ c: Checks) throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-consent-\(UUID().uuidString)")
+        try withScratchConfig {
+            c.expect(Consent.isEnabled, false, "consent: off when nothing is stored")
+            try Config.set("consent_enabled", to: true)
+            c.expect(Consent.isEnabled, true, "consent: on once Settings stores consent_enabled")
+            try Config.set("consent_enabled", to: false)
+            c.expect(Consent.isEnabled, false, "consent: and off again, without a restart")
+        }
+    }
+
+    /// Settings in a disposable file, never the real one.
+    private func withScratchConfig(_ body: () throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-config-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let previous = ProcessInfo.processInfo.environment["MEETFACTS_CONFIG"]
         setenv("MEETFACTS_CONFIG", dir.appendingPathComponent("config.json").path, 1)
@@ -275,10 +293,154 @@ extension SelfTest {
             if let previous { setenv("MEETFACTS_CONFIG", previous, 1) } else { unsetenv("MEETFACTS_CONFIG") }
             try? FileManager.default.removeItem(at: dir)
         }
-        c.expect(Consent.isEnabled, false, "consent: off when nothing is stored")
-        try Config.set("consent_enabled", to: true)
-        c.expect(Consent.isEnabled, true, "consent: on once Settings stores consent_enabled")
-        try Config.set("consent_enabled", to: false)
-        c.expect(Consent.isEnabled, false, "consent: and off again, without a restart")
+        try body()
+    }
+
+    /// What the window is told about each session: recording wins, then the
+    /// queue's own answer, whatever spelling of the folder it is asked with.
+    private func activity(_ c: Checks) {
+        let root = URL(fileURLWithPath: "/tmp/recordings", isDirectory: true)
+        let now = root.appendingPathComponent("2026.11.06-0900"), next = root.appendingPathComponent("2026.11.06-1000")
+        let later = root.appendingPathComponent("2026.11.06-1100"), live = root.appendingPathComponent("2026.11.06-1200")
+        var jobs = TranscriptionCoordinator.activity(queued: [next, later], current: now, summarizing: false)
+        func ask(_ dir: URL) -> SessionActivity { AppController.activity(of: dir, recording: live, jobs: jobs) }
+        c.expect([now, next, later, live].map(ask), [.transcribing, .queued, .queued, .recording],
+                 "activity: the job transcribing, the rest queued, the live one recording")
+        c.expect(ask(URL(fileURLWithPath: "/tmp/recordings/2026.11.06-1000/")), .queued,
+                 "activity: a folder asked for with a trailing slash is the same session")
+        c.expect(ask(root.appendingPathComponent("2026.11.05-0900")), .idle, "activity: anything else is idle")
+        jobs = TranscriptionCoordinator.activity(queued: [], current: now, summarizing: true)
+        c.expect(ask(now), .summarizing, "activity: a transcript being summarized says so")
+        c.expect(AppController.activity(of: now, recording: now, jobs: jobs), .recording,
+                 "activity: recording outranks the queue")
+        c.expect(TranscriptionCoordinator.activity(queued: [], current: nil, summarizing: false).isEmpty, true,
+                 "activity: an empty queue says nothing")
+    }
+
+    /// A transcript that does not fit is condensed for every engine, not cut
+    /// to its opening; only when condensing stops shrinking is the start read
+    /// verbatim, and the summary then says exactly how much of the meeting.
+    private func coverage(_ c: Checks) throws {
+        struct Scripted: SummaryEngine {
+            let shrinks: Bool
+            var name: String { "scripted" }
+            var contextBudget: Int { 2_000 }
+            func availability() async -> SummaryAvailability { .available }
+            func condense(_ text: String) async throws -> String {
+                shrinks ? "NOTE \(text.count)" : text + text
+            }
+            func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary {
+                var summary = MeetingSummary(overview: text)
+                summary.title = "Budget review"
+                return summary
+            }
+        }
+        func transcript(_ count: Int) -> Transcript {
+            Transcript(engine: "test", model: "test", created_at: "", segments: (0..<count).map {
+                .init(speaker: $0 % 2 == 0 ? "me" : "them", start_ms: $0 * 10_000, end_ms: $0 * 10_000 + 8_000,
+                      text: "Line \($0) of the meeting, said at some length to fill the window.")
+            })
+        }
+        func run(_ shrinks: Bool, _ count: Int) throws -> MeetingSummary {
+            let long = transcript(count)
+            return try runBlocking {
+                try await Summarizer.summarize(long, title: "t", context: nil, engine: Scripted(shrinks: shrinks))
+            }
+        }
+        let condensed = try run(true, 300)
+        c.expect(condensed.coverage, nil, "coverage: a condensed transcript covers the whole meeting")
+        c.expect(condensed.overview.hasPrefix("NOTE") && condensed.overview.count <= 2_000, true,
+                 "coverage: and the engine read the notes, within its window — not the opening")
+        let short = try run(true, 5)
+        c.expect(short.coverage == nil && !short.overview.contains("NOTE"), true,
+                 "coverage: a transcript that fits is read whole, uncondensed")
+        let cut = try run(false, 300)
+        let covered = cut.coverage?.coveredSeconds ?? 0
+        c.expect(cut.coverage?.totalSeconds, 2_998, "coverage: condensing that stops shrinking names the meeting's length")
+        c.expect(cut.overview.count <= 2_000 && !cut.overview.contains("NOTE"), true,
+                 "coverage: and reads the opening verbatim, within the window")
+        c.expect([cut, condensed].map { $0.rendered(title: "t").contains("*Covers the first 4 of 50 min of the meeting.*") },
+                 [true, false], "coverage: summary.md says so too, and only for a partial summary")
+        let turns = (covered - 8) / 10 + 1
+        c.expect(covered > 0 && (covered - 8) % 10 == 0 && transcript(turns + 1).rendered(title: "t").count > 2_000, true,
+                 "coverage: up to the last whole turn that fits, and not one more (\(covered) of 2998 s)")
+        c.expect(Summarizer.head(of: transcript(0), title: "t", fitting: 10).coverage,
+                 .init(coveredSeconds: 0, totalSeconds: 0), "coverage: an empty transcript covers nothing, without failing")
+    }
+
+    /// One side missing: a call is on and a track carries only digital silence.
+    private func oneSideMissing(_ c: Checks) {
+        c.expect(OneSideMissing.them(callActive: true, silentFor: 61, stalled: 0), true,
+                 "one side: a call on, a minute of nothing from them — say so")
+        c.expect(OneSideMissing.them(callActive: true, silentFor: 59, stalled: 0), false, "one side: not before the minute")
+        c.expect(OneSideMissing.them(callActive: false, silentFor: 3_600, stalled: 0), false,
+                 "one side: no call app on the mic — a meeting in the room has no other side to miss")
+        c.expect(OneSideMissing.them(callActive: true, silentFor: 600, stalled: 10), false,
+                 "one side: a stalled tap is rec.system.stopped's, not a second alarm")
+        c.expect(OneSideMissing.you(silentFor: 61, heardBefore: true, stalled: 0), true,
+                 "one side: you, silent a minute while a call is on — said, and sooner (30 s once heard)")
+        c.expect([9, 10, 29, 30].map { OneSideMissing.you(silentFor: $0, heardBefore: $0 < 20 ? false : true, stalled: 0) },
+                 [false, true, false, true], "one side: you — 10 s before any signal, 30 s after")
+        c.expect(OneSideMissing.you(silentFor: 61, heardBefore: true, stalled: 5), false,
+                 "one side: a stalled mic is rec.mic.stopped's")
+    }
+
+    /// `auto_stop` off: no question, and one already out is taken back.
+    private func autoStopSwitch(_ c: Checks) throws {
+        var off = AutoStop.Facts(now: 10_000, lastSound: 0, callAppCapturing: false, micFault: false)
+        off.enabled = false
+        c.expect(AutoStop.decide(off), .wait, "auto_stop off: an hour of quiet asks nothing")
+        off.promptedAt = 10_000 - 59
+        c.expect(AutoStop.decide(off), .withdraw, "auto_stop off: a countdown already running is taken back")
+        off.promptedAt = 10_000 - 600
+        c.expect(AutoStop.decide(off), .withdraw, "auto_stop off: and never stops the recording")
+        try withScratchConfig {
+            c.expect(Config.autoStopEnabled(), true, "auto_stop: on when nothing is stored")
+            try Config.set("auto_stop", to: false)
+            c.expect(Config.autoStopEnabled(), false, "auto_stop: off once Settings stores it, read live")
+        }
+    }
+
+    /// Red means you are being recorded: a critical problem while recording
+    /// takes it away, so the failing glyph is not red on red.
+    private func badgeTint(_ c: Checks) {
+        let cases: [(Bool, BrandMark.Badge?)] = [(true, nil), (true, .warning), (true, .critical), (false, nil), (false, .critical)]
+        c.expect(cases.map { MenuBarController.isRed(recording: $0.0, badge: $0.1) }, [true, true, false, false, false],
+                 "badge: red while recording, but not while you are not being recorded")
+    }
+
+    /// Each Pro feature runs only switched on and with Pro, and the licence is
+    /// not read for a switch that is off.
+    private func proGates(_ c: Checks) throws {
+        try withScratchConfig {
+            try Config.set("summary_enabled", to: true)
+            c.expect(ProFeature.autoSummary.isActive(allowsPro: false), false,
+                     "pro: “Summarize automatically” on, free — does not run")
+            c.expect(ProFeature.autoSummary.isActive(allowsPro: true), true, "pro: on, with Pro — runs")
+            c.expect(ProFeature.autoName.isActive(allowsPro: false), false, "pro: automatic naming, free — does not run")
+            var read = false
+            c.expect(ProFeature.calendar.isActive(allowsPro: { read = true; return true }()), false,
+                     "pro: the calendar switched off — off")
+            c.expect(read, false, "pro: and the licence is not read for it")
+            // Never the live licence here: reading it can block on the keychain.
+            try Config.set("calendar_enabled", to: true)
+            c.expect([false, true].map { ProFeature.calendar.isActive(allowsPro: $0) }, [false, true],
+                     "pro: the calendar (and the menu’s Enable Calendar Access…) only with the switch on and Pro")
+        }
+    }
+
+    /// What the window shows when a summary cannot be made: sentences and a
+    /// place in Settings, never a command line or a parser's complaint.
+    private func summaryWords(_ c: Checks) {
+        let errors: [Error] = [SummaryError.badResponse("no JSON object in the reply"), SummaryError.needsPro,
+                               SummaryError.server("model not loaded"), OMLXEngine.Trouble.needsKey,
+                               OMLXEngine.Trouble.insecureTransport]
+        let raw = errors.map(\.localizedDescription).filter { $0.contains("JSON") || $0.contains("error ") || $0.contains("Trouble") }
+        c.expect(raw, [], "summary errors: a sentence each, no internals")
+        c.expect(SummaryError.needsPro.localizedDescription, "Summaries are part of Meetfacts Pro.", "summary errors: Pro, plainly")
+        let none = Summarizer.noEngine([.init(engine: "Apple on-device model", reason: "Apple Intelligence is off")])
+        c.expect(["meetfacts summarize", "sessions window", "`"].filter(none.contains), [],
+                 "summary plan: no command line, no “sessions window”")
+        c.expect(none.contains("Settings › Summaries"), true, "summary plan: it names where to fix it")
     }
 }
