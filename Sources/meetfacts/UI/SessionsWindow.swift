@@ -61,6 +61,15 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         onClose?()
     }
 
+    /// Whether the library is open and not in the Dock, which is when the
+    /// app's activity changes are worth re-reading the sessions for.
+    var isOnScreen: Bool { window?.isVisible ?? false }
+
+    /// Changes while it was in the Dock were not read; read them now.
+    func windowDidDeminiaturize(_ notification: Notification) {
+        model.reload()
+    }
+
     /// A licence activated in Settings unlocks the summary behind it the
     /// moment the library is in front again.
     func windowDidBecomeKey(_ notification: Notification) {
@@ -487,11 +496,15 @@ final class SessionsModel {
     init() {
         // A recording that stops, a transcript that lands, a summary that is
         // written: each re-reads the list, so the pane that was waiting for
-        // it fills in without the window being reopened.
+        // it fills in without the window being reopened. Only while the
+        // window is on screen; opening it, or bringing it back from the
+        // Dock, re-reads anyway.
         NotificationCenter.default.addObserver(
             forName: .sessionActivityChanged, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reload() }
+            MainActor.assumeIsolated {
+                if SessionsWindowController.shared.isOnScreen { self?.reload() }
+            }
         }
     }
 
@@ -2317,6 +2330,17 @@ private struct SummaryPane: View {
     /// Each speaker's colour in this session's transcript, so an action
     /// item's owner wears the colour they speak in.
     @State private var slots: [String: Int] = [:]
+    /// summary.json and transcript.json as last read, by modification date.
+    /// `reloads` moves on every activity change in the app, most of which
+    /// touch neither file, and a long transcript is not free to parse.
+    @State private var readStamps: [Date?] = []
+
+    private static func stamps(_ dir: URL) -> [Date?] {
+        ["summary.json", "transcript.json"].map {
+            (try? dir.appendingPathComponent($0).resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate
+        }
+    }
 
     /// The app is writing this summary itself (automatic summaries).
     private var summarizingElsewhere: Bool {
@@ -2365,7 +2389,7 @@ private struct SummaryPane: View {
         // Summarized while the window was closed, or just now by the app:
         // the list is re-read either way.
         .onChange(of: session.hasSummary) { reread() }
-        .onChange(of: model.reloads) { if !generating { reread() } }
+        .onChange(of: model.reloads) { if !generating, Self.stamps(session.dir) != readStamps { reread() } }
         .confirmationDialog(
             "Summarize this meeting again?",
             isPresented: $regenerating, titleVisibility: .visible
@@ -2412,6 +2436,7 @@ private struct SummaryPane: View {
     }
 
     private func reread() {
+        readStamps = Self.stamps(session.dir)
         summary = SessionStore.summary(in: session.dir)
         let blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
         slots = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks))
