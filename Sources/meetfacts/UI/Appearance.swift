@@ -50,6 +50,16 @@ enum SpeakerPalette {
         return out
     }
 
+    /// An action item's owner, in the colour that person has in the same
+    /// session's transcript: one mapping per session, so "Ada" on the
+    /// summary page is the Ada of the transcript. Matched loosely because a
+    /// model writes "Me" or "ada"; a name that never spoke stays neutral.
+    static func slot(forOwner owner: String, in slots: [String: Int]) -> Int? {
+        if let exact = slots[owner] { return exact }
+        let wanted = owner.trimmingCharacters(in: .whitespaces).lowercased()
+        return slots.first { $0.key.lowercased() == wanted }?.value
+    }
+
     static func pair(_ slot: Int?) -> Pair {
         slot.map { pairs[$0 % pairs.count] } ?? neutral
     }
@@ -91,7 +101,42 @@ struct SpeakerAvatar: View {
             .foregroundStyle(SpeakerPalette.ink(slot))
             .frame(width: size, height: size)
             .background(SpeakerPalette.tint(slot), in: Circle())
-            .accessibilityLabel(name)
+            // Always drawn beside the name, so VoiceOver reading the
+            // initials too said every name twice.
+            .accessibilityHidden(true)
+    }
+}
+
+/// Room around the reading surface, from the window's width (art
+/// direction §4): 16 pt at the minimum window, 24 by default, and on a
+/// wide window more room and the 28 pt title.
+struct ReadingLayout: Equatable {
+    var padding: CGFloat
+    var titleSize: CGFloat
+
+    static let regular = ReadingLayout(padding: Studio.Space.xl, titleSize: 24)
+
+    static func forWindow(width: CGFloat) -> ReadingLayout {
+        if width >= 1280 { return ReadingLayout(padding: Studio.Space.xxl, titleSize: 28) }
+        if width < 880 { return ReadingLayout(padding: Studio.Space.l, titleSize: 24) }
+        return .regular
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var readingLayout = ReadingLayout.regular
+}
+
+/// A horizontal rule: decorative at ordinary contrast, the control-border
+/// ink with Increase Contrast on, where faint lines are the first to go.
+struct Rule: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Rectangle()
+            .fill(contrast == .increased ? Studio.controlBorder : Studio.lineSubtle)
+            .frame(height: 1)
+            .accessibilityHidden(true)
     }
 }
 

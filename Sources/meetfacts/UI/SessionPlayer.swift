@@ -192,6 +192,7 @@ struct PlayerBar: View {
     @ObservedObject var player: SessionPlayer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.readingLayout) private var layout
 
     /// Non-nil while the scrubber is being dragged. The player is left alone
     /// until the drag ends: seeking on every frame restarts both tracks
@@ -233,13 +234,13 @@ struct PlayerBar: View {
                 radius: colorScheme == .dark ? 10 : 12, y: 3)
             .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.horizontal, Studio.Space.xl)
+            .padding(.horizontal, layout.padding)
             .padding(.bottom, Studio.Space.m)
     }
 
     private var transport: some View {
         HStack(spacing: Studio.Space.xs) {
-            button("gobackward.15", "Back 15 seconds") { player.skip(-15) }
+            button("gobackward.15", "Back 15 seconds", key: "⌘←") { player.skip(-15) }
             Button { player.toggle() } label: {
                 Image(systemName: player.playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 15))
@@ -248,13 +249,13 @@ struct PlayerBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(player.playing ? "Pause (Space)" : "Play (Space)")
+            .help(player.playing ? "Pause (Space in the transcript)" : "Play (Space in the transcript)")
             .accessibilityLabel(player.playing ? "Pause" : "Play")
-            button("goforward.15", "Forward 15 seconds") { player.skip(15) }
+            button("goforward.15", "Forward 15 seconds", key: "⌘→") { player.skip(15) }
         }
     }
 
-    private func button(_ symbol: String, _ label: String, action: @escaping () -> Void)
+    private func button(_ symbol: String, _ label: String, key: String, action: @escaping () -> Void)
         -> some View
     {
         Button(action: action) {
@@ -265,7 +266,7 @@ struct PlayerBar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(label)
+        .help("\(label) (\(key))")
         .accessibilityLabel(label)
     }
 
@@ -301,9 +302,11 @@ struct PlayerBar: View {
             .frame(width: 46, alignment: .trailing)
     }
 
+    /// The two tracks, in the transcript's own words: the microphone is
+    /// "me" there and the call is "them", so the player says the same.
     private var tracks: some View {
         HStack(spacing: Studio.Space.xs) {
-            track("You", on: $player.youOn)
+            track("Me", on: $player.youOn)
             track("Them", on: $player.themOn)
         }
     }
@@ -317,13 +320,14 @@ struct PlayerBar: View {
                 .padding(.vertical, 3)
                 .background(
                     on.wrappedValue ? Studio.accentInk.opacity(0.12) : .clear, in: Capsule())
+                // Muted is an outline in the full control ink: 4.5:1 on the
+                // raised strip in light, 4.1:1 in dark. At 60% it was 2.2:1.
                 .overlay(
-                    Capsule().stroke(
-                        on.wrappedValue ? .clear : Studio.controlBorder.opacity(0.6), lineWidth: 1))
+                    Capsule().strokeBorder(on.wrappedValue ? .clear : Studio.controlBorder, lineWidth: 1))
                 .animation(Motion.spring(reduceMotion), value: on.wrappedValue)
         }
         .buttonStyle(.plain)
-        .help(on.wrappedValue ? "Mute the \(name.lowercased()) track" : "Play the \(name.lowercased()) track")
+        .help(on.wrappedValue ? "Mute \(name) (Controls › Mute \(name))" : "Unmute \(name)")
         .accessibilityLabel("\(name) track")
         .accessibilityValue(on.wrappedValue ? "on" : "muted")
     }
