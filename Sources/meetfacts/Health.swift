@@ -140,12 +140,16 @@ final class Health {
 
     /// On the minute timer and when a deferral ends: alert what was held back
     /// and is still here, and a quiet return that has outlasted a flap.
+    /// `onChange` when it alerts: VoiceOver hears what was alerted (`MenuAnnouncer`).
     func releaseDeferred() {
         let at = now()
+        var released = false
         for i in problems.indices where !problems[i].announced && !deferring(problems[i].id) {
             guard !problems[i].quiet || at.timeIntervalSince(problems[i].raisedAt) >= Self.resolvedAfter else { continue }
             announce(&problems[i])
+            released = true
         }
+        if released { onChange?() }
     }
 
     /// Pushed as urgent only while the meeting is going unrecorded: a warning

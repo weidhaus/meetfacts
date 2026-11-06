@@ -42,7 +42,71 @@ extension SelfTest {
         trialEnd(c)
         try summaryRecord(c)
         print("\nUX · shell, round 4")
+        spokenAloud(c)
         seams(c)
+    }
+
+    /// VoiceOver hears a recording start and stop, the countdown and a new
+    /// problem, once each: never a tick, never a flap. The consent panel
+    /// says its question and stays while VoiceOver runs.
+    private func spokenAloud(_ c: Checks) {
+        let steps: [(String, String, String)] = MainActor.assumeIsolated {
+            var out: [(String, String, String)] = []
+            func note(_ actual: Any?, _ expected: Any?, _ label: String) {
+                out.append(("\(actual.map { "\($0)" } ?? "nil")", "\(expected.map { "\($0)" } ?? "nil")", label))
+            }
+            var menu = MenuAnnouncer()
+            note([menu.phase(.idle), menu.phase(.starting), menu.phase(.recording), menu.phase(.recording),
+                  menu.phase(.recording), menu.phase(.idle, lasted: 754), menu.phase(.idle)].map { $0 ?? "-" },
+                 ["-", "Starting recording", "Recording", "-", "-", "Recording stopped, 12 minutes", "-"],
+                 "spoken: starting, recording and stopped with its length, once each; the ticks between say nothing")
+            note([menu.phase(.starting), menu.phase(.idle)].map { $0 ?? "-" }, ["Starting recording", "-"],
+                 "spoken: a failed start leaves it to the problem row")
+            note([0.4, 40, 60, 119, 3_600, 3_660, 7_380].map(MenuAnnouncer.spoken),
+                 ["0 seconds", "40 seconds", "1 minute", "1 minute", "1 hour", "1 hour 1 minute", "2 hours 3 minutes"],
+                 "spoken: a length in words, never “12:34”, which reads as a time of day")
+            let countdown = [nil, 60, 59, 58, nil, nil, 60].map { menu.countdown($0) != nil }
+            note(countdown, [false, true, false, false, false, false, true],
+                 "spoken: the auto-stop countdown when it begins, not every second of it")
+            var fresh = MenuAnnouncer()
+            note(menu.countdown(nil) == nil && fresh.countdown(60)?.contains("Keep Recording") == true, true,
+                 "spoken: and it says how to keep recording")
+
+            var clock = Date(timeIntervalSince1970: 1_800_000_000)
+            var deferring = false
+            var changes = 0
+            let health = Health(deferring: { _ in deferring }, now: { clock }) { _ in }
+            health.onChange = { changes += 1 }
+            var said = MenuAnnouncer()
+            health.report("rec.mic.zeros", "Jabra is sending no signal")
+            note(said.problems(health.problems), "Meetfacts: Jabra is sending no signal", "spoken: a problem as it alerts")
+            health.report("rec.mic.zeros", "Jabra Link 390 is sending no signal")
+            note(said.problems(health.problems), nil, "spoken: reworded, it is not said again")
+            clock.addTimeInterval(10)
+            health.clear("rec.mic.zeros")
+            _ = said.problems(health.problems)
+            health.report("rec.mic.zeros", "Jabra is sending no signal")
+            note(said.problems(health.problems), nil, "spoken: a flap's quiet return is not said, as it is not alerted")
+            deferring = true
+            health.report("doctor.microphone", "Meetfacts can’t use the microphone")
+            note(said.problems(health.problems), nil, "spoken: held back while the alert is")
+            deferring = false
+            let before = changes
+            health.releaseDeferred()
+            note(changes - before, 1, "spoken: a released alert tells the menu")
+            note(said.problems(health.problems), "Meetfacts: Meetfacts can’t use the microphone",
+                 "spoken: and is said when it goes out")
+            health.releaseDeferred()
+            note(changes - before, 1, "spoken: nothing released, nothing changed")
+
+            note([ConsentPanel.autoCloseDelay(voiceOver: false), ConsentPanel.autoCloseDelay(voiceOver: true)].map {
+                $0.map { "\($0)" } ?? "-"
+            }, ["\(Duration.seconds(10))", "-"], "consent: closes itself after 10 s, never while VoiceOver runs")
+            note(ConsentPanel.recordingAnnouncement(.deSie), "Meetfacts is recording. Ask: Die Aufnahme läuft – sind alle einverstanden?",
+                 "consent: the switch to recording says the question to ask")
+            return out
+        }
+        for (actual, expected, label) in steps { c.expect(actual, expected, label) }
     }
 
     /// The round's seams: warnings push as warnings, a lobby's end is not

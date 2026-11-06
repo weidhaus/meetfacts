@@ -1256,7 +1256,8 @@ final class AppController {
         guard let session else { return }
         let shortfalls = session.shortfalls()
         session.stop(endedAt: endedAt)
-        let elapsed = Self.format((endedAt ?? Date()).timeIntervalSince(session.startedAt) - session.sleptSeconds)
+        let lasted = (endedAt ?? Date()).timeIntervalSince(session.startedAt) - session.sleptSeconds
+        let elapsed = Self.format(lasted)
         FileHandle.standardError.write(Data(
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
         ))
@@ -1290,7 +1291,7 @@ final class AppController {
         consent.close()
         ticker?.invalidate()
         ticker = nil
-        menuBar.update(recording: false, elapsed: nil)
+        menuBar.update(recording: false, elapsed: nil, lasted: lasted)
 
         meetingWatcher.start()
         releaseHeldUpdate()
