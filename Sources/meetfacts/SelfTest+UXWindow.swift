@@ -81,6 +81,12 @@ extension SelfTest {
             dir: dir, started: nil, duration: 60, meeting: nil,
             hasTranscript: false, hasSummary: false, hasSpeakers: false)
         c.expect(idleUntranscribed.rowSubtitle(activity: .idle), "1m · not transcribed", "row: idle without a transcript")
+        func refusal(_ activity: SessionActivity) -> String? {
+            SessionsModel.trashRefusal([done], activities: [done.id: activity])?.title
+        }
+        c.expect(refusal(.recording), "Stop the recording first", "trash: refused while recording")
+        c.expect(refusal(.transcribing), "Wait for the transcript to finish", "trash: refused while transcribing")
+        c.expect(refusal(.queued), nil, "trash: a queued session can go")
 
         typealias N = SessionStore.NoTranscript
         let cases: [(SessionActivity?, N, Bool, N.Shown, String)] = [

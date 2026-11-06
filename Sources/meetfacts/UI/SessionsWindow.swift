@@ -488,7 +488,7 @@ final class SessionsModel {
         let serial: Int
     }
 
-    struct Failure {
+    struct Failure: Sendable {
         let title: String
         let message: String
     }
@@ -550,19 +550,34 @@ final class SessionsModel {
         findRequest = FindRequest(step: step, serial: findRequest.serial + 1)
     }
 
-    /// Ask before trashing — or refuse, for a session still being recorded:
-    /// its folder is open for writing, and the Trash would take the files
-    /// out from under the recorder.
+    /// Ask before trashing — or refuse, for a session still being recorded
+    /// or transcribed: its folder is open for writing, and the Trash would
+    /// take the files out from under the recorder or the transcriber.
     func requestTrash(_ targets: [Session]) {
         guard !targets.isEmpty else { return }
-        if let live = targets.first(where: { activities[$0.id] == .recording }) {
-            failure = Failure(
-                title: "Stop the recording first",
-                message: "“\(live.listTitle)” is still being recorded. Stop it from the M in the "
-                    + "menu bar, then move it to the Trash.")
+        if let refusal = Self.trashRefusal(targets, activities: activities) {
+            failure = refusal
             return
         }
         pendingDelete = targets
+    }
+
+    nonisolated static func trashRefusal(
+        _ targets: [Session], activities: [Session.ID: SessionActivity]
+    ) -> Failure? {
+        if let live = targets.first(where: { activities[$0.id] == .recording }) {
+            return Failure(
+                title: "Stop the recording first",
+                message: "“\(live.listTitle)” is still being recorded. Stop it from the M in the "
+                    + "menu bar, then move it to the Trash.")
+        }
+        if let busy = targets.first(where: { activities[$0.id] == .transcribing }) {
+            return Failure(
+                title: "Wait for the transcript to finish",
+                message: "“\(busy.listTitle)” is being transcribed. Move it to the Trash once its "
+                    + "transcript is ready.")
+        }
+        return nil
     }
 
     /// Select one session by folder name, clearing a search that would hide
