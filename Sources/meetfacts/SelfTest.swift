@@ -2464,14 +2464,18 @@ struct SelfTest: ParsableCommand {
     /// disposable ones. Clobbering the live trial would silently hand this Mac
     /// another thirty days, or take them away.
     private func trial(_ c: Checks) throws {
-        #if !DEBUG
+        #if DEBUG
+            try trialOnDisposableStorage(c)
+        #else
             // The storage overrides this section relies on are DEBUG-only now,
             // so in a release build it would write to this Mac's real trial —
             // silently handing it another thirty days, or taking them away.
             print("\nTrial — skipped: needs a debug build, because the storage overrides it")
             print("  points at disposable files are compiled out of release builds.")
-            return
         #endif
+    }
+
+    private func trialOnDisposableStorage(_ c: Checks) throws {
         // The same probe `keychainVault` uses, and for the same reason: the
         // trial clock writes a keychain item too, so `SecItemAdd` raises the
         // login-auth UI and blocks forever where there is no GUI to answer it.

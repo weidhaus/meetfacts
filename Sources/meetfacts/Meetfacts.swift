@@ -245,7 +245,7 @@ struct SummarizeCommand: ParsableCommand {
                 // here on a guess.
                 try Config.set("summary_model", to: model)
                 print("✓ summary model set to \(model)")
-                try runBlocking { try await Self.warnIfUnknown(model) }
+                try runBlocking { await Self.warnIfUnknown(model) }
             }
         }
         if enable {

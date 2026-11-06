@@ -76,7 +76,7 @@ struct ModelsCommand: ParsableCommand {
                     fromByteCount: LocalModelDownload.size(of: model), countStyle: .file)
                 print("downloading \(model.repository) at \(model.pin.revision.prefix(12)) (\(size))…")
                 do {
-                    try runBlocking { try await LocalModelDownload().install(model, into: store) }
+                    _ = try runBlocking { try await LocalModelDownload().install(model, into: store) }
                     print("✓ installed \(model.rawValue): every file matches the pinned revision")
                 } catch {
                     FileHandle.standardError.write(Data("✗ \(model.rawValue): \(error)\n".utf8))
