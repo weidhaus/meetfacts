@@ -124,5 +124,34 @@ final class SettingsTabs: NSTabViewController {
         guard let raw = item?.identifier as? String, let tab = SettingsSheet.Tab(rawValue: raw) else { return }
         view.window?.title = tab.rawValue
         onSelect(tab)
+        fit()
+    }
+
+    /// A pane that grew or shrank — Advanced opened, a section appeared.
+    override func preferredContentSizeDidChange(for viewController: NSViewController) {
+        super.preferredContentSizeDidChange(for: viewController)
+        if tabViewItems.indices.contains(selectedTabViewItemIndex),
+            tabViewItems[selectedTabViewItemIndex].viewController === viewController
+        {
+            fit()
+        }
+    }
+
+    /// The window to the pane in front, its top edge kept where it is, as a
+    /// Mac settings window changes size between panes. Animated only on
+    /// screen and without Reduce Motion; otherwise it is simply that size.
+    func fit() {
+        guard let window = view.window, tabViewItems.indices.contains(selectedTabViewItemIndex),
+            let pane = tabViewItems[selectedTabViewItemIndex].viewController
+        else { return }
+        let wanted = pane.preferredContentSize
+        let current = view.frame.size
+        guard wanted.width > 0, wanted.height > 0, wanted != current else { return }
+        var frame = window.frame
+        frame.size.width += wanted.width - current.width
+        frame.size.height += wanted.height - current.height
+        frame.origin.y -= wanted.height - current.height
+        let animate = window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        window.setFrame(frame, display: true, animate: animate)
     }
 }

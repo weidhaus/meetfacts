@@ -36,20 +36,35 @@ struct SettingsSheet: View {
 
     let tab: Tab
     @Environment(SessionsModel.self) private var model
+    /// The pane's own height, measured: the window is as tall as the pane
+    /// in front (`SettingsTabs.fit`), rather than every pane being as tall
+    /// as the longest one.
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         ScrollView {
             pane
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Studio.Space.xl)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .frame(width: 600, height: 560)
+        .frame(width: Self.width, height: Self.height(for: contentHeight))
         .background(Studio.surface)
         // Its own window, so nothing is inherited from the library: the
         // accent, the theme and light or dark are all set here.
         .tint(Studio.accentInk)
         .id(model.themeGeneration)
         .preferredColorScheme(model.appearance.colorScheme)
+    }
+
+    static let width: CGFloat = 600
+
+    /// The pane's height, up to what fits on the screen under the window's
+    /// title and toolbar; a taller pane scrolls. Not measured yet, the old
+    /// fixed height, so the window never opens as a sliver.
+    static func height(for content: CGFloat, screen: CGFloat? = NSScreen.main?.visibleFrame.height) -> CGFloat {
+        guard content > 0 else { return 560 }
+        return min(content, max(400, (screen ?? 900) - 140)).rounded(.up)
     }
 
     @ViewBuilder
@@ -119,6 +134,19 @@ extension Binding {
     }
 }
 
+extension View {
+    /// `refresh` when the pane appears, and whenever Meetfacts comes back to
+    /// the front — usually from System Settings, where permissions and login
+    /// items change. The window lives as long as the app, so read-once state
+    /// would go stale.
+    func onReturn(_ refresh: @escaping () -> Void) -> some View {
+        onAppear(perform: refresh)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                refresh()
+            }
+    }
+}
+
 /// An explanation of the control above it, indented to sit under its label.
 @ViewBuilder
 func note(_ text: String) -> some View {
@@ -183,6 +211,9 @@ private struct GeneralSettings: View {
     @State private var theme = Config.theme() ?? Studio.Theme.amber.id
     @State private var launchAtLogin = LoginItem.isEnabled
     @State private var commandQQuits = Config.commandQQuits()
+    @State private var folder = Config.resolveRoot(cliOverride: nil)
+    /// A folder chosen here: the next recording goes there.
+    @State private var folderChanged = false
     @State private var failure: SettingFailure?
 
     var body: some View {
@@ -259,26 +290,70 @@ private struct GeneralSettings: View {
 
             SettingsSection(
                 title: "Recordings",
-                note: "Audio, transcripts and summaries, one folder per session, on this Mac."
+                note: "Audio, transcripts and summaries, one folder per session, on this Mac.",
+                failure: failure
             ) {
                 HStack(spacing: Studio.Space.s) {
-                    Text(Config.resolveRoot(cliOverride: nil).path)
+                    Text((folder.path as NSString).abbreviatingWithTildeInPath)
                         .font(.system(size: 12).monospaced())
                         .foregroundStyle(Studio.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.head)
                         .textSelection(.enabled)
                     Spacer(minLength: Studio.Space.s)
+                    Button("Change…", action: chooseFolder)
                     Button("Show in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting(
-                            [Config.resolveRoot(cliOverride: nil)])
+                        NSWorkspace.shared.activateFileViewerSelecting([folder])
                     }
+                }
+                if folderChanged {
+                    Text(Self.folderNote)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Studio.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // macOS is the record for the login item, not this switch.
-        .onAppear { launchAtLogin = LoginItem.isEnabled }
+        .onReturn { launchAtLogin = LoginItem.isEnabled }
+    }
+
+    static let folderNote = "The next recording goes to this folder. One already running finishes "
+        + "where it started, and recordings already made stay where they are."
+
+    /// A folder for new recordings: an existing one, or one made here.
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = folder
+        panel.prompt = "Use This Folder"
+        panel.message = "Choose where Meetfacts keeps new recordings, one folder per session."
+        let chosen: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            useFolder(url)
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: chosen)
+        } else {
+            panel.begin(completionHandler: chosen)
+        }
+    }
+
+    /// Through the same save as every other setting: the path shown is the
+    /// one in the config, or a failure says it is not.
+    private func useFolder(_ url: URL) {
+        let wanted = url.standardizedFileURL
+        guard wanted.path != folder.standardizedFileURL.path else { return }
+        let saved = $folder.saving(in: "Recordings", $failure) { try Config.set("recordings_dir", to: $0.path) }
+        saved.wrappedValue = wanted
+        guard folder == wanted else { return }
+        folderChanged = true
+        // The library lists this folder from now on, as the recorder does.
+        model.reload()
     }
 }
 
@@ -364,6 +439,8 @@ private struct MeetingSettings: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Granted or taken back in System Settings while this was open.
+        .onReturn { access = CalendarLookup.authorization }
     }
 
     @ViewBuilder
@@ -446,6 +523,33 @@ private struct MeetingSettings: View {
 
 // MARK: - Summaries
 
+/// The Summaries pane's wording that depends on something, apart from the
+/// view so it can be checked.
+enum SummarySettingsNotes {
+    /// Where the automatic summary runs, from the same address Settings ›
+    /// Summaries names below: "on this Mac" only while it is.
+    static func automatic(elsewhere: String?) -> String {
+        guard let elsewhere else {
+            return "Runs a language model on this Mac. It costs time and battery, which is why it is a choice rather than a default."
+        }
+        return "Sends each transcript to \(elsewhere), where the model you chose writes the summary. It is a choice rather than a default because the transcript leaves this Mac."
+    }
+
+    /// Characters as minutes of conversation, about 900 a minute: "about 45
+    /// minutes of talk". A number of characters means nothing to anyone
+    /// choosing how much of a meeting gets read.
+    static func spokenLength(_ characters: Int) -> String {
+        let minutes = Double(characters) / 900
+        guard minutes >= 57.5 else {
+            return "about \(max(5, Int((minutes / 5).rounded()) * 5)) minutes of talk"
+        }
+        let halves = Int((minutes / 30).rounded())
+        let hours = halves / 2
+        let text = halves % 2 == 0 ? "\(hours)" : "\(hours)½"
+        return "about \(text) \(halves == 2 ? "hour" : "hours") of talk"
+    }
+}
+
 private struct SummarySettings: View {
     @Environment(SessionsModel.self) private var model
     @State private var automatic = Config.summaryEnabled()
@@ -454,11 +558,25 @@ private struct SummarySettings: View {
     @State private var reminders = Config.remindersEnabled()
     @State private var remindersList = Config.remindersList() ?? ""
     @State private var lists: [String] = RemindersExport.lists()
+    /// Kept beside the switch, as Calendar's is: the preference is
+    /// Meetfacts', the permission is macOS's, and the two can disagree.
+    @State private var remindersAccess = RemindersExport.authorization
     @State private var remindersProblem: String?
+    /// Where summaries are sent when it is not this Mac, for the notes that
+    /// would otherwise promise "on this Mac".
+    @State private var elsewhere = SessionStore.summaryHost()
+    @State private var showingAdvanced = false
     @State private var failure: SettingFailure?
 
+    /// Which model writes them comes first: it decides what the rest costs
+    /// and where the transcript goes. What is set once and rarely again
+    /// waits under Advanced.
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
+            ModelList()
+
+            Rule()
+
             SettingsSection(title: "After a recording", failure: failure) {
                 if model.allowsPro {
                     Toggle(
@@ -466,7 +584,7 @@ private struct SummarySettings: View {
                         isOn: $automatic.saving(in: "After a recording", $failure) {
                             try Config.set("summary_enabled", to: $0)
                         })
-                    note("Runs a language model on this Mac. It costs time and battery, which is why it is a choice rather than a default.")
+                    note(SummarySettingsNotes.automatic(elsewhere: elsewhere))
 
                     Toggle(
                         "Name sessions from their summary",
@@ -494,39 +612,47 @@ private struct SummarySettings: View {
                 }
             }
 
-            Rule()
-
-            ModelList()
-
-            SettingsSection(
-                title: "Long meetings",
-                note: "How much of the transcript the model reads at once. A meeting longer than this is summarized in parts and joined back together: slower, but nothing at the end is cut off. Raise it only for a model made for long input.",
-                failure: failure
-            ) {
-                Picker(
-                    "Characters per request",
-                    selection: $context.saving(in: "Long meetings", $failure) { size in
-                        // Zero means "follow the model", which is a removal
-                        // rather than a value — otherwise changing models
-                        // would keep the old model's number.
-                        if size == 0 {
-                            try Config.remove("summary_context")
-                        } else {
-                            try Config.set("summary_context", to: size)
+            DisclosureGroup(isExpanded: $showingAdvanced) {
+                SettingsSection(
+                    title: "Long meetings",
+                    note: "How much of a meeting the model reads in one go. A longer one is summarized in parts that are then joined: slower, but nothing at the end is cut off. Choose more only for a model made for long input.",
+                    failure: failure
+                ) {
+                    Picker(
+                        "Reads at once",
+                        selection: $context.saving(in: "Long meetings", $failure) { size in
+                            // Zero means "follow the model", which is a removal
+                            // rather than a value — otherwise changing models
+                            // would keep the old model's number.
+                            if size == 0 {
+                                try Config.remove("summary_context")
+                            } else {
+                                try Config.set("summary_context", to: size)
+                            }
+                        }
+                    ) {
+                        Text("The model’s default, " + SummarySettingsNotes.spokenLength(OMLXEngine.defaultContextChars)).tag(0)
+                        ForEach([18_000, 40_000, 80_000, 200_000], id: \.self) { size in
+                            Text(SummarySettingsNotes.spokenLength(size).prefix(1).uppercased() + SummarySettingsNotes.spokenLength(size).dropFirst())
+                                .tag(size)
                         }
                     }
-                ) {
-                    Text("Default (\(OMLXEngine.defaultContextChars.formatted()))").tag(0)
-                    ForEach([18_000, 40_000, 80_000, 200_000], id: \.self) { size in
-                        Text("\(size.formatted()) characters").tag(size)
-                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .fixedSize()
+                .padding(.top, Studio.Space.s)
+            } label: {
+                Text("Advanced")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Studio.textSecondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onReturn {
+            remindersAccess = RemindersExport.authorization
+            lists = RemindersExport.lists()
+            elsewhere = SessionStore.summaryHost()
+        }
     }
 
     @ViewBuilder
@@ -554,6 +680,9 @@ private struct SummarySettings: View {
             .fixedSize()
         }
         note("Added once, when a summary is written. Ticking an item here ticks it there — Meetfacts never reads your reminders back, only the ones it made.")
+        if reminders && remindersAccess != .fullAccess && remindersProblem == nil {
+            problemLine("Switched on, but macOS has not granted access — no action items go to Reminders. System Settings › Privacy & Security › Reminders.")
+        }
         if let remindersProblem { problemLine(remindersProblem) }
     }
 
@@ -567,6 +696,7 @@ private struct SummarySettings: View {
         }
         Task {
             let granted = await RemindersExport.requestAccess()
+            remindersAccess = RemindersExport.authorization
             if granted {
                 saveReminders(true)
                 lists = RemindersExport.lists()
