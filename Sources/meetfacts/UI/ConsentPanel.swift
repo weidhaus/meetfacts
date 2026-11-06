@@ -234,8 +234,9 @@ final class ConsentPanel {
     }
 
     /// The recording runs: ask once more, on the record, then get out of the
-    /// way (`autoCloseDelay`). Both said aloud: the panel changing under
-    /// VoiceOver, or going, is otherwise silent.
+    /// way (`autoCloseDelay`). The change said aloud, as under VoiceOver it
+    /// is otherwise silent; its going needs no word, since with VoiceOver on
+    /// it stays until Close.
     func recordingStarted() {
         guard let panel, panel.isVisible else { return }
         model.phase = .recording
@@ -245,7 +246,6 @@ final class ConsentPanel {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             self?.close()
-            Self.say("Recording consent closed. Meetfacts is still recording.", on: NSApplication.shared)
         }
     }
 
