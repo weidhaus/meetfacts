@@ -53,3 +53,20 @@ extension LicenceStore {
     /// buying a $39 app is asking for.
     static var allowsPro: Bool { entitlement().allowsPro }
 }
+
+extension ProFeature {
+    /// Whether this feature runs now: switched on in Settings, and Pro. The
+    /// one answer per feature, for the work and for the switch that controls
+    /// it, so a switch that is on can never be quietly doing nothing.
+    /// The licence is read only when the setting is on, and is a parameter
+    /// so the rule can be checked without one.
+    func isActive(allowsPro: @autoclosure () -> Bool = LicenceStore.allowsPro) -> Bool {
+        let on = switch self {
+        case .autoSummary: Config.summaryEnabled()
+        case .autoName: Config.autoNameSessions()
+        case .calendar: Config.calendarEnabled()
+        case .meetingAlerts: Config.meetingRemindersEnabled()
+        }
+        return on && allowsPro()
+    }
+}
