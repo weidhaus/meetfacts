@@ -670,10 +670,16 @@ final class AppController {
         }
         NSApp.delegate = appDelegate
         // A start in flight counts: a relaunch then would leave a session
-        // folder with a header and nothing else.
-        Updater.shared.isRecording = { [weak self] in self?.session != nil || self?.starting == true }
+        // folder with a header and nothing else; and the window's Stop
+        // Recording would read as a press that did nothing.
+        let isRecording = { [weak self] in self?.session != nil || self?.starting == true }
+        Updater.shared.isRecording = isRecording
+        SessionsWindowController.shared.isRecording = isRecording
         trialEndsAt = Trial.started()?.addingTimeInterval(Double(Trial.days) * 86_400)
         menuBar.onToggle = { [weak self] in self?.toggle() }
+        // The window's Controls › Start/Stop Recording (⌘R): the menu's own
+        // path, consent step included.
+        SessionsWindowController.shared.onToggleRecording = { [weak self] in self?.toggle() }
         menuBar.onQuit = { [weak self] in self?.shutdown() }
         // Same shutdown from the window's ⌘Q, so a recording in progress is
         // finalized either way rather than cut off by a terminate.
@@ -1098,14 +1104,21 @@ final class AppController {
     }
 
     private func toggle() {
-        // A start in flight is neither "recording" nor "idle"; pressing again
-        // during it must not open a second tap on the same devices.
-        guard !starting else { return }
-        if session == nil {
-            askThenStart()
-        } else {
-            stopSession()
+        switch Self.toggling(recording: session != nil, starting: starting) {
+        case .start?: askThenStart()
+        case .stop?: stopSession()
+        case nil: break
         }
+    }
+
+    enum Toggle { case start, stop }
+
+    /// What Start/Stop Recording does — the menu's, the window's ⌘R, an
+    /// intent's: start when idle, stop when recording. A start in flight is
+    /// neither, and pressing again during it must not open a second tap on
+    /// the same devices.
+    nonisolated static func toggling(recording: Bool, starting: Bool) -> Toggle? {
+        starting ? nil : recording ? .stop : .start
     }
 
     /// The menu and the meeting notification both land here; nothing else

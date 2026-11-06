@@ -111,7 +111,7 @@ extension SelfTest {
 
     /// The round's seams: warnings push as warnings, a lobby's end is not
     /// news, a recording sleep ended offers the next, a session in an old
-    /// folder opens in Finder.
+    /// folder opens in Finder, and every Start/Stop is the menu's button.
     private func seams(_ c: Checks) {
         let steps: [(String, String, String)] = MainActor.assumeIsolated {
             var out: [(String, String, String)] = []
@@ -158,6 +158,10 @@ extension SelfTest {
             note(AppController.inLibrary(here, root: URL(fileURLWithPath: "/Users/someone/Recordings/")), true,
                  "old folder: whatever the slash at the end of the folder's path")
 
+            note([(false, false), (true, false), (false, true), (true, true)]
+                .map { AppController.toggling(recording: $0.0, starting: $0.1).map { "\($0)" } ?? "-" },
+                 ["start", "stop", "-", "-"],
+                 "toggle: start when idle, stop when recording, nothing while a start is in flight")
             return out
         }
         for (actual, expected, label) in steps { c.expect(actual, expected, label) }
