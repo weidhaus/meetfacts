@@ -51,6 +51,11 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// What the app is doing with a session folder right now (`SessionActivity`).
     /// Nil in `meetfacts sessions`, which has no app behind it: everything is idle.
     var activity: ((URL) -> SessionActivity)?
+    /// Start or stop a recording from the window's own menus (Controls ›
+    /// Start/Stop Recording, ⌘R). The daemon sets both; nil in `meetfacts
+    /// sessions`, which cannot record, and the item is then left out.
+    var onToggleRecording: (() -> Void)?
+    var isRecording: (() -> Bool)?
 
     func windowWillClose(_ notification: Notification) {
         // Nothing to see it by and nothing to stop it with: audio carrying on
