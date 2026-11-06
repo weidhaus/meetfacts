@@ -673,6 +673,8 @@ final class SessionsModel {
     /// model is installed, and whether transcription is on at all.
     private(set) var modelsReady = true
     private(set) var transcriptionOn = true
+    /// The speech model this Mac is set to use, as of the last re-read.
+    private(set) var speechModel: LocalModel?
     /// The library's Needs Attention filter.
     var attentionOnly = false
     /// Transcript and summary text size (View › Bigger, Smaller, Actual
@@ -723,6 +725,7 @@ final class SessionsModel {
     func reload() {
         reloads += 1
         modelsReady = SessionStore.NoTranscript.speechModelReady()
+        speechModel = ModelsCommand.wanted().first
         transcriptionOn = Config.transcriptionEnabled()
         sessions = SessionStore.list()
         allowsPro = LicenceStore.allowsPro
@@ -750,10 +753,14 @@ final class SessionsModel {
         SessionsWindowController.shared.activity == nil ? nil : activities[session.id] ?? .idle
     }
 
-    /// The row's status mark (`Session.mark`).
+    /// The row's status mark (`Session.mark`). Whether the speech model is
+    /// downloading is read live, from the installer that is doing it, so
+    /// the marks and the Needs Attention count change as a download starts
+    /// and ends rather than at the next re-read.
     func mark(of session: Session) -> SessionMark? {
         session.mark(
             activity: activity(of: session) ?? .idle, modelsReady: modelsReady,
+            modelDownloading: speechModel.map(ModelInstaller.shared.isDownloading) ?? false,
             transcriptionOn: transcriptionOn)
     }
 
