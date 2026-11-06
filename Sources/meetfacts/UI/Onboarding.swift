@@ -16,14 +16,17 @@ struct OnboardingView: View {
 
     private var installer: ModelInstaller { .shared }
     @State private var asking = false
-    @State private var systemAudioProblem: String?
+    /// Internal so a preview can open on the failed state.
+    @State var systemAudioProblem: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
             Spacer(minLength: Studio.Space.xxl)
             content
                 .id(page)
-                .transition(.push(from: .trailing))
+                // Reduce Motion: the same change, without the slide.
+                .transition(reduceMotion ? .opacity : .push(from: .trailing))
             Spacer(minLength: Studio.Space.l)
             footer
         }
@@ -34,6 +37,11 @@ struct OnboardingView: View {
         // A finished download moves on by itself.
         .onChange(of: modelsInstalled) { _, installed in
             if installed, page == .models { advance() }
+        }
+        // Back from System Settings: the note described the last attempt, not
+        // this one, and Continue should be "try again" rather than "open it".
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if page == .systemAudio { systemAudioProblem = nil }
         }
     }
 
@@ -65,7 +73,7 @@ struct OnboardingView: View {
                 "Transcribe on this Mac",
                 modelsInstalled
                     ? "The speech models are installed. Transcription runs offline."
-                    : "Meetfacts needs its speech models, \(downloadSize). They download once from Hugging Face; after that nothing leaves your Mac.",
+                    : "Meetfacts needs its speech models, \(downloadSize). They download once from Hugging Face; after that, transcribing works offline.",
                 note: modelProblem,
                 progress: downloadProgress)
         case .ready:
@@ -145,7 +153,10 @@ struct OnboardingView: View {
                         .frame(width: 6, height: 6)
                 }
             }
-            .accessibilityHidden(true)
+            // One element, not five unlabelled dots: where you are is the
+            // information, and VoiceOver should say it.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Step \(page.rawValue + 1) of \(Page.allCases.count)")
             Button(primaryTitle, action: primary)
                 .buttonStyle(PrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
@@ -164,7 +175,9 @@ struct OnboardingView: View {
         switch page {
         case .welcome: return "Get Started"
         case .microphone: return micDenied ? "Open System Settings" : "Continue"
-        case .systemAudio: return asking ? "Waiting for macOS…" : "Continue"
+        case .systemAudio:
+            if asking { return "Waiting for macOS…" }
+            return systemAudioProblem == nil ? "Continue" : "Open System Settings"
         case .models:
             if let progress = downloadProgress { return "Downloading… \(Int(progress * 100))%" }
             if modelsInstalled { return "Continue" }
@@ -176,6 +189,7 @@ struct OnboardingView: View {
     private var secondaryTitle: String? {
         switch page {
         case .microphone where micDenied: return "Continue Without Microphone"
+        case .systemAudio where systemAudioProblem != nil: return "Continue Without System Audio"
         case .models where !modelsInstalled: return downloading ? "Continue While It Downloads" : "Not Now"
         default: return nil
         }
@@ -200,7 +214,12 @@ struct OnboardingView: View {
                 if !micDenied { advance() }
             }
         case .systemAudio:
-            askForSystemAudio()
+            guard systemAudioProblem != nil else { return askForSystemAudio() }
+            // The permission lives in System Settings, and macOS will not ask
+            // twice. Coming back here clears the note, so Continue tries again.
+            if let url = DoctorReport.checkSystemAudio().settingsURL.flatMap(URL.init(string:)) {
+                NSWorkspace.shared.open(url)
+            }
         case .models:
             if modelsInstalled { return advance() }
             for model in missingModels { installer.download(model) }
@@ -209,7 +228,7 @@ struct OnboardingView: View {
 
     private func advance() {
         guard let next = Page(rawValue: page.rawValue + 1) else { return onDone() }
-        withAnimation(.easeInOut(duration: 0.35)) { page = next }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .easeInOut(duration: 0.35)) { page = next }
     }
 
     // MARK: - System audio

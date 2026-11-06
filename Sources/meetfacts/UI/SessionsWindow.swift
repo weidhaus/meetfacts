@@ -16,9 +16,16 @@ import SwiftUI
 final class SessionsWindowController: NSObject, NSWindowDelegate {
     static let shared = SessionsWindowController()
     private var window: NSWindow?
+    /// What the window is showing. Owned here rather than by the view, and
+    /// the view itself is built once: closing and reopening the window keeps
+    /// the selection, the search, the scroll position, the player and any
+    /// half-typed correction (interaction spec §8). Reopening re-reads the
+    /// sessions into this, rather than replacing the view to do it.
+    let model = SessionsModel()
     /// Titled when the menu opens, because what it does is a setting.
     private let commandQItem = NSMenuItem(
         title: "Quit Meetfacts", action: #selector(commandQ), keyEquivalent: "q")
+    private var keyMonitor: Any?
 
     /// Set by `meetfacts sessions`, which has nothing to do once the window is
     /// gone. The daemon leaves this nil — closing the window there must not
@@ -30,7 +37,17 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// terminating is all there is to do.
     var onQuit: (() -> Void)?
 
+    /// Put a session back in the transcription queue. The daemon owns the
+    /// queue and sets this; `meetfacts sessions` has no queue, so it stays
+    /// nil and the window says when the recording will be tried again instead
+    /// of offering a button that cannot work.
+    var onRetryTranscription: ((URL) -> Void)?
+
     func windowWillClose(_ notification: Notification) {
+        // Nothing to see it by and nothing to stop it with: audio carrying on
+        // behind a closed window is a sound with no source. Paused, not
+        // stopped, so reopening the window finds it where it was.
+        model.player.pause()
         // Back to a menu-bar agent: a Dock tile for a recorder that has no
         // window open is clutter, and it is not what meetfacts is.
         if onClose == nil {
@@ -40,21 +57,22 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Open the window on one session, by its folder name — a notification's
-    /// default action lands here. Selecting it is the window's job.
+    /// default action lands here.
     func show(session: String) {
         show()
+        model.reveal(session)
     }
 
     /// Open the window, optionally straight into Settings at `tab`.
     func show(settings: Bool = false, tab: SettingsSheet.Tab = .general) {
-        if let window {
-            // Rebuilt on every open: sessions are written by the daemon while
-            // this window sits closed, and a stale list is worse than none.
-            window.contentView = NSHostingView(rootView: SessionsView(openSettings: settings, openOnTab: tab))
-            present(window)
-            return
-        }
+        // Sessions are written by the daemon while this window sits closed,
+        // and a stale list is worse than none.
+        model.reload()
+        if settings { model.openSettings(on: tab) }
+        present(window ?? makeWindow())
+    }
 
+    private func makeWindow() -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -64,19 +82,20 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         // The sidebar runs under the title bar, as it does in Mail and Notes.
         window.titlebarAppearsTransparent = false
         window.titleVisibility = .visible
-        window.contentView = NSHostingView(rootView: SessionsView(openSettings: settings, openOnTab: tab))
+        window.contentView = NSHostingView(rootView: SessionsView(model: model))
         window.setFrameAutosaveName("meetfacts.sessions")
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 460)
         window.delegate = self
-        self.window = window
-        present(window)
-    }
-
-    private func present(_ window: NSWindow) {
         if window.frameAutosaveName.isEmpty || !window.setFrameUsingName("meetfacts.sessions") {
             window.center()
         }
+        self.window = window
+        installSpaceToPlay()
+        return window
+    }
+
+    private func present(_ window: NSWindow) {
         // .accessory means no Dock tile, no ⌘-Tab entry and no menu bar — and
         // no menu bar means no Edit menu, which is where ⌘C lives. A window
         // you cannot switch to and cannot copy out of is not much of a window,
@@ -88,7 +107,34 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// The standard Edit menu, plus the two ways out.
+    /// Space plays and pauses, as it does in every player — but only when
+    /// Space is not text. Anything that edits text (the search field, the
+    /// title, a paragraph being corrected) is an editable NSText, and a name
+    /// typed in a popover is in another window; both keep their spaces.
+    /// Transcript text you have only selected is not editable, so Space
+    /// still plays from there.
+    private func installSpaceToPlay() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // Read here, outside the actor hop: NSEvent is not Sendable.
+            let space = event.charactersIgnoringModifiers == " "
+                && event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                    .subtracting(.capsLock).isEmpty
+            let number = event.windowNumber
+            let played = space && MainActor.assumeIsolated {
+                guard let self, let window = self.window, window.windowNumber == number,
+                    window.attachedSheet == nil,
+                    !((window.firstResponder as? NSText)?.isEditable ?? false),
+                    !self.model.player.isEmpty
+                else { return false }
+                self.model.player.toggle()
+                return true
+            }
+            return played ? nil : event
+        }
+    }
+
+    /// The standard Edit and Window menus, plus the two ways out.
     ///
     /// ⌘Q used to be bound to nothing at all, on the reasoning that quitting
     /// from here would take the recorder down with the window. That is a real
@@ -129,13 +175,38 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(
             withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        let find = NSMenuItem(title: "Find…", action: #selector(focusSearch), keyEquivalent: "f")
+        find.target = self
+        edit.addItem(find)
+        let correct = NSMenuItem(
+            title: "Edit Paragraph", action: #selector(editParagraph), keyEquivalent: "e")
+        correct.target = self
+        edit.addItem(correct)
         editItem.submenu = edit
         main.addItem(editItem)
+
+        let windowItem = NSMenuItem()
+        let windows = NSMenu(title: "Window")
+        windows.addItem(
+            withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)),
+            keyEquivalent: "m")
+        windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windows.addItem(.separator())
+        windows.addItem(
+            withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)),
+            keyEquivalent: "")
+        windowItem.submenu = windows
+        main.addItem(windowItem)
+        // So AppKit lists the open windows in it, as every Window menu does.
+        NSApp.windowsMenu = windows
 
         NSApp.mainMenu = main
     }
 
     @objc private func openSettings() { show(settings: true) }
+    @objc private func focusSearch() { model.searchFocusRequests += 1 }
+    @objc private func editParagraph() { model.editRequests += 1 }
 
     /// ⌘Q. Quits, or closes the window and leaves Meetfacts in the menu bar.
     @objc private func commandQ() {
@@ -159,9 +230,64 @@ extension SessionsWindowController: NSMenuDelegate {
     }
 }
 
+/// The window's state, outside any view so it outlives closing the window,
+/// and so the controller can act on it: select a session from a
+/// notification, open Settings from the menu, pause the player on close.
+@MainActor
+@Observable
+final class SessionsModel {
+    var sessions: [Session] = []
+    /// A set, not one id: the list supports shift- and command-click so a
+    /// run of old sessions can be cleared in one go.
+    var selection: Set<Session.ID> = []
+    var query = ""
+    var hits: [Session.ID: Int] = [:]
+    var pane: Pane = .transcript
+    var showingSettings = false
+    var settingsTab: SettingsSheet.Tab = .general
+    /// Re-read with the sessions, and when Settings closes, so a licence
+    /// activated there unlocks the summary behind it without a restart.
+    var allowsPro = LicenceStore.allowsPro
+    /// Bumped by Edit › Find… (⌘F) and Edit › Edit Paragraph (⌘E); the views
+    /// that own the field and the paragraphs act on the change.
+    var searchFocusRequests = 0
+    var editRequests = 0
+    /// A session the list should scroll to, set when one is opened from
+    /// outside the window.
+    var revealRequest: Session.ID?
+    /// Counts re-reads, so a pane showing "no transcript yet" can look again.
+    private(set) var reloads = 0
+    /// The audio of the selected session. One per window, because it belongs
+    /// to the window's selection rather than to whichever pane is showing.
+    @ObservationIgnored let player = SessionPlayer()
+
+    func reload() {
+        reloads += 1
+        sessions = SessionStore.list()
+        allowsPro = LicenceStore.allowsPro
+        // Gone from disk while the window was closed: not selected any more.
+        let ids = Set(sessions.map(\.id))
+        selection = selection.filter(ids.contains)
+    }
+
+    /// Select one session by folder name, clearing a search that would hide
+    /// it from the list.
+    func reveal(_ id: Session.ID) {
+        guard sessions.contains(where: { $0.id == id }) else { return }
+        if !query.isEmpty, hits[id] == nil { query = "" }
+        selection = [id]
+        revealRequest = id
+    }
+
+    func openSettings(on tab: SettingsSheet.Tab) {
+        settingsTab = tab
+        showingSettings = true
+    }
+}
+
 // MARK: - Root
 
-private enum Pane: String, CaseIterable, Identifiable {
+enum Pane: String, CaseIterable, Identifiable {
     case transcript = "Transcript"
     case summary = "Summary"
 
@@ -175,16 +301,8 @@ private enum Pane: String, CaseIterable, Identifiable {
     }
 }
 
-private struct SessionsView: View {
-    /// Set when the window was opened by "Settings…" rather than by name.
-    var openSettings = false
-    var openOnTab: SettingsSheet.Tab = .general
-
-    @State private var sessions: [Session] = SessionStore.list()
-    /// A set, not one id: the list supports shift- and command-click so a
-    /// run of old sessions can be cleared in one go.
-    @State private var selection: Set<Session.ID> = []
-    @State private var pane: Pane = .transcript
+struct SessionsView: View {
+    @Bindable var model: SessionsModel
 
     @State private var sort: SessionSort = .init(rawValue: Config.sessionSort() ?? "") ?? .newest
     @State private var appearance: AppearanceMode = AppearanceMode.named(Config.appearanceMode())
@@ -194,42 +312,41 @@ private struct SessionsView: View {
     @State private var renameRequest = false
     @State private var showingSpeakers = false
     @State private var showingActions = false
-    @State private var showingSettings = false
     /// Bumped when the theme changes. Studio's colours are static lookups
     /// rather than observable state, so nothing else would tell SwiftUI that
     /// every accent in the window is now a different colour.
     @State private var themeGeneration = 0
-    /// Which tab to open on. The menu bar can ask for a specific one, so
-    /// "Settings…" and a future "Models…" both land where they should.
-    @State private var settingsTab: SettingsSheet.Tab = .general
 
-    @State private var query = ""
-    /// The session the user asked to delete, held until they confirm.
     /// The sessions the user asked to delete, held until they confirm.
     @State private var pendingDelete: [Session] = []
-    @State private var deleteFailure: String?
-    @State private var hits: [Session.ID: Int] = [:]
+    /// A file operation that did not happen, with a title saying which one.
+    @State private var failure: Failure?
     @State private var searching = false
     private let search = TranscriptSearch()
 
-    private var ordered: [Session] { SessionStore.sorted(sessions, by: sort) }
+    private struct Failure {
+        let title: String
+        let message: String
+    }
+
+    private var ordered: [Session] { SessionStore.sorted(model.sessions, by: sort) }
 
     /// While searching, the list is the result set. Sessions whose transcript
     /// does not contain the term are gone rather than greyed: a sidebar that
     /// still shows everything has not answered the question.
     private var visible: [Session] {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return ordered }
-        return ordered.filter { hits[$0.id] != nil }
+        guard !model.query.trimmingCharacters(in: .whitespaces).isEmpty else { return ordered }
+        return ordered.filter { model.hits[$0.id] != nil }
     }
 
     /// The detail pane shows a session only when exactly one is selected;
     /// with several chosen the question "which one?" has no answer.
     private var selected: Session? {
-        guard selection.count == 1, let id = selection.first else { return nil }
-        return sessions.first { $0.id == id }
+        guard model.selection.count == 1, let id = model.selection.first else { return nil }
+        return model.sessions.first { $0.id == id }
     }
 
-    private var selectedSessions: [Session] { ordered.filter { selection.contains($0.id) } }
+    private var selectedSessions: [Session] { ordered.filter { model.selection.contains($0.id) } }
 
     private var deletePrompt: String {
         switch pendingDelete.count {
@@ -262,19 +379,23 @@ private struct SessionsView: View {
             }
         }
 
-        sessions.removeAll { removed.contains($0.id) }
-        for id in removed { hits[id] = nil }
+        model.sessions.removeAll { removed.contains($0.id) }
+        for id in removed { model.hits[id] = nil }
 
         let remaining = ordered
-        selection = remaining.isEmpty
+        model.selection = remaining.isEmpty
             ? []
             : [remaining[min(firstIndex, remaining.count - 1)].id]
 
         if !failed.isEmpty {
-            deleteFailure = failed.count == 1
-                ? "“\(failed[0])” could not be moved to the Trash."
-                : "\(failed.count) sessions could not be moved to the Trash: "
-                    + failed.joined(separator: ", ")
+            failure = Failure(
+                title: failed.count == 1
+                    ? "Could not move the session to the Trash"
+                    : "Could not move \(failed.count) sessions to the Trash",
+                message: failed.count == 1
+                    ? "“\(failed[0])” is still in the list, and nothing in it was changed."
+                    : "These are still in the list, and nothing in them was changed: "
+                        + failed.joined(separator: ", "))
         }
     }
 
@@ -282,9 +403,13 @@ private struct SessionsView: View {
     private func rename(_ session: Session, to name: String) {
         do {
             try SessionStore.rename(session, to: name)
-            reload()
+            model.reload()
         } catch {
-            deleteFailure = "Could not rename this session: \(error.localizedDescription)"
+            failure = Failure(
+                title: "Could not rename the session",
+                message: "“\(session.listTitle)” keeps its old name. Meetfacts could not write "
+                    + "the new one into the session’s folder; check that the folder still "
+                    + "exists and that you can write to it.")
         }
     }
 
@@ -302,8 +427,7 @@ private struct SessionsView: View {
         .tint(Studio.accentInk)
         .id(themeGeneration)
         .preferredColorScheme(appearance.colorScheme)
-        .searchable(text: $query, placement: .sidebar, prompt: "Search all transcripts")
-        .task(id: query) { await runSearch() }
+        .task(id: model.query) { await runSearch() }
         .confirmationDialog(
             deletePrompt,
             isPresented: Binding(
@@ -326,33 +450,175 @@ private struct SessionsView: View {
                     + "You can put them back from the Trash.")
         }
         .alert(
-            "Could not move the session to the Trash",
-            isPresented: Binding(get: { deleteFailure != nil }, set: { if !$0 { deleteFailure = nil } })
+            failure?.title ?? "",
+            isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
         ) {
-            Button("OK") { deleteFailure = nil }
+            Button("OK") { failure = nil }
         } message: {
-            Text(deleteFailure ?? "")
+            Text(failure?.message ?? "")
         }
         .sheet(isPresented: $showingSpeakers) {
-            SpeakerManager { reload() }
+            SpeakerManager { model.reload() }
         }
-        .sheet(isPresented: $showingSettings) {
+        .sheet(
+            isPresented: $model.showingSettings,
+            // A licence activated or removed in there applies to the window
+            // behind it now, not at the next launch.
+            onDismiss: { model.allowsPro = LicenceStore.allowsPro }
+        ) {
             SettingsSheet(
-                tab: settingsTab, appearance: $appearance,
+                tab: model.settingsTab, appearance: $appearance,
                 onThemeChange: { themeGeneration += 1 })
         }
         .sheet(isPresented: $showingActions) {
             ActionItems(sessions: ordered) { id in
                 showingActions = false
-                selection = [id]
-                pane = .summary
+                model.selection = [id]
+                model.pane = .summary
             }
         }
         .onAppear {
-            if selection.isEmpty, let first = ordered.first?.id { selection = [first] }
-            if openSettings {
-                settingsTab = openOnTab
-                showingSettings = true
+            if model.selection.isEmpty, let first = ordered.first?.id { model.selection = [first] }
+        }
+        // Nothing selected, or several: nothing to play.
+        .onChange(of: selected?.id) { if selected == nil { model.player.stop() } }
+        .environment(model)
+    }
+
+    private var sortBinding: Binding<SessionSort> {
+        Binding(get: { sort }, set: persist(sort:))
+    }
+
+    private var sidebar: some View {
+        LibrarySidebar(
+            sort: sortBinding, searching: searching, pendingDelete: $pendingDelete,
+            renameRequest: $renameRequest, visible: visible, ordered: ordered)
+            .navigationSplitViewColumnWidth(min: 240, ideal: 260, max: 320)
+    }
+
+    private func runSearch() async {
+        let term = model.query.trimmingCharacters(in: .whitespaces)
+        guard term.count >= 2 else {
+            model.hits = [:]
+            return
+        }
+        searching = true
+        // .task(id:) cancels the previous run when the text changes, so this
+        // debounce costs nothing on the keystrokes it never reaches.
+        try? await Task.sleep(for: .milliseconds(200))
+        guard !Task.isCancelled else { return }
+        let found = await search.hits(for: term, in: model.sessions)
+        guard !Task.isCancelled else { return }
+        model.hits = found
+        searching = false
+        // Keep a selection that is still in the results; otherwise take the
+        // first match rather than showing a session the search excluded.
+        model.selection = model.selection.filter { found[$0] != nil }
+        if model.selection.isEmpty, let first = visible.first?.id { model.selection = [first] }
+    }
+
+    private func persist(sort newSort: SessionSort) {
+        sort = newSort
+        try? Config.set("session_sort", to: newSort.rawValue)
+    }
+
+    /// A 120 ms crossfade between sessions, on a layout that stays put: the
+    /// header, the player and the pane all land at once rather than one
+    /// paragraph at a time.
+    private var detail: some View {
+        ZStack {
+            detailContent
+        }
+        .animation(Motion.crossfade, value: selected?.id)
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        if let session = selected {
+            SessionDetail(
+                session: session, pane: $model.pane, query: model.query,
+                renameRequest: $renameRequest,
+                onRename: { rename(session, to: $0) },
+                onSpeakers: { showingSpeakers = true },
+                onActions: { showingActions = true }
+            )
+            .id(session.id)
+            .transition(.opacity)
+        } else if model.selection.count > 1 {
+            // Not "nothing selected" — several are, and saying otherwise
+            // reads as though the click failed.
+            ContentUnavailableView {
+                Label("\(model.selection.count) Sessions Selected", systemImage: "checklist")
+            } description: {
+                Text("Choose one to read it, or move them all to the Trash.")
+            } actions: {
+                Button("Move \(model.selection.count) Sessions to Trash…", role: .destructive) {
+                    pendingDelete = selectedSessions
+                }
+            }
+        } else if model.sessions.isEmpty {
+            ContentUnavailableView(
+                "No Recordings",
+                systemImage: "waveform",
+                description: Text("Start one from the M in the menu bar."))
+        } else {
+            ContentUnavailableView(
+                "No Session Selected",
+                systemImage: "sidebar.left",
+                description: Text("Choose a recording from the list."))
+        }
+    }
+}
+
+// MARK: - Sidebar
+
+/// The library column: the lockup, search, the sessions by month, and what
+/// acts on the list.
+///
+/// In the order the art direction gives (§4): the compact lockup first, then
+/// search, then the list. `.searchable` put its field above everything in the
+/// column, the lockup underneath it, so search is a native NSSearchField here
+/// instead, placed where it belongs.
+struct LibrarySidebar: View {
+    @Binding var sort: SessionSort
+    var searching: Bool
+    @Binding var pendingDelete: [Session]
+    @Binding var renameRequest: Bool
+    var visible: [Session]
+    var ordered: [Session]
+
+    @Environment(SessionsModel.self) private var model
+
+    private var selectedSessions: [Session] { ordered.filter { model.selection.contains($0.id) } }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            sessionList
+                // Opened from a notification: the row it selected may be
+                // anywhere in a long list.
+                .onChange(of: model.revealRequest) {
+                    guard let id = model.revealRequest else { return }
+                    model.revealRequest = nil
+                    proxy.scrollTo(id, anchor: .center)
+                }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: Studio.Space.s) {
+                libraryHeader
+                SearchField(
+                    text: Binding(get: { model.query }, set: { model.query = $0 }),
+                    prompt: "Search all transcripts",
+                    focusRequests: model.searchFocusRequests)
+                    .padding(.horizontal, Studio.Space.m)
+            }
+            .padding(.bottom, Studio.Space.s)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { libraryFooter }
+        .overlay(alignment: .bottom) {
+            if searching {
+                ProgressView().controlSize(.small).padding(8)
+                    .padding(.bottom, 32)
+                    .accessibilityLabel("Searching")
             }
         }
     }
@@ -394,7 +660,7 @@ private struct SessionsView: View {
     private var libraryFooter: some View {
         HStack(spacing: 2) {
             Menu {
-                Picker("Sort", selection: sortBinding) {
+                Picker("Sort", selection: $sort) {
                     ForEach(SessionSort.allCases) { order in
                         Label(order.label, systemImage: order.symbol).tag(order)
                     }
@@ -407,14 +673,16 @@ private struct SessionsView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Sort the list")
+            .accessibilityLabel("Sort")
 
             Button {
-                showingSettings = true
+                model.openSettings(on: .general)
             } label: {
                 Image(systemName: "gearshape")
             }
             .buttonStyle(.borderless)
             .help("Settings")
+            .accessibilityLabel("Settings")
 
             Spacer(minLength: Studio.Space.s)
 
@@ -428,26 +696,23 @@ private struct SessionsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var sortBinding: Binding<SessionSort> {
-        Binding(get: { sort }, set: persist(sort:))
-    }
-
-    private var sidebar: some View {
-        List(selection: $selection) {
-            if !query.isEmpty && visible.isEmpty && !searching {
+    private var sessionList: some View {
+        List(selection: Binding(get: { model.selection }, set: { model.selection = $0 })) {
+            if !model.query.isEmpty && visible.isEmpty && !searching {
                 // A ContentUnavailableView inside a List sits oddly; a plain
                 // row reads as part of the list, which is what it is.
-                Text(query.count < 2 ? "Keep typing…" : "No matches")
-                    .foregroundStyle(.secondary)
+                Text(model.query.count < 2 ? "Keep typing…" : "No matches")
+                    .foregroundStyle(Studio.textSecondary)
             }
             ForEach(SessionStore.groupedByMonth(visible)) { group in
                 Section {
                     ForEach(group.sessions) { session in
                         SessionRow(
-                            session: session, matches: hits[session.id],
-                            isSelected: selection.contains(session.id)
+                            session: session, matches: model.hits[session.id],
+                            isSelected: model.selection.contains(session.id)
                         )
                         .tag(session.id)
+                        .id(session.id)
                     }
                 } header: {
                     // The one place uppercase microtext is permitted: a month
@@ -470,7 +735,7 @@ private struct SessionsView: View {
                 // where the name is. This only selects it and puts the
                 // cursor there — two places to type one name is one too many.
                 Button("Rename") {
-                    selection = [one.id]
+                    model.selection = [one.id]
                     renameRequest = true
                 }
                 if one.hasTranscript {
@@ -498,111 +763,105 @@ private struct SessionsView: View {
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .background(Studio.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) { libraryHeader }
-        .safeAreaInset(edge: .bottom, spacing: 0) { libraryFooter }
-        .navigationSplitViewColumnWidth(min: 240, ideal: 260, max: 320)
-        .overlay(alignment: .bottom) {
-            if searching {
-                ProgressView().controlSize(.small).padding(8)
-            }
-        }
-    }
-
-    private func runSearch() async {
-        let term = query.trimmingCharacters(in: .whitespaces)
-        guard term.count >= 2 else {
-            hits = [:]
-            return
-        }
-        searching = true
-        // .task(id:) cancels the previous run when the text changes, so this
-        // debounce costs nothing on the keystrokes it never reaches.
-        try? await Task.sleep(for: .milliseconds(200))
-        guard !Task.isCancelled else { return }
-        let found = await search.hits(for: term, in: sessions)
-        guard !Task.isCancelled else { return }
-        hits = found
-        searching = false
-        // Keep a selection that is still in the results; otherwise take the
-        // first match rather than showing a session the search excluded.
-        selection = selection.filter { hits[$0] != nil }
-        if selection.isEmpty, let first = visible.first?.id { selection = [first] }
-    }
-
-    private func persist(sort newSort: SessionSort) {
-        sort = newSort
-        try? Config.set("session_sort", to: newSort.rawValue)
-    }
-
-    @ViewBuilder
-    private var detail: some View {
-        if let session = selected {
-            SessionDetail(
-                session: session, pane: $pane, onChanged: reload, query: query,
-                renameRequest: $renameRequest,
-                onRename: { rename(session, to: $0) },
-                onSpeakers: { showingSpeakers = true },
-                onActions: { showingActions = true }
-            )
-            .id(session.id)
-        } else if selection.count > 1 {
-            // Not "nothing selected" — several are, and saying otherwise
-            // reads as though the click failed.
-            ContentUnavailableView {
-                Label("\(selection.count) Sessions Selected", systemImage: "checklist")
-            } description: {
-                Text("Choose one to read it, or move them all to the Trash.")
-            } actions: {
-                Button("Move \(selection.count) Sessions to Trash…", role: .destructive) {
-                    pendingDelete = selectedSessions
-                }
-            }
-        } else if sessions.isEmpty {
-            ContentUnavailableView(
-                "No Recordings",
-                systemImage: "waveform",
-                description: Text("Start one from the M in the menu bar."))
-        } else {
-            ContentUnavailableView(
-                "No Session Selected",
-                systemImage: "sidebar.left",
-                description: Text("Choose a recording from the list."))
-        }
-    }
-
-    private func reload() {
-        sessions = SessionStore.list()
     }
 }
 
-// MARK: - Sidebar
+/// The system search field, for the sidebar.
+///
+/// AppKit's own control rather than a drawn one: the magnifier, the clear
+/// button, Escape to clear and VoiceOver's "search field" all come with it.
+/// `focusRequests` going up is ⌘F (Edit › Find…).
+struct SearchField: NSViewRepresentable {
+    @Binding var text: String
+    var prompt: String
+    var focusRequests: Int
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = prompt
+        field.delegate = context.coordinator
+        field.sendsSearchStringImmediately = true
+        // The clear button changes the text without a text-change
+        // notification, so the action is wired too.
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.changed(_:))
+        field.setAccessibilityLabel(prompt)
+        return field
+    }
+
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        context.coordinator.text = $text
+        if field.stringValue != text { field.stringValue = text }
+        if context.coordinator.focusRequests != focusRequests {
+            context.coordinator.focusRequests = focusRequests
+            field.window?.makeFirstResponder(field)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text, focusRequests: focusRequests) }
+
+    @MainActor
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var text: Binding<String>
+        var focusRequests: Int
+
+        init(text: Binding<String>, focusRequests: Int) {
+            self.text = text
+            self.focusRequests = focusRequests
+        }
+
+        func controlTextDidChange(_ note: Notification) {
+            guard let field = note.object as? NSSearchField else { return }
+            changed(field)
+        }
+
+        @objc func changed(_ field: NSSearchField) {
+            if text.wrappedValue != field.stringValue { text.wrappedValue = field.stringValue }
+        }
+    }
+}
 
 private struct SessionRow: View {
     let session: Session
     var matches: Int?
     var isSelected = false
 
+    /// Raised when macOS draws the row as selected in the accent colour, and
+    /// then the text has to follow the system's inverted ink: the Studio
+    /// greys are dark text on a light page, unreadable on a blue fill.
+    @Environment(\.backgroundProminence) private var prominence
+
+    private var primary: AnyShapeStyle {
+        prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(Studio.textPrimary)
+    }
+
+    private var secondary: AnyShapeStyle {
+        prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(Studio.textSecondary)
+    }
+
     var body: some View {
         HStack(spacing: Studio.Space.s) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.listTitle)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(Studio.textPrimary)
+                    .foregroundStyle(primary)
                     .lineLimit(1)
                 Text(subtitle)
                     .font(.system(size: 12))
-                    .foregroundStyle(Studio.textSecondary)
+                    .foregroundStyle(secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
             if let matches {
                 Text("\(matches)")
                     .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(Studio.textSecondary)
+                    .foregroundStyle(secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
                     .help("\(matches) matches in this transcript")
+                    // Occurrences, where the match bar counts paragraphs.
+                    .accessibilityLabel(matches == 1 ? "1 occurrence" : "\(matches) occurrences")
             }
         }
         .padding(.vertical, Studio.Space.s)
@@ -626,20 +885,22 @@ private struct SessionRow: View {
 private struct SessionDetail: View {
     let session: Session
     @Binding var pane: Pane
-    let onChanged: () -> Void
     let query: String
     @Binding var renameRequest: Bool
     let onRename: @MainActor (String) -> Void
     let onSpeakers: @MainActor () -> Void
     let onActions: @MainActor () -> Void
 
+    @Environment(SessionsModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// nil while the title is just a title. Non-nil is the text being typed.
     @State private var titleDraft: String?
     @FocusState private var titleFocused: Bool
-    /// Owned here rather than by the transcript pane: the audio belongs to
-    /// the session, and it should not stop because you switched to Summary.
-    @StateObject private var player = SessionPlayer()
     @State private var copiedTranscript = false
+    /// The summary pane is built the first time it is asked for and kept
+    /// after that, so switching back and forth is a crossfade between two
+    /// live panes — the transcript keeps its scroll and any open edit.
+    @State private var summaryOpened = false
 
     /// Document identity, once, in the content area. Date, duration and
     /// organizer sit beneath it as one readable metadata line — not uppercase
@@ -707,40 +968,29 @@ private struct SessionDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             documentHeader
-            PlayerBar(player: player)
+            PlayerBar(player: model.player)
             Divider().overlay(Studio.lineSubtle)
-            Group {
-                switch pane {
-                case .transcript:
-                    TranscriptPane(
-                        session: session, query: query, onChanged: onChanged,
-                        onSeek: player.seek(toMs:))
-                case .summary: SummaryPane(session: session)
-                }
-            }
-            // Without this the pane shrinks to its content, and an empty
-            // state — which is small — ends up as a band across the middle
-            // with the window's own background above and below it.
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            panes
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Studio.surface)
-        // Title and subtitle belong in the title bar, not stacked on top of
-        // the content as another heading competing with the one below it.
-        // The title lives in the content header now, not duplicated as a
-        // competing toolbar headline. The window keeps its accessible
-        // identity through the navigation title, which macOS still uses.
+        // The title is in the content header, once. The toolbar does not
+        // repeat it; the window keeps it as its accessible name and in the
+        // Window menu through the navigation title.
         .navigationTitle(session.title)
-        .navigationSubtitle(subtitle)
+        .toolbar(removing: .title)
+        // Keyed on the session: switching sessions must not play the last
+        // one's audio. Loaded only when it is a different session, so
+        // closing and reopening the window keeps the place in the recording.
+        .task(id: session.id) { model.player.open(session.dir) }
+        .onChange(of: pane) { if pane == .summary { summaryOpened = true } }
         // Both, because Rename on an already-selected session leaves this view
         // in place (onChange fires) while Rename on another rebuilds it
         // (onAppear fires and onChange never sees a transition).
-        // Keyed on the session rather than onAppear: switching sessions in a
-        // split view reuses this view, and without the key the second session
-        // would play the first one's audio.
-        .task(id: session.id) { player.load(session.dir) }
-        .onDisappear { player.stop() }
-        .onAppear { if renameRequest { renameRequest = false; beginRename() } }
+        .onAppear {
+            if pane == .summary { summaryOpened = true }
+            if renameRequest { renameRequest = false; beginRename() }
+        }
         .onChange(of: renameRequest) {
             if renameRequest { renameRequest = false; beginRename() }
         }
@@ -790,6 +1040,29 @@ private struct SessionDetail: View {
         }
     }
 
+    /// Both panes stay alive once opened, crossfading in 120 ms. The hidden
+    /// one is disabled, so ⌘G and the like only reach the one you can see,
+    /// and hidden from VoiceOver.
+    private var panes: some View {
+        ZStack {
+            TranscriptPane(session: session, query: query, onSeek: model.player.seek(toMs:))
+                .opacity(pane == .transcript ? 1 : 0)
+                .disabled(pane != .transcript)
+                .accessibilityHidden(pane != .transcript)
+            if summaryOpened || pane == .summary {
+                SummaryPane(session: session)
+                    .opacity(pane == .summary ? 1 : 0)
+                    .disabled(pane != .summary)
+                    .accessibilityHidden(pane != .summary)
+            }
+        }
+        .animation(Motion.crossfade, value: pane)
+        // Without this the pane shrinks to its content, and an empty state —
+        // which is small — ends up as a band across the middle with the
+        // window's own background above and below it.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     @discardableResult
     static func copyTranscript(of session: Session) -> Bool {
         guard let markdown = SessionStore.transcriptMarkdown(for: session), !markdown.isEmpty else {
@@ -827,10 +1100,15 @@ private struct SessionDetail: View {
 private struct TranscriptPane: View {
     let session: Session
     var query: String = ""
-    var onChanged: () -> Void = {}
     /// Play from this point. The timestamps were always the right control for
     /// it; until there was a player they had nothing to do.
     var onSeek: (Int) -> Void = { _ in }
+
+    @Environment(SessionsModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// False while the Summary pane is in front: this one stays alive
+    /// underneath it, and must not act on ⌘E meant for nobody.
+    @Environment(\.isEnabled) private var isEnabled
 
     /// Read once into state, never from `body`. A transcript is hundreds of
     /// kilobytes of JSON and SwiftUI re-evaluates `body` freely — reading the
@@ -838,6 +1116,17 @@ private struct TranscriptPane: View {
     @State private var blocks: [TranscriptBlock] = []
     @State private var loaded = false
     @State private var current = 0
+    @State private var noTranscript: SessionStore.NoTranscript = .waiting
+
+    /// The paragraph being corrected, the text typed into it, and why the
+    /// last save did not happen. Held here rather than in each paragraph: a
+    /// LazyVStack lets go of rows scrolled far away, and an unsaved
+    /// correction must not go with them.
+    @State private var editing: Int?
+    @State private var draft = ""
+    @State private var editFailure: String?
+    /// Where the pointer is, so ⌘E knows which paragraph is meant.
+    @State private var hovered: Int?
 
     /// Blocks containing the search term, in reading order. Jumping between
     /// blocks rather than individual matches: a block is what is actually
@@ -848,29 +1137,33 @@ private struct TranscriptPane: View {
         return blocks.filter { SessionStore.occurrences(of: query, in: $0.text) > 0 }
     }
 
+    private var speakerOrder: [String] { SessionStore.speakerOrder(in: blocks) }
+
     var body: some View {
         Group {
             if !blocks.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView { column }
-                    .safeAreaInset(edge: .top, spacing: 0) { header(proxy) }
-                    .onChange(of: query) {
-                        current = 0
-                        jump(proxy)
-                    }
+                        .safeAreaInset(edge: .top, spacing: 0) { header(proxy) }
+                        .onChange(of: query) {
+                            current = 0
+                            jump(proxy)
+                        }
                 }
+            } else if loaded {
+                NoTranscriptView(session: session, reason: noTranscript)
             } else {
-                Empty(
-                    title: loaded ? "No Transcript" : "Loading…",
-                    symbol: "text.alignleft",
-                    message: loaded
-                        ? "This recording has not been transcribed yet." : nil)
+                Empty(title: "Loading…", symbol: "text.alignleft")
             }
         }
-        .onAppear {
-            guard !loaded else { return }
-            blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
-            loaded = true
+        .onAppear { if !loaded { load() } }
+        // Transcribed, or failed, while the window was closed: reopening
+        // (or Check Again) re-reads the list, and an empty pane looks again
+        // rather than repeating what it said last time.
+        .onChange(of: model.reloads) { if blocks.isEmpty { load() } }
+        .onChange(of: model.editRequests) {
+            guard isEnabled else { return }
+            beginEdit(hovered ?? currentMatch?.id)
         }
     }
 
@@ -878,14 +1171,25 @@ private struct TranscriptPane: View {
     /// correction callback, and inlined here the whole expression went past
     /// the type-checker's budget.
     private var column: some View {
-        LazyVStack(alignment: .leading, spacing: 20) {
+        let slots = SpeakerPalette.slots(for: speakerOrder)
+        return LazyVStack(alignment: .leading, spacing: 20) {
             ForEach(blocks) { block in
                 BlockView(
                     block: block,
+                    slot: slots[block.speaker],
                     query: query,
-                    isCurrentMatch: isCurrentMatch(block),
-                    onCorrect: { correct(block, to: $0) },
-                    onSeek: { onSeek(block.startMs) }
+                    isCurrentMatch: currentMatch?.id == block.id,
+                    isEditing: editing == block.id,
+                    canEdit: editing == nil,
+                    draft: $draft,
+                    failure: editing == block.id ? editFailure : nil,
+                    onEdit: { beginEdit(block.id) },
+                    onCancel: cancelEdit,
+                    onSave: { save(block) },
+                    onSeek: { onSeek(block.startMs) },
+                    onHover: { inside in
+                        if inside { hovered = block.id } else if hovered == block.id { hovered = nil }
+                    }
                 )
                 .id(block.id)
             }
@@ -896,8 +1200,9 @@ private struct TranscriptPane: View {
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    private func isCurrentMatch(_ block: TranscriptBlock) -> Bool {
-        matches.indices.contains(current) && matches[current].id == block.id
+    private var currentMatch: TranscriptBlock? {
+        let found = matches
+        return found.indices.contains(current) ? found[current] : nil
     }
 
     /// Split out of `body`: inlined, the nested conditionals inside
@@ -914,16 +1219,49 @@ private struct TranscriptPane: View {
         }
     }
 
-    private var speakerOrder: [String] { SessionStore.speakerOrder(in: blocks) }
-
-    private func reload() {
+    private func load() {
         blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
-        onChanged()
+        if blocks.isEmpty { noTranscript = SessionStore.NoTranscript.reason(in: session.dir) }
+        loaded = true
     }
 
-    private func correct(_ block: TranscriptBlock, to text: String) {
-        try? SessionStore.correct(block, to: text, in: session.dir)
-        reload()
+    private func reload() {
+        load()
+        model.reload()
+    }
+
+    /// One paragraph at a time. Another one's Edit is unavailable while a
+    /// correction is open, so nothing typed is ever silently discarded.
+    private func beginEdit(_ id: Int?) {
+        guard editing == nil, let id, let block = blocks.first(where: { $0.id == id }) else { return }
+        draft = block.text
+        editFailure = nil
+        editing = id
+    }
+
+    private func cancelEdit() {
+        editing = nil
+        editFailure = nil
+    }
+
+    /// Writes first, closes the editor only once the write is done. A failed
+    /// write keeps the editor open with the text in it and says why, rather
+    /// than showing the old wording as though the correction had been
+    /// thrown away (interaction spec §5).
+    private func save(_ block: TranscriptBlock) {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An empty correction would silently delete the paragraph, which is
+        // not what an accidental select-all-then-delete meant.
+        guard !text.isEmpty, text != block.text else { return cancelEdit() }
+        do {
+            try SessionStore.correct(block, to: text, in: session.dir)
+            cancelEdit()
+            reload()
+        } catch {
+            let message = SessionStore.correctionFailure(error)
+            editFailure = message
+            AccessibilityNotification.Announcement(message).post()
+        }
     }
 
     /// Finding the session is only half of finding the text, so this is the
@@ -932,14 +1270,18 @@ private struct TranscriptPane: View {
         HStack(spacing: 10) {
             Text("\(current + 1) of \(matches.count)")
                 .font(.callout.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Studio.textSecondary)
+                // The bar counts paragraphs; the sidebar counts occurrences.
+                .accessibilityLabel("Paragraph \(current + 1) of \(matches.count) with a match")
             Spacer()
             Button { step(-1, proxy) } label: { Image(systemName: "chevron.up") }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .help("Previous match (⇧⌘G)")
+                .accessibilityLabel("Previous match")
             Button { step(1, proxy) } label: { Image(systemName: "chevron.down") }
                 .keyboardShortcut("g", modifiers: .command)
                 .help("Next match (⌘G)")
+                .accessibilityLabel("Next match")
         }
         .buttonStyle(.accessoryBar)
         .padding(.horizontal, 12)
@@ -955,11 +1297,131 @@ private struct TranscriptPane: View {
         jump(proxy)
     }
 
+    /// A short scroll, or with Reduce Motion a jump: the destination is what
+    /// matters, and the travel is movement some people do not want.
     private func jump(_ proxy: ScrollViewProxy) {
-        guard matches.indices.contains(current) else { return }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            proxy.scrollTo(matches[current].id, anchor: .center)
+        guard let target = currentMatch else { return }
+        withAnimation(Motion.scroll(reduceMotion)) {
+            proxy.scrollTo(target.id, anchor: .center)
         }
+    }
+}
+
+/// Why there is no transcript yet, and the one thing to do about it.
+///
+/// "No Transcript" on its own was a dead end that looked the same whether the
+/// recording was next in the queue, stuck behind missing models, or had
+/// failed — three situations with three different remedies.
+struct NoTranscriptView: View {
+    let session: Session
+    let reason: SessionStore.NoTranscript
+
+    @Environment(SessionsModel.self) private var model
+    /// Retry pressed: it is back in the queue, which is "waiting" now.
+    @State private var retried = false
+
+    private var shown: SessionStore.NoTranscript { retried ? .waiting : reason }
+    private var retry: ((URL) -> Void)? { SessionsWindowController.shared.onRetryTranscription }
+
+    var body: some View {
+        switch shown {
+        case .off:
+            Empty(
+                title: "Not Transcribed",
+                symbol: "text.alignleft",
+                message: "Transcription is switched off in Meetfacts’s settings file, so this "
+                    + "recording is kept as audio only.")
+        case .waiting:
+            Empty(
+                title: "Waiting for the Transcript",
+                symbol: "hourglass",
+                message: "Meetfacts transcribes recordings one at a time after they stop. This one "
+                    + "is waiting its turn or being transcribed now."
+            ) {
+                Button("Check Again") { model.reload() }
+            }
+        case .modelsMissing:
+            Empty(
+                title: "Speech Models Needed",
+                symbol: "waveform",
+                message: "The recording is kept. It is transcribed as soon as the speech models are "
+                    + "installed."
+            ) {
+                Button("Open Settings › Models") { model.openSettings(on: .models) }
+                    .buttonStyle(.borderedProminent)
+            }
+        case .failed:
+            Empty(
+                title: "Transcription Failed",
+                symbol: "exclamationmark.triangle",
+                message: retry == nil
+                    ? "The recording is kept, and Meetfacts tries again the next time it starts. "
+                        + "What went wrong is in transcribe.log in the session’s folder."
+                    : "The recording is kept. What went wrong is in transcribe.log in the "
+                        + "session’s folder."
+            ) {
+                HStack {
+                    if let retry {
+                        Button("Retry") {
+                            retry(session.dir)
+                            retried = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([
+                            session.dir.appendingPathComponent("transcribe.log")
+                        ])
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Lays its children out in reading order and starts a new line when the
+/// next one would not fit, so nobody in the speaker strip is pushed past the
+/// edge of the window into a scroll nobody knows is there.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+        let frames = arrange(subviews, width: bounds.width).frames
+        for (view, frame) in zip(subviews, frames) {
+            view.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var line: CGFloat = 0
+        var widest: CGFloat = 0
+        for view in subviews {
+            // Offered the full width, so one very long name truncates rather
+            // than running off the edge on a line of its own.
+            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0, x + size.width > width {
+                x = 0
+                y += line + lineSpacing
+                line = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width + spacing
+            line = max(line, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (frames, CGSize(width: widest, height: y + line))
     }
 }
 
@@ -975,18 +1437,18 @@ private struct SpeakerBar: View {
 
     var body: some View {
         if !speakers.isEmpty {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(speakers, id: \.self) { speaker in
-                        SpeakerChip(
-                            session: session, speaker: speaker, others: speakers.filter { $0 != speaker },
-                            onRenamed: onRenamed)
-                    }
+            let slots = SpeakerPalette.slots(for: speakers)
+            FlowLayout(spacing: 8, lineSpacing: 6) {
+                ForEach(speakers, id: \.self) { speaker in
+                    SpeakerChip(
+                        session: session, speaker: speaker, slot: slots[speaker],
+                        others: speakers.filter { $0 != speaker },
+                        onRenamed: onRenamed)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
             }
-            .scrollIndicators(.never)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(.bar)
         }
     }
@@ -995,6 +1457,7 @@ private struct SpeakerBar: View {
 private struct SpeakerChip: View {
     let session: Session
     let speaker: String
+    let slot: Int?
     /// The other voices in this recording, so one can be folded into another.
     let others: [String]
     let onRenamed: () -> Void
@@ -1004,20 +1467,19 @@ private struct SpeakerChip: View {
     @State private var failure: String?
 
     private var named: Bool { SessionStore.isNamed(speaker) }
-    private var color: Color {
-        SpeakerPalette.color(for: SessionStore.colorIndex(for: speaker))
-    }
 
     var body: some View {
         Button {
             typed = named ? speaker : ""
+            failure = nil
             editing = true
         } label: {
             HStack(spacing: 6) {
-                SpeakerAvatar(name: speaker, size: 20)
+                SpeakerAvatar(name: speaker, slot: slot, size: 20)
                 Text(speaker)
                     .font(.system(size: 13))
                     .foregroundStyle(Studio.textPrimary)
+                    .lineLimit(1)
                 if !named {
                     Image(systemName: "pencil")
                         .font(.caption2)
@@ -1031,13 +1493,14 @@ private struct SpeakerChip: View {
         }
         .buttonStyle(.plain)
         .help(named ? "Rename \(speaker)" : "Name this speaker")
+        .accessibilityLabel(named ? "Rename \(speaker)" : "Name \(speaker)")
         .popover(isPresented: $editing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(named ? "Rename \(speaker)" : "Who is \(speaker)?")
                     .font(.headline)
                 Text("Also remembers the voice, so later meetings label them automatically.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 260, alignment: .leading)
 
@@ -1048,7 +1511,7 @@ private struct SpeakerChip: View {
 
                 if !session.speakerCandidates.isEmpty {
                     Divider()
-                    Text("From the invite").font(.caption).foregroundStyle(.secondary)
+                    Text("From the invite").font(.caption).foregroundStyle(Studio.textSecondary)
                     ForEach(session.speakerCandidates, id: \.self) { candidate in
                         Button(candidate) { rename(candidate) }
                             .buttonStyle(.link)
@@ -1061,15 +1524,20 @@ private struct SpeakerChip: View {
                     // compressed call audio more often than it merges two
                     // people. Until now the only remedy was re-diarizing the
                     // whole session with a speaker count you had to guess.
-                    Text("Same person as…").font(.caption).foregroundStyle(.secondary)
+                    Text("Same person as…").font(.caption).foregroundStyle(Studio.textSecondary)
                     ForEach(others, id: \.self) { other in
-                        Button("Merge into \(other)") { merge(into: other) }
+                        // Both names, so which way the merge goes is never a
+                        // guess (interaction spec §6).
+                        Button("Merge “\(speaker)” into \(other)") { merge(into: other) }
                             .buttonStyle(.link)
                     }
                 }
 
                 if let failure {
-                    Text(failure).font(.caption).foregroundStyle(.red)
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(Studio.errorInk)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 260, alignment: .leading)
                 }
 
@@ -1091,7 +1559,7 @@ private struct SpeakerChip: View {
             failure = nil
             onRenamed()
         } catch {
-            failure = "\(error)"
+            fail(SessionStore.speakerChangeFailure(error, speaker: speaker, merging: true))
         }
     }
 
@@ -1104,21 +1572,37 @@ private struct SpeakerChip: View {
             failure = nil
             onRenamed()
         } catch {
-            failure = "\(error)"
+            fail(SessionStore.speakerChangeFailure(error, speaker: speaker, merging: false))
         }
+    }
+
+    /// Said where it happened, and out loud: the typed name stays put.
+    private func fail(_ message: String) {
+        failure = message
+        AccessibilityNotification.Announcement(message).post()
     }
 }
 
-private struct BlockView: View {
+struct BlockView: View {
     let block: TranscriptBlock
+    var slot: Int?
     var query: String = ""
     var isCurrentMatch = false
-    var onCorrect: (String) -> Void = { _ in }
+    var isEditing = false
+    /// False while another paragraph is being corrected.
+    var canEdit = true
+    @Binding var draft: String
+    var failure: String?
+    var onEdit: () -> Void = {}
+    var onCancel: () -> Void = {}
+    var onSave: () -> Void = {}
     var onSeek: () -> Void = {}
+    var onHover: (Bool) -> Void = { _ in }
 
-    @State private var editing = false
-    @State private var draft = ""
-    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    @FocusState private var editButtonFocused: Bool
+    @FocusState private var editorFocused: Bool
 
     var body: some View {
         // A shared gutter so timestamps align down the page and the text
@@ -1140,89 +1624,114 @@ private struct BlockView: View {
             turn
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onHover { inside in
+            hovering = inside
+            onHover(inside)
+        }
     }
 
     private var turn: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
-            if editing {
+            if isEditing {
                 editor
             } else {
+                // Double-click selects a word again, as it does in any text.
+                // Correcting is the Edit button, ⌘E, or the VoiceOver action.
                 Text(highlightedText)
                     .font(.system(size: 15))
                     .lineSpacing(23 - 15)
                     .foregroundStyle(Studio.textPrimary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    // Double-click, because the obvious gesture for "that word
-                    // is wrong" is to click on it. A visible Edit control on
-                    // every paragraph would be hundreds of controls.
-                    .onTapGesture(count: 2) {
-                        draft = block.text
-                        editing = true
-                    }
-                    .help("Double-click to correct this")
+                    .accessibilityAction(named: "Edit Paragraph") { if canEdit { onEdit() } }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(
-            // The block you were sent to, marked so it is obvious which of the
-            // highlighted paragraphs is the one you just jumped to.
-            isCurrentMatch ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
-            in: RoundedRectangle(cornerRadius: 6))
+            // The block you were sent to: a quiet surface change and a
+            // visible outline, so it is clear which of the highlighted
+            // paragraphs is the one you just jumped to.
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isCurrentMatch ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(Studio.accentInk, lineWidth: 1.5)
+                .opacity(isCurrentMatch ? 1 : 0))
+        .animation(Motion.spring(reduceMotion), value: isCurrentMatch)
     }
 
     private var highlightedText: AttributedString {
         guard query.trimmingCharacters(in: .whitespaces).count >= 2 else {
             return AttributedString(block.text)
         }
-        return SessionStore.highlighted(
-            block.text, matching: query, tint: .yellow.opacity(0.45))
+        return SessionStore.highlighted(block.text, matching: query, tint: SearchHighlight.fill)
     }
 
     private var header: some View {
         HStack(spacing: Studio.Space.s) {
             // Colour is never the only speaker identification: the initials
             // are in the disc and the name is always beside it.
-            SpeakerAvatar(name: block.speaker, size: 22)
+            SpeakerAvatar(name: block.speaker, slot: slot, size: 22)
             Text(block.speaker)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(speakerColor)
+                .foregroundStyle(SpeakerPalette.ink(slot))
             Spacer(minLength: 0)
-            if editing {
-                Button("Cancel") { editing = false }
+            if isEditing {
+                Button("Cancel", action: onCancel)
                     .buttonStyle(.accessoryBar)
-                Button("Save") { save() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save", action: onSave)
                     .buttonStyle(.accessoryBar)
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(.return, modifiers: .command)
+            } else {
+                // On hover, or when Tab reaches it: one quiet control per
+                // paragraph, where hundreds of always-visible ones would be
+                // noise.
+                Button(action: onEdit) {
+                    Label("Edit", systemImage: "pencil")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.accessoryBar)
+                .focused($editButtonFocused)
+                .disabled(!canEdit)
+                .opacity(canEdit && (hovering || editButtonFocused) ? 1 : 0)
+                .help("Correct this paragraph (⌘E)")
+                .accessibilityLabel("Edit paragraph")
             }
         }
     }
 
     private var editor: some View {
-        TextEditor(text: $draft)
-            .font(.body)
-            .focused($focused)
-            .frame(minHeight: 72)
-            .scrollContentBackground(.hidden)
-            .padding(6)
-            .background(.quinary, in: RoundedRectangle(cornerRadius: 6))
-            .onAppear { focused = true }
-    }
-
-    private var speakerColor: Color {
-        SpeakerPalette.color(for: SessionStore.colorIndex(for: block.speaker))
-    }
-
-    private func save() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        editing = false
-        // An empty correction would silently delete the paragraph, which is
-        // not what an accidental select-all-then-delete meant.
-        guard !text.isEmpty, text != block.text else { return }
-        onCorrect(text)
+        VStack(alignment: .leading, spacing: Studio.Space.xs) {
+            TextEditor(text: $draft)
+                .font(.system(size: 15))
+                .focused($editorFocused)
+                .frame(minHeight: 72)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .background(Studio.raised, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Studio.controlBorder, lineWidth: 1))
+                .onAppear { editorFocused = true }
+                // Escape inside a text view asks for completions; here it
+                // means "never mind".
+                .onKeyPress(.escape) {
+                    onCancel()
+                    return .handled
+                }
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.errorInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("⌘Return saves · Esc cancels")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Studio.textSecondary)
+            }
+        }
     }
 }
 
@@ -1231,6 +1740,7 @@ private struct BlockView: View {
 private struct SummaryPane: View {
     let session: Session
 
+    @Environment(SessionsModel.self) private var model
     @State private var summary: MeetingSummary?
     @State private var loaded = false
     @State private var generating = false
@@ -1268,10 +1778,11 @@ private struct SummaryPane: View {
                     symbol: "doc.text",
                     message: loaded ? summaryMessage : nil
                 ) {
-                    if loaded, session.hasTranscript, !LicenceStore.allowsPro {
-                        ProLocked(
-                            feature: .autoSummary,
-                            note: "The recording, its transcript and the speakers stay yours either way.")
+                    if loaded, session.hasTranscript, !model.allowsPro {
+                        // Summaries, by hand or automatic, are Pro: the
+                        // Summarizer refuses either way. So this offers Pro,
+                        // not a Generate button that would fail.
+                        BuyPro()
                     } else if loaded && session.hasTranscript {
                         Button {
                             generate()
@@ -1282,7 +1793,7 @@ private struct SummaryPane: View {
                         if let failure {
                             Text(failure)
                                 .font(.caption)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(Studio.errorInk)
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: 420)
                                 .textSelection(.enabled)
@@ -1296,6 +1807,8 @@ private struct SummaryPane: View {
             summary = SessionStore.summary(in: session.dir)
             loaded = true
         }
+        // Summarized while the window was closed: reopening re-reads the list.
+        .onChange(of: session.hasSummary) { summary = SessionStore.summary(in: session.dir) }
         .confirmationDialog(
             "Summarize this meeting again?",
             isPresented: $regenerating, titleVisibility: .visible
@@ -1388,26 +1901,34 @@ private struct SummaryPane: View {
             }
 
             if !summary.overview.isEmpty {
-                Text(summary.overview)
-                    .font(.system(size: 16))
-                    .lineSpacing(26 - 16)
-                    .foregroundStyle(Studio.textPrimary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: Studio.Space.s) {
+                    heading("Overview")
+                    Text(summary.overview)
+                        .font(.system(size: 15))
+                        .lineSpacing(23 - 15)
+                        .foregroundStyle(Studio.textPrimary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
+            // A rule between sections, as on a composed page: the headings
+            // carry the structure, the rules only pace it.
+            if !summary.decisions.isEmpty { rule }
             list("Decisions", summary.decisions)
+            if !summary.actionItems.isEmpty { rule }
             actions(summary.actionItems)
+            if !summary.keyPoints.isEmpty { rule }
             list("Notes", summary.keyPoints)
 
-            Divider().overlay(Studio.lineSubtle)
+            rule
             HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
                 Text("Summaries can be wrong. The transcript is the record — check anything that matters against it.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                if LicenceStore.allowsPro {
+                if model.allowsPro {
                     Button("Summarize Again") { regenerating = true }
                         .buttonStyle(.accessoryBar)
                         .disabled(generating)
@@ -1418,6 +1939,13 @@ private struct SummaryPane: View {
         .padding(.vertical, Studio.Space.xl)
         .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private var rule: some View {
+        Rectangle()
+            .fill(Studio.lineSubtle)
+            .frame(height: 1)
+            .accessibilityHidden(true)
     }
 
     /// Which model wrote this, and where it ran. Both matter, and the second
@@ -1434,10 +1962,13 @@ private struct SummaryPane: View {
         .background(Studio.accentInk.opacity(0.12), in: Capsule())
     }
 
+    /// 17 pt semibold in the primary ink: the summary is a document, and its
+    /// sections are headings, not form labels.
     private func heading(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Studio.textSecondary)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(Studio.textPrimary)
+            .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder
@@ -1448,6 +1979,7 @@ private struct SummaryPane: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
                         Text("•").foregroundStyle(Studio.accentInk)
+                            .accessibilityHidden(true)
                         Text(item)
                             .font(.system(size: 15))
                             .lineSpacing(23 - 15)
@@ -1481,10 +2013,16 @@ private struct SummaryPane: View {
 
     private var summaryMessage: String {
         guard session.hasTranscript else { return "There is no transcript to summarize yet." }
+        // Not the engine plan: "Apple Intelligence will write it", followed
+        // by a lock, promised a summary the free tier does not write.
+        guard model.allowsPro else {
+            return "Summaries are part of Meetfacts Pro. The recording, its transcript and the "
+                + "speakers stay yours either way."
+        }
         // Which engine, and what it is standing in for, in the description —
         // a paragraph placed among the actions is laid out beside the button
         // rather than above it.
-        return plan ?? "Summarized on this machine — nothing is sent anywhere."
+        return plan ?? "Checking which model would write it…"
     }
 
     /// Runs the same path `meetfacts summarize` runs, which also writes summary.md
@@ -1525,13 +2063,14 @@ private struct ActionRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
-            Button(action: onToggle) {
-                Image(systemName: item.done ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 14))
-                    .foregroundStyle(item.done ? Studio.accentInk : Studio.textSecondary)
-            }
-            .buttonStyle(.plain)
-            .help(item.done ? "Mark as still open" : "Mark as done")
+            // A real checkbox, named after its task: VoiceOver reads "Send
+            // the deck, checkbox, checked" rather than "button". The label is
+            // hidden only visually, so the task text beside it stays
+            // selectable rather than becoming the checkbox's click target.
+            Toggle(item.task, isOn: Binding(get: { item.done }, set: { _ in onToggle() }))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .help(item.done ? "Mark as still open" : "Mark as done")
 
             Text(item.task)
                 .font(.system(size: 15))

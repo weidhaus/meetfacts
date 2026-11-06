@@ -75,6 +75,11 @@ struct LicencePane: View {
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            // Free or in the trial: the key below has to come from somewhere.
+            if record == nil {
+                BuyPro()
+                    .padding(.top, Studio.Space.xs)
+            }
         }
     }
 
