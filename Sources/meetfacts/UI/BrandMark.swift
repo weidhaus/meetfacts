@@ -52,6 +52,38 @@ struct BrandMark: Sendable {
         }
     }
 
+    /// A problem on the menu-bar glyph (`Health`): critical, while you are
+    /// not being recorded, is a solid disc; a warning is a ring.
+    enum Badge: Sendable, CaseIterable {
+        case warning, critical
+    }
+
+    /// Where the badge sits on the 18 pt glyph: in the top-right corner, where
+    /// a badge is looked for, in the room the M leaves there and inside the
+    /// box. `badgeClear` is cut out of the M round it, which only nicks the
+    /// apex, so the shoulder stays and it still reads as an M, not an "Mi".
+    static let badgeCentre = CGPoint(x: 16.05, y: 16.05)
+    static let badgeSize: CGFloat = 3.8
+    static let badgeWall: CGFloat = 1.1
+    static let badgeClear: CGFloat = 0.75
+
+    /// The badge alone: a disc, or a ring of `badgeWall`.
+    static func badgePath(_ badge: Badge) -> CGPath {
+        badge == .critical ? disc(badgeCentre, badgeSize)
+            : disc(badgeCentre, badgeSize - badgeWall)
+                .copy(strokingWithWidth: badgeWall, lineCap: .butt, lineJoin: .round, miterLimit: 10)
+    }
+
+    /// Everything the menu-bar glyph inks, one path: the state's M and dot,
+    /// and with a badge, the M cut back round it and the badge in the gap.
+    /// The box stays 18 pt, so the status item never changes width.
+    static func glyphPath(_ state: State, badge: Badge? = nil) -> CGPath {
+        let mark = glyph(state)
+        let ink = mark.lines.union(mark.dotPath)
+        guard let badge else { return ink }
+        return ink.subtracting(disc(badgeCentre, badgeSize + 2 * badgeClear)).union(badgePath(badge))
+    }
+
     /// One half of the M (side −1 left, +1 right): the stem from foot to apex,
     /// and the diagonal from the apex round to its cut. The diagonal's centre
     /// line runs through V and is tangent to a circle of radius
@@ -103,7 +135,7 @@ struct BrandMark: Sendable {
         return p.copy(strokingWithWidth: width, lineCap: .butt, lineJoin: .round, miterLimit: 10)
     }
 
-    private static func disc(_ c: CGPoint, _ d: CGFloat) -> CGPath {
+    static func disc(_ c: CGPoint, _ d: CGFloat) -> CGPath {
         CGPath(ellipseIn: CGRect(x: c.x - d / 2, y: c.y - d / 2, width: d, height: d), transform: nil)
     }
 }
