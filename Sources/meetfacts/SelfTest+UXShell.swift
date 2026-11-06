@@ -399,22 +399,31 @@ extension SelfTest {
     }
 
     /// One side missing: a call is on and a track carries only digital silence.
-    /// Never heard is the permission and is said in a minute; heard, then
-    /// quiet, waits 3 min, or 5 while you are the one talking.
+    /// A scope that leaves the call out, and never heard on a Mac that never
+    /// recorded system audio, are said in a minute; never heard where it has
+    /// worked waits 3 min, talking or not; heard, then quiet, waits 3 min and
+    /// never while you are the one talking.
     private func oneSideMissing(_ c: Checks) {
         /// A call on since `call` s ago; the system track silent `silent` s;
         /// the mic talking for `talked` s of the quiet.
         func them(_ silent: TimeInterval, heard: Bool = false, talked: TimeInterval = 0, call: TimeInterval? = 3_600,
-                  stalled: TimeInterval = 0, worked: Bool = false) -> Bool {
+                  stalled: TimeInterval = 0, worked: Bool = false, leftOut: Bool = false) -> Bool {
             let now: TimeInterval = 10_000
             return OneSideMissing.them(.init(
                 now: now, callSince: call.map { now - $0 }, micSoundAtCall: 0, systemSilentFor: silent,
-                systemStalled: stalled, systemHeard: heard, workedOnThisMac: worked,
+                systemStalled: stalled, systemHeard: heard, workedOnThisMac: worked, scopeLeavesOutCall: leftOut,
                 micSound: 500 + talked, micSoundAtSystemSignal: 500))
         }
-        c.expect([them(61, worked: true), them(181, worked: true), them(200, talked: 100, worked: true)],
-                 [false, true, false],
-                 "one side: never heard, but system audio has worked here — a lobby waits 3 min, never while you talk")
+        c.expect([them(61, worked: true), them(179, worked: true), them(181, worked: true)], [false, false, true],
+                 "one side: never heard, but system audio has worked here — a lobby waits 3 min")
+        c.expect([them(179, talked: 150, worked: true), them(181, talked: 150, worked: true),
+                  them(3_000, talked: 2_700, worked: true)], [false, true, true],
+                 "one side: never heard in a two-way call you talk through — still said at 3 min (a permission "
+                    + "macOS reset), the talking check is only for a track that went quiet")
+        c.expect([them(59, worked: true, leftOut: true), them(61, worked: true, leftOut: true),
+                  them(61, heard: true, talked: 61, worked: true, leftOut: true)], [false, true, true],
+                 "one side: a scope that leaves the call app out is certain — said at a minute, before any lobby "
+                    + "rule, talking or not")
         c.expect([them(59), them(61)], [false, true],
                  "one side: never heard in a call — said after a minute, not before (the permission)")
         c.expect([them(125, call: 5), them(125, call: 59), them(125, call: 61)], [false, false, true],
@@ -815,8 +824,10 @@ extension SelfTest {
         let lobby = OneSideMissing.words(heardThisRecording: false, workedOnThisMac: true, leftOut: nil)
         c.expect([lobby.id, lobby.text], ["rec.system.quiet", "No sound from the other side yet"],
                  "one side: once system audio has worked here, a silent call is “not yet”")
-        c.expect(lobby.detail.contains("Allow") || lobby.detail.contains("Privacy"), false,
-                 "one side: and the permission is not blamed for a lobby")
+        c.expect(lobby.detail.contains("expected in a lobby")
+                    && lobby.detail.contains("if macOS reset the permission, allow Meetfacts under Privacy & Security › "
+                                             + "Screen & System Audio Recording"), true,
+                 "one side: a lobby first, and the permission macOS can reset as the other cause")
         c.expect([Health.severity(of: lobby.id), Health.severity(of: firstTime.id)], [.warning, .critical],
                  "one side: “not yet” warns; the permission, which loses the call, stays critical")
         let excluded = OneSideMissing.words(heardThisRecording: false, workedOnThisMac: false, leftOut: "Zoom")

@@ -1450,8 +1450,10 @@ final class AppController {
         oneSide.workedOnThisMac = OneSideMissing.systemAudioWorked
         oneSide.micSound = session.micSoundSeconds
         if systemZeros < 1 { oneSide.micSoundAtSystemSignal = oneSide.micSound }
+        let leftOutID = OneSideMissing.leftOut(by: session.systemScope, callApps: callAppsOnMic)
+        oneSide.scopeLeavesOutCall = leftOutID != nil
         if OneSideMissing.them(oneSide) {
-            let leftOut = OneSideMissing.leftOut(by: session.systemScope, callApps: callAppsOnMic).map { id in
+            let leftOut = leftOutID.map { id in
                 NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName ?? id
             }
             let words = OneSideMissing.words(
