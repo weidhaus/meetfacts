@@ -73,8 +73,41 @@ final class RecordingSession: @unchecked Sendable {
             lines.append(
                 "No sound from other apps was recorded — check Screen & System Audio Recording.")
         }
-        if let writeError { lines.append("Part of it could not be saved: \(writeError).") }
+        if writeError != nil { lines.append("Part of it couldn’t be written to disk.") }
         return lines
+    }
+
+    /// Why a recording did not start, for someone who can only act on what
+    /// it says — no OSStatus, no NSError — and what fixes it (a `AppLink` or a
+    /// System Settings URL; nil opens the window). The menu row says
+    /// "Recording didn't start"; this is its second line.
+    static func whyNotStarted(_ error: Error) -> (detail: String, link: String?) {
+        let files = (
+            "Meetfacts couldn’t create the recording’s files. Check the disk has space and the "
+                + "recordings folder can be written to.", nil as String?)
+        switch error {
+        case MicRecorder.RecorderError.engineStartFailed:
+            return ("The microphone wouldn’t open. Check it’s connected, or pick another one.", AppLink.microphone)
+        case MicRecorder.RecorderError.formatUnsupported:
+            return ("Meetfacts can’t record this microphone’s format. Pick another one.", AppLink.microphone)
+        case MicRecorder.RecorderError.fileCreationFailed, SystemAudioRecorder.RecorderError.fileCreationFailed:
+            return files
+        case SystemAudioRecorder.RecorderError.tapCreationFailed:
+            return ("Meetfacts isn’t allowed to record other apps’ audio. Turn it on under Screen & System "
+                    + "Audio Recording.", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        case is SystemAudioRecorder.RecorderError:
+            return ("Other apps’ audio wouldn’t open. Try Sound Check, then start again.", AppLink.soundCheck)
+        case let error as CocoaError where error.isFileError:
+            return files
+        default:
+            return ("The audio devices wouldn’t open. Try again; if it keeps happening, quit and reopen Meetfacts.", nil)
+        }
+    }
+
+    /// The latest real sound on either track (`AudioLevel.soundFloor`), as
+    /// uptime, or nil while neither has had any.
+    var lastSoundUptime: TimeInterval? {
+        [mic.level.lastSoundUptime, system.level.lastSoundUptime].compactMap { $0 }.max()
     }
     var micName: String {
         mic.activeDevice?.name ?? AudioDevices.defaultInput()?.name ?? "system default"
@@ -155,6 +188,9 @@ final class RecordingSession: @unchecked Sendable {
             throw error
         }
         mark("system tap")
+        // Now as well as at stop: the menu, the window and a notification
+        // name the meeting while it records, and a crash keeps the context.
+        writeMeeting()
 
         var last: TimeInterval = 0
         let breakdown = marks.map { name, at -> String in
@@ -198,22 +234,25 @@ final class RecordingSession: @unchecked Sendable {
             try? data.write(to: dir.appendingPathComponent("meta.json"))
         }
 
-        // Written separately from meta.json so a transcript is never blocked
-        // by anything the calendar did or did not say.
-        if let meeting, !meeting.isEmpty {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            if let data = try? encoder.encode(meeting) {
-                try? data.write(to: dir.appendingPathComponent("meeting.json"), options: .atomic)
-            }
-        }
+        writeMeeting()
 
         // Compress only after meta.json is on disk. That ordering matters: if
         // this step dies halfway, the session is already complete and
         // resumable, and the worst case is tracks that are larger than they
         // needed to be — never a session that cannot be transcribed.
         compressTracks()
+    }
+
+    /// Written separately from meta.json so a transcript is never blocked by
+    /// anything the calendar did or did not say.
+    private func writeMeeting() {
+        guard let meeting, !meeting.isEmpty else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(meeting) {
+            try? data.write(to: dir.appendingPathComponent("meeting.json"), options: .atomic)
+        }
     }
 
     /// Shrink the finished LPCM tracks to AAC. Best-effort: a track that fails

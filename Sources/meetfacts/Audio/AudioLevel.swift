@@ -8,7 +8,23 @@ final class AudioLevel: @unchecked Sendable {
     private var rms: Float = 0
     private var heard = false
     private var lastSignal: TimeInterval?
+    private var lastSound: TimeInterval?
     private var zeros: TimeInterval = 0
+
+    /// RMS a buffer must reach to count as sound rather than a noise floor:
+    /// -45 dBFS. Room hiss on a laptop mic sits near -60, speech at -30 to -20.
+    /// ponytail: one fixed level for every mic; make it per-device if a quiet
+    /// talker on a far mic ever reads as silence.
+    static let soundFloor: Float = 0.0056
+
+    /// When the last buffer at or above `soundFloor` arrived (uptime), or nil.
+    /// Unlike `lastSignalUptime`, a live mic in a silent room does not keep
+    /// this fresh: it is what "nobody is talking any more" is read from.
+    var lastSoundUptime: TimeInterval? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastSound
+    }
 
     /// When the last sample that was not exactly zero arrived (system uptime,
     /// so sleep does not count), or nil if none has. `heardSignal` turns true
@@ -67,6 +83,7 @@ final class AudioLevel: @unchecked Sendable {
         rms = 0
         heard = false
         lastSignal = nil
+        lastSound = nil
         zeros = 0
         lock.unlock()
     }
@@ -74,6 +91,7 @@ final class AudioLevel: @unchecked Sendable {
     private func set(_ value: Float, heard nonZero: Bool, seconds: TimeInterval) {
         lock.lock()
         rms = value
+        if value >= Self.soundFloor { lastSound = MicRecorder.uptime }
         if nonZero {
             heard = true
             lastSignal = MicRecorder.uptime

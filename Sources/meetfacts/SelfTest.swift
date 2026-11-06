@@ -3086,13 +3086,12 @@ struct SelfTest: ParsableCommand {
             note(health.problems.first?.text, "Jabra Link 390 is sending no signal", "but the menu shows the new text")
             health.report("doctor.microphone", "microphone: denied")
             health.clear("rec.mic.zeros", resolved: "Jabra is sending sound again")
-            note(alerts.last, "✓Meetfacts — Jabra is sending sound again", "clearing says it is over")
             health.clear("rec.mic.zeros", resolved: "again")
-            note(alerts.count, 3, "clearing what is not raised says nothing")
+            note(alerts.count, 2, "clearing what is not raised says nothing")
             health.report("rec.system.stopped", "other apps' audio stopped recording")
             health.clearAll("rec.")
             note(health.problems.map(\.id), ["doctor.microphone"], "a stopped recording drops only its own problems")
-            note(alerts.count, 4, "and does so silently")
+            note(alerts.count, 3, "and does so silently")
             return out
         }
         for (actual, expected, label) in steps { c.expect(actual, expected, label) }

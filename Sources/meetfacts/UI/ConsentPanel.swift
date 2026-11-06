@@ -5,16 +5,18 @@ import SwiftUI
 ///
 /// Recording someone's private words without their agreement is an offence
 /// in Germany (§ 201 StGB), and for work conversations the GDPR wants consent
-/// asked for before recording starts and given actively. So every recording
-/// starts here (D12): Meetfacts shows the question, the owner reads it out,
-/// and the microphone opens only after "Everyone Agreed". The others' yes is
-/// then in the first seconds of the recording; the session keeps a record of
-/// the owner's tap. Wording from the HoldFn spec, §4.
+/// asked for before recording starts and given actively. So, with the step
+/// on, every recording starts here (D12): Meetfacts shows the question, the
+/// owner reads it out, and the microphone opens only after "Everyone
+/// Agreed". The others' yes is then in the first seconds of the recording;
+/// the session keeps a record of the owner's tap. Wording from the HoldFn
+/// spec, §4.
 enum Consent {
-    // Disabled by the owner on 2026-10-10. To bring it back: set to true, restore
-    // README step 2 and the two files-table rows (`git show 7fa06a3:README.md`),
-    // and drop the "Dormant" line in design/meetfacts-interaction-spec.md.
-    static let isEnabled = false
+    /// Opt-in, off by default: the owner switched the step off on 2026-10-10
+    /// (e46389b), and it comes back only for whoever turns it on in Settings
+    /// (`consent_enabled`). Read at each start, so the switch applies to the
+    /// next recording without a restart.
+    static var isEnabled: Bool { Config.consentEnabled() }
 
     enum Language: String, CaseIterable, Identifiable, Sendable {
         case deSie = "de-Sie"
