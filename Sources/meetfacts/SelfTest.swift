@@ -66,6 +66,8 @@ struct SelfTest: ParsableCommand {
             ("soundCheck", soundCheck),
             ("micRestart", micRestart),
             ("health", health),
+            ("uxShell", uxShell),
+            ("uxWindow", uxWindow),
             ("summaryParsing", summaryParsing),
             ("meetingDetection", meetingDetection),
             ("audioProcesses", audioProcesses),
@@ -2238,20 +2240,6 @@ struct SelfTest: ParsableCommand {
         c.expect(SpeakerNaming.canonical("them 1"), "them 1", "a full label passes through")
         c.expect(SpeakerNaming.canonical("Andre"), "Andre", "a name is already canonical")
 
-        print("\nSessionStore.colorIndex")
-        c.expect(SessionStore.colorIndex(for: "me"), nil, "\"me\" takes the accent, not a palette slot")
-        c.expect(SessionStore.colorIndex(for: "Me"), nil, "and case does not change that")
-        c.expect(
-            SessionStore.colorIndex(for: "them 1") == SessionStore.colorIndex(for: "them 1"), true,
-            "a speaker keeps the same colour across calls")
-        c.expect(
-            SessionStore.colorIndex(for: "them 1") != SessionStore.colorIndex(for: "them 2"), true,
-            "different speakers get different colours")
-        c.expect(
-            (0..<SessionStore.speakerPalette).contains(
-                SessionStore.colorIndex(for: "Andre") ?? -1), true,
-            "a named speaker still lands inside the palette")
-
         print("\nSessionStore.isNamed")
         c.expect(SessionStore.isNamed("them 2"), false, "a diarized label is not a name")
         c.expect(SessionStore.isNamed("them"), false, "the bare prefix is not a name either")
@@ -3084,13 +3072,12 @@ struct SelfTest: ParsableCommand {
             note(health.problems.first?.text, "Jabra Link 390 is sending no signal", "but the menu shows the new text")
             health.report("doctor.microphone", "microphone: denied")
             health.clear("rec.mic.zeros", resolved: "Jabra is sending sound again")
-            note(alerts.last, "✓Meetfacts — Jabra is sending sound again", "clearing says it is over")
             health.clear("rec.mic.zeros", resolved: "again")
-            note(alerts.count, 3, "clearing what is not raised says nothing")
+            note(alerts.count, 2, "clearing what is not raised says nothing")
             health.report("rec.system.stopped", "other apps' audio stopped recording")
             health.clearAll("rec.")
             note(health.problems.map(\.id), ["doctor.microphone"], "a stopped recording drops only its own problems")
-            note(alerts.count, 4, "and does so silently")
+            note(alerts.count, 3, "and does so silently")
             return out
         }
         for (actual, expected, label) in steps { c.expect(actual, expected, label) }

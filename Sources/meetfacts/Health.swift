@@ -4,53 +4,159 @@ import Foundation
 ///
 /// Finding out after the meeting that nothing was recorded is the failure this
 /// exists to prevent, so nothing here waits for the menu to be opened. Each
-/// problem, keyed by id ("mic.stopped", "doctor.microphone", …), alerts once
-/// when it appears — a notification, a push to the phone when
-/// `alerts_ntfy_url` is set, and a ⚠ beside the menu-bar mark that stays
-/// until it clears — and, when the caller says so, once more when it clears.
+/// problem, keyed by id ("rec.mic.stopped", "doctor.microphone", …), shows in
+/// the menu and on the menu-bar mark for as long as it lasts, and alerts — a
+/// notification, and a push to the phone when `alerts_ntfy_url` is set — by
+/// one policy, the same as holdfn's:
+///
+/// - It alerts when raised, unless `deferring` says not now for that id (the
+///   welcome window is up, which never holds a recording's own problems, or
+///   macOS has not yet asked about notifications). Then it alerts once that
+///   ends, if it is still there.
+/// - It comes back quietly — menu and mark, no alert — only within ten
+///   minutes of the clear of an occurrence that was announced and whose end
+///   was not. Quiet returns in between neither extend nor end that window,
+///   so a flapping headset alerts once per ten minutes. After a "resolved",
+///   or when nobody was ever told, its return is news.
+/// - A quiet return that lasts a minute is announced after all: it is no
+///   longer a flap, and the user's last word must not stay "all clear".
+/// - "Resolved" is said only for a problem that was announced and lasted a
+///   minute; one that came and went in seconds was never worth a second banner.
 @MainActor
 final class Health {
+    /// "You are not being recorded" outranks everything else: it sorts first
+    /// in the menu and fills the badge on the mark; a warning only rings it.
+    enum Severity: Int, Comparable, Sendable {
+        case critical, warning
+        static func < (a: Severity, b: Severity) -> Bool { a.rawValue < b.rawValue }
+    }
+
     struct Problem: Equatable {
         let id: String
         var text: String
+        /// The second line in the menu, and the notification's body.
+        var detail: String?
+        /// What clicking it opens: a System Settings URL, or one of `AppLink`'s.
         var settingsURL: String?
+        var raisedAt: Date
+        /// Its alert went out, so its end may be announced too.
+        var announced = false
+        /// Came back inside the cooldown: shown, never alerted.
+        var quiet = false
+        var severity: Severity { Health.severity(of: id) }
     }
 
-    /// Active problems, oldest first; the menu shows the first.
+    struct Alert: Equatable {
+        let title: String
+        let body: String
+        let urgent: Bool
+        /// What the notification opens when clicked.
+        let link: String?
+    }
+
+    static let resolvedAfter: TimeInterval = 60
+    static let cooldown: TimeInterval = 600
+
+    /// The problems that mean the meeting is going, or will go, unrecorded.
+    nonisolated static func severity(of id: String) -> Severity {
+        id.hasPrefix("rec.") || id == "doctor.microphone" || id == "doctor.recordings folder" ? .critical : .warning
+    }
+
+    /// Active problems, most severe first and oldest first within that; the
+    /// menu lists them in this order and the mark names the first.
     private(set) var problems: [Problem] = []
     var onChange: (() -> Void)?
-    private let alert: (_ title: String, _ body: String, _ urgent: Bool) -> Void
+    /// When an announced occurrence of each id cleared without a "resolved":
+    /// its returns are quiet for `cooldown` after. Set only by that clear,
+    /// removed only by one that says "resolved".
+    private var cleared: [String: Date] = [:]
+    /// Whether to hold back the alert for this problem id now.
+    private let deferring: (_ id: String) -> Bool
+    private let now: () -> Date
+    private let post: (Alert) -> Void
 
-    init(alert: @escaping (String, String, Bool) -> Void = alertUser) {
-        self.alert = alert
+    init(
+        deferring: @escaping (_ id: String) -> Bool, now: @escaping () -> Date = Date.init,
+        post: @escaping (Alert) -> Void
+    ) {
+        self.deferring = deferring
+        self.now = now
+        self.post = post
     }
 
-    /// Raise `id`, or update its text without alerting again.
+    /// Alerts as (title, body, urgent), never deferred.
+    convenience init(alert: @escaping (String, String, Bool) -> Void) {
+        self.init(deferring: { _ in false }) { alert($0.title, $0.body, $0.urgent) }
+    }
+
+    /// Raise `id`, or update what it says without alerting again.
     func report(_ id: String, _ text: String, detail: String? = nil, settingsURL: String? = nil) {
         if let i = problems.firstIndex(where: { $0.id == id }) {
-            guard problems[i].text != text || problems[i].settingsURL != settingsURL else { return }
+            guard problems[i].text != text || problems[i].detail != detail || problems[i].settingsURL != settingsURL
+            else { return }
             problems[i].text = text
+            problems[i].detail = detail
             problems[i].settingsURL = settingsURL
         } else {
-            problems.append(Problem(id: id, text: text, settingsURL: settingsURL))
-            FileHandle.standardError.write(Data("\(Self.stamp()) problem: \(text)\n".utf8))
-            alert("Meetfacts — \(text)", detail ?? text, true)
+            let at = now()
+            var problem = Problem(id: id, text: text, detail: detail, settingsURL: settingsURL, raisedAt: at)
+            problem.quiet = cleared[id].map { at.timeIntervalSince($0) < Self.cooldown } ?? false
+            FileHandle.standardError.write(Data(
+                "\(Self.stamp(at)) problem: \(text)\(problem.quiet ? " (again, quietly)" : "")\n".utf8))
+            if !problem.quiet, !deferring(id) { announce(&problem) }
+            let slot = problems.firstIndex { $0.severity > problem.severity } ?? problems.endIndex
+            problems.insert(problem, at: slot)
         }
         onChange?()
     }
 
-    /// Drop `id`. `resolved`, when given, tells the user it is over.
+    /// Drop `id`. `resolved`, when given, tells the user it is over — if they
+    /// were told it began and it lasted long enough to matter.
     func clear(_ id: String, resolved: String? = nil) {
-        guard let i = problems.firstIndex(where: { $0.id == id }) else { return }
-        let gone = problems.remove(at: i)
-        FileHandle.standardError.write(Data("\(Self.stamp()) resolved: \(gone.text)\n".utf8))
-        if let resolved { alert("Meetfacts — \(resolved)", "Was: \(gone.text)", false) }
+        guard let gone = drop(id) else { return }
+        let at = now()
+        if let resolved, gone.announced, at.timeIntervalSince(gone.raisedAt) >= Self.resolvedAfter {
+            post(Alert(title: "Meetfacts — \(resolved)", body: "Was: \(gone.text)", urgent: false, link: nil))
+            cleared[id] = nil
+        } else if gone.announced {
+            cleared[id] = at
+        }
+        // Never announced (quiet, or held back): the window, if any, stands as it was.
         onChange?()
     }
 
-    /// Drop every problem under `prefix` silently — a recording's own, once it stops.
+    /// Drop every problem under `prefix` silently — a recording's own, once it
+    /// stops. Not a recovery, so no cooldown: the next recording's trouble is news.
     func clearAll(_ prefix: String) {
-        for problem in problems where problem.id.hasPrefix(prefix) { clear(problem.id) }
+        cleared = cleared.filter { !$0.key.hasPrefix(prefix) }
+        let ids = problems.map(\.id).filter { $0.hasPrefix(prefix) }
+        guard !ids.isEmpty else { return }
+        for id in ids { drop(id) }
+        onChange?()
+    }
+
+    /// On the minute timer and when a deferral ends: alert what was held back
+    /// and is still here, and a quiet return that has outlasted a flap.
+    func releaseDeferred() {
+        let at = now()
+        for i in problems.indices where !problems[i].announced && !deferring(problems[i].id) {
+            guard !problems[i].quiet || at.timeIntervalSince(problems[i].raisedAt) >= Self.resolvedAfter else { continue }
+            announce(&problems[i])
+        }
+    }
+
+    private func announce(_ problem: inout Problem) {
+        problem.announced = true
+        post(Alert(title: "Meetfacts — \(problem.text)", body: problem.detail ?? problem.text, urgent: true,
+                   link: problem.settingsURL ?? AppLink.menu))
+    }
+
+    @discardableResult
+    private func drop(_ id: String) -> Problem? {
+        guard let i = problems.firstIndex(where: { $0.id == id }) else { return nil }
+        let gone = problems.remove(at: i)
+        FileHandle.standardError.write(Data("\(Self.stamp(now())) resolved: \(gone.text)\n".utf8))
+        return gone
     }
 
     /// The err.log had no timestamps, so "when did the mic stop" had no answer.
@@ -59,10 +165,27 @@ final class Health {
     }
 }
 
+/// What a problem or a notification opens, besides a System Settings URL.
+/// Strings, so one field carries either and a notification's userInfo can hold it.
+enum AppLink {
+    static let microphone = "meetfacts:microphone"
+    static let soundCheck = "meetfacts:sound-check"
+    static let models = "meetfacts:settings/models"
+    static let update = "meetfacts:update"
+    /// This menu, where every problem is listed with its fix.
+    static let menu = "meetfacts:menu"
+    /// The auto-stop countdown's: keep the recording going.
+    static let keepRecording = "meetfacts:keep-recording"
+}
+
 /// A notification on the Mac and, when `alerts_ntfy_url` is configured, a
 /// push to the phone — for the moments the user is not looking at the Mac.
-func alertUser(title: String, body: String, urgent: Bool = true) {
-    notifyUser(title: title, body: body)
+/// `category`, `id` and `userInfo` as for `notifyUser`; the push carries the words only.
+func alertUser(
+    title: String, body: String, urgent: Bool = true, category: String? = nil, id: String? = nil,
+    userInfo: [String: String] = [:]
+) {
+    notifyUser(title: title, body: body, category: category, id: id, userInfo: userInfo)
     Push.send(title: title, body: body, urgent: urgent)
 }
 

@@ -78,7 +78,7 @@ struct Session: Identifiable, Equatable {
 /// hundreds of two-second fragments each restating who is talking. Reading
 /// that is exhausting; merging a speaker's consecutive turns is how every
 /// transcript and chat interface presents the same data.
-struct TranscriptBlock: Identifiable {
+struct TranscriptBlock: Identifiable, Equatable {
     let id: Int
     let speaker: String
     let startMs: Int
@@ -331,12 +331,26 @@ enum SessionStore {
     /// boundaries were a property of how the model chunked the audio, not
     /// anything a reader chose, and preserving them would mean guessing which
     /// edited words belong to which fragment.
+    ///
+    /// `block` is the paragraph as it was when editing began. Its segment
+    /// range is only an address, and addresses move: a merge relabels, an
+    /// earlier correction collapses segments. So the file is checked first —
+    /// the same speaker and the same words at that range — and anything else
+    /// throws rather than writing the correction over whatever is there now.
     static func correct(_ block: TranscriptBlock, to text: String, in dir: URL) throws {
         var transcript = try Transcript.read(from: dir)
         let range = block.segments
         guard range.lowerBound >= 0, range.upperBound <= transcript.segments.count,
             !range.isEmpty
-        else { return }
+        else { throw CorrectionError.transcriptChanged }
+        // The words that make up the paragraph, as `blocks(from:)` joins them.
+        let spoken = transcript.segments[range].filter {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard spoken.allSatisfy({ $0.speaker == block.speaker }),
+            spoken.map({ $0.text.trimmingCharacters(in: .whitespacesAndNewlines) })
+                .joined(separator: " ") == block.text
+        else { throw CorrectionError.transcriptChanged }
 
         let first = transcript.segments[range.lowerBound]
         let last = transcript.segments[range.upperBound - 1]
@@ -347,6 +361,36 @@ enum SessionStore {
             text: text.trimmingCharacters(in: .whitespacesAndNewlines))
         transcript.segments.replaceSubrange(range, with: [replacement])
         try transcript.write(to: dir)
+    }
+
+    enum CorrectionError: Error {
+        /// The paragraph being edited is no longer where it was in the file.
+        case transcriptChanged
+    }
+
+    /// What to tell someone whose correction did not save. Their text stays
+    /// in the editor either way; this says why, and that nothing changed.
+    static func correctionFailure(_ error: Error) -> String {
+        if case CorrectionError.transcriptChanged = error {
+            return "The transcript changed while you were editing, so this correction was not saved. "
+                + "Copy your text, cancel, and edit the paragraph again."
+        }
+        return "This correction could not be saved, and the transcript still has the old wording. "
+            + "Your text is still here; try Save again."
+    }
+
+    /// What to say when renaming or merging a speaker fails, as a sentence
+    /// rather than the error's debug text. Both write the transcript last,
+    /// so whatever failed, the transcript on disk is as it was.
+    static func speakerChangeFailure(_ error: Error, speaker: String, merging: Bool) -> String {
+        if case SpeakerNaming.NamingError.unknownLabel = error {
+            return "“\(speaker)” is no longer in this transcript; it may have been renamed or "
+                + "merged in the meantime. Close this and try again."
+        }
+        return (merging
+            ? "These speakers could not be merged, and the transcript is unchanged."
+            : "The name could not be saved, and the transcript is unchanged.")
+            + " Try again; if it keeps failing, check that the session’s folder still exists."
     }
 
     /// Distinct speakers in reading order, for the bar above the transcript.
@@ -433,29 +477,48 @@ enum SessionStore {
         return attributed
     }
 
-    /// A stable colour per speaker, so a transcript can be skimmed by who is
-    /// talking rather than read line by line.
+    /// Why a session has no transcript, read from what is on disk.
     ///
-    /// Keyed off the label, not its position, so naming "them 2" to "Andre"
-    /// does not repaint the conversation — the point of a colour is that it
-    /// stays put. "me" is always the accent colour: you are not one of the
-    /// others, and you are the one label guaranteed to be present.
-    static func colorIndex(for speaker: String) -> Int? {
-        let label = speaker.lowercased()
-        guard label != "me" else { return nil }
-        // Hash rather than order of appearance: a transcript that gains a
-        // speaker on re-diarization would otherwise recolour everyone after
-        // them. djb2, so the result does not move between runs the way
-        // Swift's seeded hashValue does.
-        var hash = 5381
-        for byte in label.utf8 {
-            hash = (hash &* 33) &+ Int(byte)
-        }
-        return abs(hash) % speakerPalette
-    }
+    /// The window does not see the transcription queue, so it does not claim
+    /// to: "waiting" covers queued, in progress, and not yet picked up. The
+    /// two states with a remedy — models missing, and a failed run — are
+    /// what the coordinator writes to transcribe.log, and are told apart from
+    /// its last line.
+    enum NoTranscript: Equatable {
+        /// Transcription is switched off in the config.
+        case off
+        case waiting
+        /// The speech models are not installed (Settings › Models).
+        case modelsMissing
+        /// The last attempt failed; it can be retried.
+        case failed
 
-    /// How many distinct speaker colours exist.
-    static let speakerPalette = 6
+        static func reason(logTail: String?, modelsReady: Bool, transcriptionEnabled: Bool)
+            -> NoTranscript
+        {
+            guard transcriptionEnabled else { return .off }
+            guard modelsReady else { return .modelsMissing }
+            // "not transcribed: …" is the models case, which is over once
+            // they are installed — the recording is queued again then.
+            if let logTail, logTail.contains("transcription failed:") { return .failed }
+            return .waiting
+        }
+
+        /// The last line of the session's transcribe.log, or nil.
+        static func logTail(in dir: URL) -> String? {
+            let log = try? String(
+                contentsOf: dir.appendingPathComponent("transcribe.log"), encoding: .utf8)
+            return log?.split(whereSeparator: \.isNewline).last.map(String.init)
+        }
+
+        static func reason(in dir: URL) -> NoTranscript {
+            let speech = ModelsCommand.wanted()[0]
+            return reason(
+                logTail: logTail(in: dir),
+                modelsReady: (try? LocalModelStore.standard.ready(speech)) != nil,
+                transcriptionEnabled: Config.transcriptionEnabled())
+        }
+    }
 
     /// True once a label has been replaced by a real name. Diarization only
     /// ever produces "me" and "them N", so anything else was named by hand.

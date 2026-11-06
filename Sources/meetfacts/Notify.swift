@@ -17,23 +17,48 @@ enum Notifications {
         static let startRecording = "meetfacts.start-recording"
     }
 
-    /// Called on the main actor when a notification button is tapped, with the
-    /// action identifier. Set once at startup.
-    nonisolated(unsafe) private static var actionHandler: ((String) -> Void)?
+    /// "Transcription failed", with a button that queues it again.
+    enum TranscriptionFailed {
+        static let category = "meetfacts.transcription-failed"
+        static let retry = "meetfacts.retry-transcription"
+    }
 
-    static func onAction(_ handler: @escaping (String) -> Void) {
+    /// "Meeting seems over", with the button that keeps it recording.
+    enum AutoStop {
+        static let category = "meetfacts.auto-stop"
+        static let keepRecording = "meetfacts.keep-recording"
+        /// One request id, so the countdown, and the notice that it stopped,
+        /// replace each other rather than pile up.
+        static let id = "meetfacts.auto-stop"
+    }
+
+    /// userInfo keys: the session folder a notification is about, and a
+    /// System Settings URL or `AppLink` it opens. A click with neither does nothing.
+    static let sessionKey = "session"
+    static let linkKey = "link"
+
+    /// Called on the main actor when a notification or one of its buttons is
+    /// tapped, with the action identifier (`UNNotificationDefaultActionIdentifier`
+    /// for the notification itself) and its userInfo. Set once at startup.
+    nonisolated(unsafe) private static var actionHandler: ((String, [String: String]) -> Void)?
+
+    static func onAction(_ handler: @escaping (String, [String: String]) -> Void) {
         lock.lock()
         actionHandler = handler
         lock.unlock()
     }
 
-    fileprivate static func dispatch(_ identifier: String) {
+    fileprivate static func dispatch(_ identifier: String, _ info: [String: String]) {
         lock.lock()
         let handler = actionHandler
         lock.unlock()
         guard let handler else { return }
-        DispatchQueue.main.async { handler(identifier) }
+        DispatchQueue.main.async { handler(identifier, info) }
     }
+
+    /// Called on the main actor once macOS has an answer about notifications,
+    /// so alerts held back while it had none can go out (`Health`).
+    nonisolated(unsafe) static var onDecided: (() -> Void)?
 
     /// A real .app, not the bare binary.
     ///
@@ -65,27 +90,50 @@ enum Notifications {
             _ center: UNUserNotificationCenter,
             didReceive response: UNNotificationResponse
         ) async {
-            Notifications.dispatch(response.actionIdentifier)
+            let info = response.notification.request.content.userInfo
+            Notifications.dispatch(
+                response.actionIdentifier, info.reduce(into: [:]) { out, pair in
+                    if let key = pair.key as? String, let value = pair.value as? String { out[key] = value }
+                })
         }
     }
 
     private static let presenter = Presenter()
 
-    /// Whether the system actually let us in. Read on every post, written from
-    /// the authorization callback, so it lives behind a lock.
+    /// What the system last said. Read on every post, written from its
+    /// callbacks, so it lives behind a lock.
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var granted = false
+    nonisolated(unsafe) private static var current = UNAuthorizationStatus.notDetermined
 
     static var isAuthorized: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return granted
+        return current == .authorized || current == .provisional
     }
 
-    private static func setAuthorized(_ value: Bool) {
+    /// When `prepare()` asked, in uptime seconds.
+    nonisolated(unsafe) private static var askedAt: TimeInterval?
+    /// How long an unanswered question holds alerts back. Someone who never
+    /// answers it must still hear of a dead microphone, by push if nothing else.
+    static let undecidedLimit: TimeInterval = 120
+
+    /// macOS has not asked yet, or the question is still on screen. A post now
+    /// is silently dropped, so problems wait for the answer (`Health`) — for
+    /// `undecidedLimit` at most. The bare binary never gets asked; it posts
+    /// through AppleScript instead.
+    static var isUndecided: Bool {
         lock.lock()
-        granted = value
+        defer { lock.unlock() }
+        guard isBundled, current == .notDetermined else { return false }
+        return askedAt.map { ProcessInfo.processInfo.systemUptime - $0 < undecidedLimit } ?? true
+    }
+
+    private static func setStatus(_ value: UNAuthorizationStatus) {
+        lock.lock()
+        let decided = current == .notDetermined && value != .notDetermined
+        current = value
         lock.unlock()
+        if decided { DispatchQueue.main.async { onDecided?() } }
     }
 
     /// Ask once, at startup, and say what happened.
@@ -108,14 +156,18 @@ enum Notifications {
         // it did here, because this used to be called on the line above
         // NSApplication.run().
         DispatchQueue.main.async {
+            lock.lock()
+            askedAt = ProcessInfo.processInfo.systemUptime
+            lock.unlock()
             let center = UNUserNotificationCenter.current()
             center.delegate = presenter
             registerCategories(on: center)
             center.requestAuthorization(options: [.alert, .sound]) { ok, error in
-                setAuthorized(ok)
+                // The answer itself, not `ok`: a failed request is not a denial.
+                refresh()
                 if let error {
                     FileHandle.standardError.write(Data(
-                        "notifications: authorization failed — \(error.localizedDescription) — falling back to the generic script icon\n"
+                        "notifications: authorization failed — \(error.localizedDescription)\n"
                             .utf8))
                 } else if !ok {
                     FileHandle.standardError.write(Data(
@@ -130,7 +182,9 @@ enum Notifications {
     /// the system has never seen shows up with no button at all. Both entry
     /// points call this, so the CLI's test notification carries the same
     /// button as the daemon's real one.
-    private static func registerCategories(on center: UNUserNotificationCenter) {
+    /// Again before each meeting notification: whether Start Recording brings
+    /// Meetfacts forward follows the consent setting, which can change at any time.
+    static func registerCategories(on center: UNUserNotificationCenter = .current()) {
         center.setNotificationCategories([
             UNNotificationCategory(
                 identifier: Meeting.category,
@@ -143,7 +197,15 @@ enum Notifications {
                         options: Consent.isEnabled ? [.foreground] : [])
                 ],
                 intentIdentifiers: [],
-                options: [])
+                options: []),
+            UNNotificationCategory(
+                identifier: TranscriptionFailed.category,
+                actions: [UNNotificationAction(identifier: TranscriptionFailed.retry, title: "Retry", options: [])],
+                intentIdentifiers: [], options: []),
+            UNNotificationCategory(
+                identifier: AutoStop.category,
+                actions: [UNNotificationAction(identifier: AutoStop.keepRecording, title: "Keep Recording", options: [])],
+                intentIdentifiers: [], options: []),
         ])
     }
 
@@ -164,7 +226,7 @@ enum Notifications {
             done.signal()
         }
         done.wait()
-        setAuthorized(box.value)
+        setStatus(box.value ? .authorized : .denied)
         return box.value
     }
 
@@ -212,7 +274,7 @@ enum Notifications {
     static func refresh() {
         guard isBundled else { return }
         UNUserNotificationCenter.current().getNotificationSettings { settings in
-            setAuthorized(settings.authorizationStatus == .authorized)
+            setStatus(settings.authorizationStatus)
         }
     }
 
@@ -236,23 +298,35 @@ enum Notifications {
     }
 }
 
-func notifyUser(title: String, body: String, category: String? = nil) {
-    // Both conditions, not just the bundle. Posting through
-    // UserNotifications without authorization does not fail — the request is
-    // accepted and silently never shown, so the previous version traded a
-    // notification with the wrong icon for no notification at all.
-    guard Notifications.isBundled, Notifications.isAuthorized else {
+/// `id` replaces an earlier notification posted with the same one; `userInfo`
+/// says what a click opens (`Notifications.sessionKey`, `.linkKey`).
+func notifyUser(
+    title: String, body: String, category: String? = nil, id: String? = nil, userInfo: [String: String] = [:]
+) {
+    // A terminal-run binary is never asked about notifications, so it posts
+    // through AppleScript, with osascript's icon.
+    guard Notifications.isBundled else {
         notifyViaAppleScript(title: title, body: body)
+        return
+    }
+    // Not allowed means not shown. It used to mean AppleScript, which put
+    // the banner up anyway, wearing Script Editor's icon, for someone who had
+    // switched Meetfacts' notifications off. The menu, and the phone push
+    // when one is set, still carry every problem.
+    guard Notifications.isAuthorized else {
+        FileHandle.standardError.write(Data("notification not shown (not allowed): \(title)\n".utf8))
         return
     }
     let content = UNMutableNotificationContent()
     content.title = title
     content.body = body
-    // Only the UserNotifications path can carry a button; the AppleScript
-    // fallback above cannot, which is why the body still says what to do.
-    if let category { content.categoryIdentifier = category }
+    content.userInfo = userInfo
+    if let category {
+        content.categoryIdentifier = category
+        if category == Notifications.Meeting.category { Notifications.registerCategories() }
+    }
     UNUserNotificationCenter.current().add(
-        UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNNotificationRequest(identifier: id ?? UUID().uuidString, content: content, trigger: nil)
     ) { error in
         // Only on a real failure to post. Falling back merely because
         // authorization had not been granted *yet* is what made the icon
@@ -263,6 +337,14 @@ func notifyUser(title: String, body: String, category: String? = nil) {
             notifyViaAppleScript(title: title, body: body)
         }
     }
+}
+
+/// Withdraw a notification posted with `id`, from the screen and Notification Center.
+func withdrawNotification(_ id: String) {
+    guard Notifications.isBundled else { return }
+    let center = UNUserNotificationCenter.current()
+    center.removeDeliveredNotifications(withIdentifiers: [id])
+    center.removePendingNotificationRequests(withIdentifiers: [id])
 }
 
 /// Keeps notifications working for a terminal-launched meetfacts. The icon is

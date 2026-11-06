@@ -82,6 +82,7 @@ so they are whole pixels at 2x.
 - **Transcribing: the thin M round a ring.** The idle M, with a 5 pt ring (1.2 pt wall) on V at y 7.8 and 0.8 pt cuts. Loading the speech model counts as transcribing. A failed transcription goes back to idle and says so in the menu.
 - **Precedence:** recording, then transcribing, then idle, because a new recording can start while the last one is still transcribing.
 - Each image carries its state for VoiceOver: "Meetfacts", "Meetfacts, recording", "Meetfacts, transcribing".
+- **Problem badge:** while Health has a problem, a badge sits top right on any state, inside the 18 pt square with a 0.75 pt clear gap, so the item never changes width. A filled disc means critical ("you are not being recorded"); a ring means a warning (low disk). The description and tooltip name the first problem.
 
 ## Files
 

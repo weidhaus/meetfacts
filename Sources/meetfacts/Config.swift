@@ -168,6 +168,10 @@ enum Config {
     /// UI, so a choice made during a trial is still there afterwards.
     static func calendarEnabled() -> Bool { load()?["calendar_enabled"] as? Bool ?? false }
 
+    /// Whether every recording starts by asking the others (`Consent`). Off
+    /// unless switched on in Settings.
+    static func consentEnabled() -> Bool { load()?["consent_enabled"] as? Bool ?? false }
+
     /// Whether the welcome window has been shown (`OnboardingWindow`).
     static func onboarded() -> Bool { load()?["onboarded"] as? Bool ?? false }
 

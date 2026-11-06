@@ -70,7 +70,11 @@ final class MeetingWatcher {
             resetIfMeetingEnded()
             return
         }
-        guard let signal = MeetingDetector.currentSignal() else {
+        // Pro, asked at every tick rather than once at launch, so a trial
+        // started or a licence entered applies within a tick, without a
+        // restart. After the signal, so the keychain is read only when there
+        // is something to offer.
+        guard let signal = MeetingDetector.currentSignal(), LicenceStore.allowsPro else {
             lastNotifiedKey = nil
             streak = 0
             streakKey = nil

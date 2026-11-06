@@ -72,7 +72,7 @@ Differentiate initial loading, no summary, unavailable engine, active generation
 
 **Existing menu:** start/stop recording, microphone selection, audio-source scope, optional calendar access, summary settings, Sessions, Finder, and Quit. Recording turns the M heavy and red, and transcription swaps its dot for a hollow ring; elapsed time appears inside the menu. Transcription status is independent of recording status. Preserve these distinctions.
 
-**Dormant:** a consent panel before every recording exists in code (`Sources/meetfacts/UI/ConsentPanel.swift`) but is switched off (`Consent.isEnabled`, 2026-10-10); Start recording begins capture directly.
+**Opt-in, off by default:** the consent panel before every recording (`Sources/meetfacts/UI/ConsentPanel.swift`) runs only when Settings › Meetings › "Ask for consent before recording" is on (config `consent_enabled`, read at every start). Off, Start recording begins capture directly, as it has since 2026-10-10.
 
 **Existing limitation:** the sessions list reloads when the window is reopened or local edits trigger refresh. Selected transcripts and summaries are read into view state; the workspace does not continuously follow background processing.
 

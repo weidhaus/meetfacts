@@ -1,21 +1,67 @@
+import AppKit
 import SwiftUI
 
 /// Colours for the people in a transcript.
 ///
-/// Chosen for separation at a glance and for surviving both themes — system
-/// colours rather than invented ones, so they shift with appearance the way
-/// everything else in the window does. Six, because a meeting with more than
-/// six distinct voices is not one anybody skims by colour anyway.
+/// Six muted pairs drawn from the Studio material (amber, sage, slate, mauve,
+/// sea, clay), handed out in the order people first speak in a session — so
+/// the first four voices of any meeting are always four different colours,
+/// which a hash of the label could not promise (three of four came out brown).
+/// Renaming a voice leaves its place in the conversation, and so its colour,
+/// alone. Past six the pairs repeat; the initials and the name still differ.
+///
+/// Every value is opaque and fixed, so the contrast of each pair can be
+/// checked once, in the selftest, rather than hoped for: the ink on the
+/// reading surface, and the ink on its own tint, both at least 4.5:1 in both
+/// appearances.
 enum SpeakerPalette {
-    private static let colors: [Color] = [
-        .orange, .purple, .teal, .pink, .indigo, .brown,
+    struct Pair: Equatable {
+        let name: String
+        /// Name and initials, on the light reading surface and on `tintLight`.
+        let inkLight: UInt32
+        let inkDark: UInt32
+        /// The avatar disc behind the initials.
+        let tintLight: UInt32
+        let tintDark: UInt32
+    }
+
+    static let pairs: [Pair] = [
+        Pair(name: "amber", inkLight: 0x805019, inkDark: 0xE6BA85, tintLight: 0xF3E2CC, tintDark: 0x4A3826),
+        Pair(name: "sage", inkLight: 0x355B47, inkDark: 0xB9D8C5, tintLight: 0xDCEBE1, tintDark: 0x2E4538),
+        Pair(name: "slate", inkLight: 0x3B5577, inkDark: 0xB3C7E6, tintLight: 0xDEE5EE, tintDark: 0x2F3C52),
+        Pair(name: "mauve", inkLight: 0x6B4566, inkDark: 0xDDB8D6, tintLight: 0xEEDFEB, tintDark: 0x47334A),
+        Pair(name: "sea", inkLight: 0x2E5E63, inkDark: 0xA6D4D6, tintLight: 0xD9EBEC, tintDark: 0x24413F),
+        Pair(name: "clay", inkLight: 0x8A4A3A, inkDark: 0xE8B4A6, tintLight: 0xF3DFD9, tintDark: 0x4A3029),
     ]
 
-    /// `nil` index means "me", which takes the brand accent — you are not one
-    /// of the others, and you are the one label guaranteed to be present.
-    static func color(for index: Int?) -> Color {
-        guard let index else { return Studio.accentInk }
-        return colors[index % colors.count]
+    /// For a name with no session around it — an action item's owner, a
+    /// voice in the registry. A per-session colour there would promise an
+    /// identity across meetings that nothing backs up.
+    static let neutral = Pair(
+        name: "neutral", inkLight: 0x53636B, inkDark: 0xB5BEC2, tintLight: 0xE3E8EA, tintDark: 0x2F383C)
+
+    /// Each speaker's slot, by order of first appearance. `speakers` is
+    /// already in reading order (`SessionStore.speakerOrder`).
+    static func slots(for speakers: [String]) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for speaker in speakers where out[speaker] == nil {
+            out[speaker] = out.count % pairs.count
+        }
+        return out
+    }
+
+    static func pair(_ slot: Int?) -> Pair {
+        slot.map { pairs[$0 % pairs.count] } ?? neutral
+    }
+
+    static func ink(_ slot: Int?) -> Color {
+        let p = pair(slot)
+        return .dynamic(light: p.inkLight, dark: p.inkDark)
+    }
+
+    static func tint(_ slot: Int?) -> Color {
+        let p = pair(slot)
+        return .dynamic(light: p.tintLight, dark: p.tintDark)
     }
 }
 
@@ -26,11 +72,9 @@ enum SpeakerPalette {
 /// is always beside it, and the initials are legible without it.
 struct SpeakerAvatar: View {
     let name: String
+    /// From `SpeakerPalette.slots`; nil outside a transcript.
+    var slot: Int?
     var size: CGFloat = 24
-
-    private var color: Color {
-        SpeakerPalette.color(for: SessionStore.colorIndex(for: name))
-    }
 
     /// First letters of the first two words, so "Jane Smith" reads JS and
     /// "them 2" reads T2 — the label diarization produced is still the label
@@ -41,16 +85,73 @@ struct SpeakerAvatar: View {
         return letters.isEmpty ? "?" : letters.uppercased()
     }
 
-    /// Ink on a tint of the same colour, not white on a fill. The palette has
-    /// to survive both appearances, and a fixed white label is unreadable on
-    /// the lighter half of it in either one.
     var body: some View {
         Text(Self.initials(of: name))
             .font(.system(size: size * 0.40, weight: .semibold))
-            .foregroundStyle(color)
+            .foregroundStyle(SpeakerPalette.ink(slot))
             .frame(width: size, height: size)
-            .background(color.opacity(0.18), in: Circle())
+            .background(SpeakerPalette.tint(slot), in: Circle())
             .accessibilityLabel(name)
+    }
+}
+
+/// The marked occurrences of a search term in a transcript.
+///
+/// Opaque and set per appearance, so the text over it can be checked: dark
+/// ink on pale yellow in light mode, light ink on deep ochre in dark mode.
+/// Yellow at 45% over graphite left the light text at about 4.3:1.
+enum SearchHighlight {
+    static let light: UInt32 = 0xFFE08A
+    static let dark: UInt32 = 0x6B5312
+    static let fill = Color.dynamic(light: light, dark: dark)
+}
+
+/// The window's motion, in one place so Reduce Motion is honoured everywhere.
+///
+/// Content changes are a short crossfade, which Reduce Motion keeps: an
+/// opacity change is not movement. Anything that moves — the spring on
+/// selection and the player, a scroll to a search match — is dropped when
+/// Reduce Motion is on, and the state simply changes.
+enum Motion {
+    /// Session and pane switches (art direction §6: 100–140 ms; 120 for panes).
+    static let crossfade = Animation.easeOut(duration: 0.12)
+
+    /// Selection and the player: settles without overshoot.
+    static func spring(_ reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(duration: 0.3, bounce: 0)
+    }
+
+    /// Scrolling to a search match.
+    static func scroll(_ reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(duration: 0.35, bounce: 0)
+    }
+}
+
+/// WCAG 2 contrast between two opaque sRGB colours, as `0xRRGGBB`.
+enum Contrast {
+    static func ratio(_ a: UInt32, _ b: UInt32) -> Double {
+        let (la, lb) = (luminance(a), luminance(b))
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    static func luminance(_ hex: UInt32) -> Double {
+        func channel(_ shift: UInt32) -> Double {
+            let c = Double((hex >> shift) & 0xFF) / 255
+            return c <= 0.040_45 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+}
+
+extension Color {
+    /// One colour that resolves per appearance. Studio keeps its own helper
+    /// private; this is the same thing for the tokens defined here.
+    static func dynamic(light: UInt32, dark: UInt32) -> Color {
+        Color(
+            nsColor: NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                    ? NSColor(hex: dark) : NSColor(hex: light)
+            })
     }
 }
 

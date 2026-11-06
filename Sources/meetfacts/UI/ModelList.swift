@@ -65,7 +65,7 @@ struct ModelList: View {
                     .foregroundStyle(Studio.errorInk)
             }
             Text(onThisMac
-                ? "Nothing downloads on its own, and nothing is uploaded at all. This is for summaries only: transcription uses the speech models under Settings › Models."
+                ? "Nothing downloads on its own, and the transcript stays on this Mac. This is for summaries only: transcription uses the speech models under Settings › Models."
                 : "Nothing downloads on its own. The transcript text is sent to the server you named. This is for summaries only: transcription uses the speech models under Settings › Models.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
@@ -79,7 +79,7 @@ struct ModelList: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Studio.textSecondary)
             Text(onThisMac
-                ? "Summaries are written on this Mac. Nothing is sent anywhere, and none of it needs an account or an internet connection once the weights are here. This machine has \(Hardware.ramLabel)."
+                ? "Summaries are written on this Mac, and the transcript stays here. Once the weights are downloaded, summarizing needs no account and no internet connection. This machine has \(Hardware.ramLabel)."
                 : "Summaries are written by the oMLX server you named below, not on this Mac: the transcript text, the meeting title and the attendees' names are sent to it. Meetfacts cannot tell where that server is or who runs it.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
