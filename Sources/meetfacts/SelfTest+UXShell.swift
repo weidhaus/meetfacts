@@ -751,16 +751,17 @@ extension SelfTest {
                         try await TranscriptionCoordinator.segments(of: meta, in: dir, engine: engine, labeler: nil)
                     }
                     return "\(segments.count) segments"
-                } catch is TranscriptionCoordinator.NothingTranscribed {
-                    return "nothing transcribed"
+                } catch let nothing as TranscriptionCoordinator.NothingTranscribed {
+                    return nothing.forGood ? "nothing transcribed, for good" : "nothing transcribed"
                 } catch {
                     return "\(error)"
                 }
             }
-            c.expect(outcome(both, Stub(failing: ["mic.caf", "system.caf"])), "nothing transcribed",
-                     "transcribe: every track failing is a failure, not an empty transcript saved as done")
+            c.expect(outcome(both, Stub(failing: ["mic.caf", "system.caf"])), "nothing transcribed, for good",
+                     "transcribe: every track failing is a failure, not an empty transcript saved as done — and, "
+                        + "neither being audio, one no launch retries")
             let missing = SessionMeta(tracks: [.init(file: "gone.caf", speaker: "me", offsetMs: 0)])
-            c.expect(outcome(missing, Stub()), "nothing transcribed", "transcribe: and so is no track there at all")
+            c.expect(outcome(missing, Stub()), "nothing transcribed, for good", "transcribe: and so is no track there at all")
             c.expect(outcome(both, Stub()), "0 segments",
                      "transcribe: tracks that transcribed with nobody speaking are a transcript (“Nothing was said”)")
             c.expect(outcome(both, Stub(failing: ["mic.caf"])), "nothing transcribed",
@@ -772,6 +773,10 @@ extension SelfTest {
             let short = SessionMeta(tracks: [.init(file: "short.caf", speaker: "me", offsetMs: 0)])
             c.expect(outcome(short, Stub(failing: ["short.caf"])), "0 segments",
                      "transcribe: a track too short for a word (0.1 s) is nobody speaking, not a failure every launch")
+            try writeLPCM(dir.appendingPathComponent("tone.caf"))
+            let readable = SessionMeta(tracks: [.init(file: "tone.caf", speaker: "me", offsetMs: 0)])
+            c.expect(outcome(readable, Stub(failing: ["tone.caf"])), "nothing transcribed",
+                     "transcribe: the engine failing on audio that opens fine may be the engine's fault — tried again at launch")
         }
         c.expect([0, 1].map(TranscriptionCoordinator.followsUp), [false, true],
                  "transcribe: nothing said — no “Transcript ready” and no automatic summary; one line said — both")

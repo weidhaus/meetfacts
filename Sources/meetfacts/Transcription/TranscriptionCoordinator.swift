@@ -453,7 +453,9 @@ actor TranscriptionCoordinator {
                 lastFailureWasModels = true
             } catch {
                 log(dir, "transcription failed: \(error)")
-                if error is NothingTranscribed { FileManager.default.createFile(atPath: gaveUp.path, contents: nil) }
+                if (error as? NothingTranscribed)?.forGood == true {
+                    FileManager.default.createFile(atPath: gaveUp.path, contents: nil)
+                }
                 lastFailure = (dir, title)
                 lastFailureWasModels = false
                 notifyUser(
@@ -499,9 +501,10 @@ actor TranscriptionCoordinator {
     /// summary: not one with nothing said, which has nothing to read or sum up.
     static func followsUp(segments: Int) -> Bool { segments > 0 }
 
-    /// Marks a session no track of which could be transcribed. The launch
-    /// scan leaves it alone, so it is not failed again, with a banner, at
-    /// every launch; Retry still queues it, and the next attempt removes it.
+    /// Marks a session whose tracks are all missing or unreadable
+    /// (`NothingTranscribed.forGood`). The launch scan leaves it alone, so it
+    /// is not failed again, with a banner, at every launch; Retry still queues
+    /// it, and the next attempt removes the mark.
     static let untranscribable = ".untranscribable"
 
     /// Every track failed, or none was there, or one failed and the rest held
@@ -510,6 +513,10 @@ actor TranscriptionCoordinator {
     /// rather than saved as an empty transcript.
     struct NothingTranscribed: Error, CustomStringConvertible {
         var description = "no track could be transcribed"
+        /// Every track is missing or cannot be opened as audio, so no later
+        /// attempt can do better (`untranscribable`). Not an engine that threw
+        /// on a readable track, which may be the engine's fault, not the audio's.
+        var forGood = false
     }
 
     static func exists(_ dir: URL) -> Bool { FileManager.default.fileExists(atPath: dir.path) }
@@ -556,20 +563,20 @@ actor TranscriptionCoordinator {
         of meta: SessionMeta, in dir: URL, engine: TranscriptionEngine, labeler: SpeakerLabeler?
     ) async throws -> [Transcript.Segment] {
         var merged: [Transcript.Segment] = []
-        var transcribed = 0, failed = 0
+        var transcribed = 0, failed = 0, unreadable = 0
         for track in meta.tracks {
             let audio = dir.appendingPathComponent(track.file)
             guard FileManager.default.fileExists(atPath: audio.path) else {
                 appendLog(dir, "skipping missing track \(track.file)")
+                unreadable += 1
                 continue
             }
             // Too short to hold a word — a recording stopped, or killed, as
             // it began — is a track with nobody speaking, not a failure:
             // the engine refuses anything under 0.3 s, and the session would
             // fail again at every launch.
-            if let file = try? AVAudioFile(forReading: audio),
-                Double(file.length) < file.fileFormat.sampleRate * ASRConstants.minimumAudioDurationSeconds
-            {
+            let file = try? AVAudioFile(forReading: audio)
+            if let file, Double(file.length) < file.fileFormat.sampleRate * ASRConstants.minimumAudioDurationSeconds {
                 appendLog(dir, "\(track.file) is too short to hold speech")
                 transcribed += 1
                 continue
@@ -581,6 +588,7 @@ actor TranscriptionCoordinator {
             } catch {
                 appendLog(dir, "skipping \(track.file): \(error)")
                 failed += 1
+                if file == nil { unreadable += 1 }
                 continue
             }
             transcribed += 1
@@ -600,7 +608,7 @@ actor TranscriptionCoordinator {
                 )
             }
         }
-        guard transcribed > 0 else { throw NothingTranscribed() }
+        guard transcribed > 0 else { throw NothingTranscribed(forGood: unreadable == meta.tracks.count) }
         guard failed == 0 || !merged.isEmpty else {
             throw NothingTranscribed(description: "a track could not be transcribed, and the rest held no speech")
         }
