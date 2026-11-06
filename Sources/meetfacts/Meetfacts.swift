@@ -620,6 +620,9 @@ final class AppController {
     private var ticker: Timer?
     /// A start is in flight: not recording yet, and not idle either.
     private var starting = false
+    /// Stop was pressed during that start: carried out once it is running,
+    /// and dropped if it fails, there being nothing then to stop.
+    private var stopOnceStarted = false
     /// The menu's Sound Check while nothing records.
     private let soundCheck = SoundCheck()
     /// The meter opened its own devices, so closing it must close them.
@@ -1105,20 +1108,22 @@ final class AppController {
 
     private func toggle() {
         switch Self.toggling(recording: session != nil, starting: starting) {
-        case .start?: askThenStart()
-        case .stop?: stopSession()
-        case nil: break
+        case .start: askThenStart()
+        case .stop: stopSession()
+        case .stopOnceStarted: stopOnceStarted = true
         }
     }
 
-    enum Toggle { case start, stop }
+    enum Toggle { case start, stop, stopOnceStarted }
 
     /// What Start/Stop Recording does — the menu's, the window's ⌘R, an
-    /// intent's: start when idle, stop when recording. A start in flight is
-    /// neither, and pressing again during it must not open a second tap on
-    /// the same devices.
-    nonisolated static func toggling(recording: Bool, starting: Bool) -> Toggle? {
-        starting ? nil : recording ? .stop : .start
+    /// intent's: start when idle, stop when recording. During a start the
+    /// window already says Stop Recording, and the press is kept until the
+    /// recording runs: dropped, the recording started anyway and kept on.
+    /// Never a second start, which would open a second tap on the same
+    /// devices.
+    nonisolated static func toggling(recording: Bool, starting: Bool) -> Toggle {
+        starting ? .stopOnceStarted : recording ? .stop : .start
     }
 
     /// The menu and the meeting notification both land here; nothing else
@@ -1214,6 +1219,8 @@ final class AppController {
             guard let self else { return }
             self.starting = false
             self.menuBar.updateStarting(false)
+            let stopPressed = self.stopOnceStarted
+            self.stopOnceStarted = false
             switch outcome {
             case .success(let newSession):
                 self.session = newSession
@@ -1239,6 +1246,9 @@ final class AppController {
                 }
                 self.beat(clean: false)
                 self.refreshProblem()
+                // Stop pressed while the devices opened, now there is a
+                // recording to stop: saved and queued as any other.
+                if stopPressed { self.stopSession() }
             case .failure(let error):
                 FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
                 // A row in the menu until the next start succeeds, not only a

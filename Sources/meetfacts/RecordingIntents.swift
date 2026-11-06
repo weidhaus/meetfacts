@@ -48,7 +48,8 @@ enum RecordingIntents {
 
     /// Whether Start (`start`) or Stop presses the button: Start only while
     /// nothing records or starts, so it never stops one; Stop only then, and
-    /// during a start the button itself does nothing (`AppController.toggling`).
+    /// during a start the press is kept until the recording runs
+    /// (`AppController.toggling`).
     nonisolated static func presses(start: Bool, recordingOrStarting: Bool) -> Bool {
         start != recordingOrStarting
     }
