@@ -502,17 +502,18 @@ extension SelfTest {
         try body(dir)
     }
 
-    /// Half a second of tone as a recording writes it: 16-bit LPCM in CAF.
-    private func writeLPCM(_ url: URL) throws {
+    /// Half a second of tone (or `frames` of it) as a recording writes it:
+    /// 16-bit LPCM in CAF, at 16 kHz.
+    private func writeLPCM(_ url: URL, frames: AVAudioFrameCount = 8_000) throws {
         let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000.0, AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
         ]
         let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_000)!
-        buffer.frameLength = 8_000
-        for i in 0..<8_000 { buffer.floatChannelData![0][i] = 0.2 * sin(Float(i) * 0.1) }
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+        buffer.frameLength = frames
+        for i in 0..<Int(frames) { buffer.floatChannelData![0][i] = 0.2 * sin(Float(i) * 0.1) }
         try file.write(from: buffer)
     }
 
@@ -543,9 +544,15 @@ extension SelfTest {
             c.expect(isAAC(track), false, "stop: the tracks are not compressed on the way out — the app never freezes")
             c.expect(written?["duration_seconds"] as? Int, 400, "stop: the length leaves out the time asleep")
             c.expect(written?["slept_seconds"] as? Int, 600, "stop: and records the sleep")
+            c.expect(TranscriptionCoordinator.uncompressed(in: root, skipping: []).map(\.lastPathComponent),
+                     [session.dir.lastPathComponent], "stop: with transcription off, the next launch finds it to compress")
             TranscriptionCoordinator.compressIfPending(in: session.dir)
             c.expect([isAAC(track), meta(session.dir)?["compressed"] as? Bool == true], [true, true],
                      "stop: the queue compresses before transcribing, then says so")
+            let encoded = try Data(contentsOf: track)
+            RecordingSession.compressTracks(in: session.dir)
+            c.expect(try Data(contentsOf: track) == encoded, true,
+                     "stop: a track already AAC (a quit before meta.json said so) is not encoded twice")
         }
         // Made on the main actor, checked off it, as in the health section.
         let update: [String] = MainActor.assumeIsolated {
@@ -608,6 +615,11 @@ extension SelfTest {
                      [true, true], "resume at launch: and its tracks compressed, not left at a gigabyte an hour")
             c.expect(isAAC(live.appendingPathComponent("mic.caf")) || meta(live) != nil, false,
                      "resume at launch: a skipped folder is left exactly as it was")
+            let cut = root.appendingPathComponent("2026.11.06-1200")
+            c.expect(TranscriptionCoordinator.summaryCutShort(cut), true, "resume: the cut-short summary is still owed")
+            try Data("{}".utf8).write(to: cut.appendingPathComponent("summary.json"))
+            c.expect(TranscriptionCoordinator.summaryCutShort(cut), false,
+                     "resume: and not once one was written meanwhile — queued twice, it runs once")
             try fm.removeItem(at: stopped)
             c.expect(TranscriptionCoordinator.exists(stopped), false,
                      "a queued folder that was trashed is skipped, with no failure and no Retry")
@@ -650,6 +662,10 @@ extension SelfTest {
             c.expect(outcome(missing, fails: false), "nothing transcribed", "transcribe: and so is no track there at all")
             c.expect(outcome(both, fails: false), "0 segments",
                      "transcribe: tracks that transcribed with nobody speaking are a transcript (“Nothing was said”)")
+            try writeLPCM(dir.appendingPathComponent("short.caf"), frames: 1_600)
+            let short = SessionMeta(tracks: [.init(file: "short.caf", speaker: "me", offsetMs: 0)])
+            c.expect(outcome(short, fails: true), "0 segments",
+                     "transcribe: a track too short for a word (0.1 s) is nobody speaking, not a failure every launch")
         }
     }
 

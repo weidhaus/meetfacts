@@ -1,3 +1,4 @@
+import AVFoundation
 import FluidAudio
 import Foundation
 
@@ -136,7 +137,15 @@ actor TranscriptionCoordinator {
     /// enqueue at its stop was then dropped as a duplicate. `skipping` names
     /// the recording running now, which is never queued either way.
     func resumePending(root: URL, recover: Bool = true, skipping: [URL] = []) {
-        guard Config.transcriptionEnabled() else { return }
+        guard Config.transcriptionEnabled() else {
+            // Nothing to queue, but a recording a quit stopped before its
+            // enqueue still has LPCM tracks and an on_stop hook to run.
+            for dir in Self.uncompressed(in: root, skipping: skipping) {
+                Self.compressIfPending(in: dir)
+                runHook(for: dir)
+            }
+            return
+        }
         let found = Self.pending(in: root, recover: recover, skipping: skipping)
         for dir in found.transcribe where !queue.contains(.session(dir)) && current != .session(dir) {
             queue.append(.session(dir))
@@ -182,7 +191,29 @@ actor TranscriptionCoordinator {
         }
         return (
             candidates.filter { has($0, "meta.json") && !has($0, "transcript.json") },
-            candidates.filter { has($0, summaryPending) && has($0, "transcript.json") && !has($0, "summary.json") })
+            candidates.filter(summaryCutShort))
+    }
+
+    /// A transcript whose automatic summary was started and never finished.
+    /// Asked again when its job runs: one queued while that same summary was
+    /// still being written has nothing left to do.
+    static func summaryCutShort(_ dir: URL) -> Bool {
+        let fm = FileManager.default
+        func has(_ name: String) -> Bool { fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
+        return has(summaryPending) && has("transcript.json") && !has("summary.json")
+    }
+
+    /// Sessions whose meta.json says their tracks are still LPCM.
+    static func uncompressed(in root: URL, skipping: [URL]) -> [URL] {
+        let skipped = Set(skipping.map(key))
+        let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        return entries.filter { dir in
+            guard !skipped.contains(key(dir)),
+                let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
+                let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return meta["compressed"] as? Bool == false
+        }
     }
 
     /// Compress a stopped session's tracks if its meta.json says they are
@@ -257,7 +288,11 @@ actor TranscriptionCoordinator {
     /// missing model or a model that answers badly is logged and moved past,
     /// because the transcript is the thing that matters. Why it failed is
     /// kept for the window by `Summarizer` (`SummaryFailure`).
-    private func summarizeIfEnabled(_ dir: URL) async {
+    ///
+    /// `retry`: one a crash or a quit cut short (`summaryPending`). Retried
+    /// once, unmarked: a summary that takes the app down with it must not
+    /// do so again at every launch.
+    private func summarizeIfEnabled(_ dir: URL, retry: Bool = false) async {
         // Summarizer refuses without a licence anyway; stopping here keeps a
         // predictable failure out of every transcript's log.
         guard ProFeature.autoSummary.isActive() else { return }
@@ -267,7 +302,11 @@ actor TranscriptionCoordinator {
         // flash "transcribing" between the summary and idle.
         defer { summarizing = false }
         let marker = dir.appendingPathComponent(Self.summaryPending)
-        FileManager.default.createFile(atPath: marker.path, contents: nil)
+        if retry {
+            try? FileManager.default.removeItem(at: marker)
+        } else {
+            FileManager.default.createFile(atPath: marker.path, contents: nil)
+        }
         defer { try? FileManager.default.removeItem(at: marker) }
         do {
             let summary = try await Summarizer.summarize(session: dir)
@@ -304,7 +343,10 @@ actor TranscriptionCoordinator {
                 await transcribeVoiceNote(file)
                 continue
             case .summary(let session):
-                if Self.exists(session) { await summarizeIfEnabled(session) }
+                guard Self.summaryCutShort(session) else { continue }
+                await summarizeIfEnabled(session, retry: true)
+                // The hook waits for the summary, so the quit that cut it short cut the hook too.
+                runHook(for: session)
                 continue
             }
             // Trashed or moved while it waited: nothing to transcribe, and
@@ -444,6 +486,17 @@ actor TranscriptionCoordinator {
             let audio = dir.appendingPathComponent(track.file)
             guard FileManager.default.fileExists(atPath: audio.path) else {
                 appendLog(dir, "skipping missing track \(track.file)")
+                continue
+            }
+            // Too short to hold a word — a recording stopped, or killed, as
+            // it began — is a track with nobody speaking, not a failure:
+            // the engine refuses anything under 0.3 s, and the session would
+            // fail again at every launch.
+            if let file = try? AVAudioFile(forReading: audio),
+                Double(file.length) < file.fileFormat.sampleRate * ASRConstants.minimumAudioDurationSeconds
+            {
+                appendLog(dir, "\(track.file) is too short to hold speech")
+                transcribed += 1
                 continue
             }
             appendLog(dir, "transcribing \(track.file) (\(engine.name))")

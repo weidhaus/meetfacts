@@ -127,7 +127,7 @@ struct Run: ParsableCommand {
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler {
                 FileHandle.standardError.write(Data("\nshutting down\n".utf8))
-                MainActor.assumeIsolated { controller.shutdown() }
+                MainActor.assumeIsolated { controller.shutdown(force: true) }
             }
             source.resume()
             signal(number, SIG_IGN)
@@ -669,7 +669,9 @@ final class AppController {
             return .terminateNow
         }
         NSApp.delegate = appDelegate
-        Updater.shared.isRecording = { [weak self] in self?.session != nil }
+        // A start in flight counts: a relaunch then would leave a session
+        // folder with a header and nothing else.
+        Updater.shared.isRecording = { [weak self] in self?.session != nil || self?.starting == true }
         trialEndsAt = Trial.started()?.addingTimeInterval(Double(Trial.days) * 86_400)
         menuBar.onToggle = { [weak self] in self?.toggle() }
         menuBar.onQuit = { [weak self] in self?.shutdown() }
@@ -780,7 +782,6 @@ final class AppController {
         OnboardingWindow.shared.showIfNeeded()
         refreshProblem()
         watchSpeechDownload()
-        noteTrialEnd()
 
         // Every notification click, and every button on one, lands here.
         Notifications.onAction { [weak self] action, info in self?.handleNotification(action, info) }
@@ -1058,11 +1059,16 @@ final class AppController {
 
     /// Stop and save a recording in progress, then quit. Stopped here as
     /// well as in `AppDelegate`, which every quit passes through, because
-    /// AppKit refuses a quit while a sheet is up — and a SIGTERM's process is
-    /// killed soon after whatever AppKit decides.
-    func shutdown() {
+    /// AppKit refuses a quit while a sheet is up. `force`, for a signal:
+    /// exit even then, rather than linger until launchd's SIGKILL — the
+    /// recording is saved by this point.
+    func shutdown(force: Bool = false) {
         stopSession()
         NSApp.terminate(nil)
+        // Reached only when AppKit refused.
+        guard force else { return }
+        beat(clean: true)
+        exit(0)
     }
 
     private func toggle() {
@@ -1511,9 +1517,12 @@ final class AppController {
     }
 
     /// Once, when the trial has ended with no licence: what stopped, in a
-    /// notification, instead of features going quiet with nothing said.
+    /// notification, instead of features going quiet with nothing said. On
+    /// the minute timer, and only once a notification can actually be shown
+    /// — at launch macOS has not said yet, and a dropped one would count as said.
     private func noteTrialEnd() {
-        guard let end = trialEndsAt, Date() >= end else { return }
+        guard let end = trialEndsAt, Date() >= end, !Notifications.isBundled || Notifications.isAuthorized
+        else { return }
         trialEndsAt = nil
         let said = UserDefaults.standard.bool(forKey: Self.trialEndSaidKey)
         guard Self.saysTrialEnded(endsAt: end, licensed: LicenceStore.record() != nil, alreadySaid: said, now: Date())

@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// One meeting recording: a timestamped folder holding two independent tracks
@@ -286,6 +287,10 @@ final class RecordingSession: @unchecked Sendable {
         for name in ["mic.caf", "system.caf"] {
             let url = dir.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            // Already AAC — a quit landed between the swap and meta.json
+            // saying so — is left alone: a second encode only loses quality.
+            let format = (try? AVAudioFile(forReading: url))?.fileFormat.settings[AVFormatIDKey] as? NSNumber
+            guard format?.uint32Value != kAudioFormatMPEG4AAC else { continue }
             let before = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             guard Transcode.toAAC(url) else { continue }
             let after = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
