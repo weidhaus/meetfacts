@@ -113,14 +113,21 @@ extension SelfTest {
     }
 
     private func comeback(_ c: Checks) {
-        let agent = Updater.comeback(agent: true, after: 2, uid: 501, pid: 77, bundle: "/Applications/Meetfacts.app",
-                                     build: "24")
+        let handOff = Updater.comeback(agent: true, after: 2, waitForInstall: false, uid: 501, pid: 77,
+                                       bundle: "/Applications/Meetfacts.app", build: "24")
+        c.expect(handOff[2], #"/bin/sleep 2; i=0; while /bin/kill -0 "$1" 2>/dev/null && [ "$i" -lt 30 ]; do /bin/sleep 1; "#
+                    + #"i=$((i+1)); done; /bin/kill -0 "$1" 2>/dev/null || { /bin/launchctl kickstart gui/501/com.meetfacts.Meetfacts; }; "#
+                    + "/bin/launchctl remove com.meetfacts.Meetfacts.relaunch",
+                 "a hand-off (Finder, a relaunched copy): a kickstart 2 s on, once this copy is gone — no install waited for")
+        let agent = Updater.comeback(agent: true, after: 2, waitForInstall: true, uid: 501, pid: 77,
+                                     bundle: "/Applications/Meetfacts.app", build: "24")
         c.expect(agent[2].hasPrefix("/bin/sleep 2; ") && agent[2].contains("/bin/launchctl kickstart gui/501/com.meetfacts.Meetfacts; }")
-                 && !agent[2].contains("open -g"), true, "with the agent: a kickstart, once the install is done")
+                 && !agent[2].contains("open -g"), true, "Sparkle's relaunch, with the agent: a kickstart, once the install is done")
         c.expect(agent[2].contains("/usr/bin/pgrep -x Autoupdate >/dev/null") && agent[2].contains(#"[ "$gone" -ge 2 ] && break"#),
                  true, "done means Sparkle's installer is gone (seen twice), so a refused install is back in seconds, not a minute")
         let odd = "/Users/x/My \"Apps\"; rm -rf ~/Meetfacts.app"
-        let open = Updater.comeback(agent: false, after: 60, uid: 501, pid: 77, bundle: odd, build: "24; reboot")
+        let open = Updater.comeback(agent: false, after: 60, waitForInstall: true, uid: 501, pid: 77, bundle: odd,
+                                    build: "24; reboot")
         c.expect(Array(open.suffix(4)), ["sh", "77", odd, "24; reboot"],
                  "without it: the pid, the bundle and this build are arguments")
         c.expect(open[2].contains(odd) || open[2].contains("rm -rf") || open[2].contains("reboot"), false,
