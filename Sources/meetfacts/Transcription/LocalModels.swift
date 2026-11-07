@@ -277,7 +277,11 @@ struct LocalModelStore: Sendable {
         guard let handle = folder.file(path).handle else { return nil }
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+        // A pool per chunk: `read(upToCount:)` hands back autoreleased
+        // buffers, so on a thread whose pool is not drained meanwhile (a
+        // command's main thread) hashing the speech model kept all 480 MB of
+        // it alive, beside the model the hash was checking.
+        while let chunk = autoreleasepool(invoking: { try? handle.read(upToCount: 1 << 20) }), !chunk.isEmpty {
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
@@ -453,7 +457,8 @@ struct LocalModelStore: Sendable {
 
         var hasher = SHA256()
         var size: Int64 = 0
-        while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
+        // A pool per chunk, as in `sha256(of:in:)`.
+        while let chunk = try autoreleasepool(invoking: { try input.read(upToCount: 1 << 20) }), !chunk.isEmpty {
             size += Int64(chunk.count)
             guard size <= largestFile else { throw LocalModelProblem.tooLarge(model, path) }
             hasher.update(data: chunk)
