@@ -1237,13 +1237,32 @@ private struct DetailColumn: View {
                 }
             }
         } else if model.sessions.isEmpty {
-            Empty(
-                title: "No Recordings", symbol: "waveform",
-                message: "Start one from the M in the menu bar.")
+            emptyLibrary
         } else {
             Empty(
                 title: "No Session Selected", symbol: "sidebar.left",
                 message: "Choose a recording from the list.")
+        }
+    }
+
+    /// No recordings yet. Where the app can record, the way to start is
+    /// right here (⌘R, Controls › Start Recording); `meetfacts sessions`
+    /// cannot, and points at the menu bar instead.
+    @ViewBuilder
+    private var emptyLibrary: some View {
+        if let record = SessionsWindowController.shared.onToggleRecording {
+            Empty(
+                title: "No Recordings", symbol: "waveform",
+                message: "Start one here, or from the M in the menu bar."
+            ) {
+                Button("Start Recording", action: record)
+                    .buttonStyle(.borderedProminent)
+                    .help("Start Recording (⌘R)")
+            }
+        } else {
+            Empty(
+                title: "No Recordings", symbol: "waveform",
+                message: "Start one from the M in the menu bar.")
         }
     }
 }
@@ -2617,10 +2636,16 @@ private struct SpeakerChip: View {
         } label: {
             HStack(spacing: 6) {
                 SpeakerAvatar(name: speaker, slot: slot, size: 20)
+                // Capped, so one long name from an invite does not take a
+                // row of its own and push the rest onto two more; the whole
+                // name is in the help tag and the popover.
                 Text(speaker)
                     .font(.system(size: 13))
                     .foregroundStyle(Studio.textPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 160, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
                 if !named {
                     Image(systemName: "pencil")
                         .font(.caption2)
@@ -2630,9 +2655,16 @@ private struct SpeakerChip: View {
             .padding(.leading, 4)
             .padding(.trailing, 10)
             .padding(.vertical, 3)
-            .background(.quaternary, in: Capsule())
-            .overlay {
-                if contrast == .increased { Capsule().strokeBorder(Studio.controlBorder) }
+            // With Increase Contrast an opaque fill and the control ink round
+            // it: the quaternary fill turns a heavy grey there. Circular
+            // ends: stroked, the continuous capsule drew a stub of outline
+            // past each end.
+            .background {
+                if contrast == .increased {
+                    Capsule(style: .circular).fill(Studio.raised).strokeBorder(Studio.controlBorder)
+                } else {
+                    Capsule().fill(.quaternary)
+                }
             }
         }
         .buttonStyle(.plain)
@@ -2648,15 +2680,20 @@ private struct SpeakerChip: View {
         .popover(isPresented: $presented, arrowEdge: .bottom) { popover }
     }
 
+    private var invited: [String] { SpeakerNaming.inviteNames(session.speakerCandidates, for: speaker) }
+
+    /// At most 280 points wide: a long name wraps to two lines and stops,
+    /// rather than stretching the popover across the window.
     private var popover: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(named ? "Rename \(speaker)" : "Who is \(speaker)?")
                 .font(.headline)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Text("Also remembers the voice, so later meetings label them automatically.")
                 .font(.caption)
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 260, alignment: .leading)
 
             TextField("Name", text: $typed)
                 .textFieldStyle(.roundedBorder)
@@ -2665,12 +2702,17 @@ private struct SpeakerChip: View {
                 .onSubmit { onRename(typed) }
                 .onAppear { fieldFocused = true }
 
-            if !session.speakerCandidates.isEmpty {
+            if !invited.isEmpty {
                 Divider()
                 Text("From the invite").font(.caption).foregroundStyle(Studio.textSecondary)
-                ForEach(session.speakerCandidates, id: \.self) { candidate in
-                    Button(candidate) { onRename(candidate) }
-                        .buttonStyle(.link)
+                ForEach(invited, id: \.self) { candidate in
+                    Button { onRename(candidate) } label: {
+                        Text(candidate)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.link)
                 }
             }
 
@@ -2684,8 +2726,16 @@ private struct SpeakerChip: View {
                 ForEach(others, id: \.self) { other in
                     // Both names, so which way the merge goes is never a
                     // guess (interaction spec §6). It asks before it acts.
-                    Button("Merge “\(speaker)” into \(other)…") { onMerge(other) }
-                        .buttonStyle(.link)
+                    Button { onMerge(other) } label: {
+                        // Two lines at most, cut in the middle: whatever
+                        // gives, "into" and the other name stay.
+                        Text("Merge “\(speaker)” into \(other)…")
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.link)
                 }
             }
 
@@ -2694,7 +2744,6 @@ private struct SpeakerChip: View {
                     .font(.caption)
                     .foregroundStyle(Studio.errorInk)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 260, alignment: .leading)
             }
 
             HStack {
@@ -2704,6 +2753,7 @@ private struct SpeakerChip: View {
                     .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
+        .frame(maxWidth: 280, alignment: .leading)
         .padding(14)
     }
 }

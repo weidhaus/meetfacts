@@ -1201,6 +1201,7 @@ extension SelfTest {
         libraryMemo(c)
         try folderReloads(c)
         try durationGuards(c)
+        inviteNames(c)
     }
 
     /// Item 2: one fold for the counts and the highlights. The cases where
@@ -1377,5 +1378,13 @@ extension SelfTest {
         c.expect(session.duration, nil, "meta.json with 1e20: no duration")
         c.expect(session.started != nil, true, "and the rest of it still read")
         c.expect(session.rowSubtitle(activity: .idle, mark: .notTranscribed), "Not transcribed", "and the row says what it can")
+    }
+
+    /// Item 10: the invite's names once each, and not the speaker's own.
+    private func inviteNames(_ c: Checks) {
+        let long = "Maximilian Alexander von Hohenzollern-Sigmaringen (Product Strategy, EMEA)"
+        c.expect(SpeakerNaming.inviteNames([long, "Alex", "Alex", " alex ", "Bea"], for: long), ["Alex", "Bea"],
+            "invite: duplicates and the speaker's own name left out")
+        c.expect(SpeakerNaming.inviteNames(["Alex", "Bea"], for: "them 1"), ["Alex", "Bea"], "invite: a label keeps every name")
     }
 }
