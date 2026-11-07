@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.16 — 2026-11-07
+
+### Changed
+
+- Removed: pushing alerts to an ntfy server. Alerts stay on the Mac.
+
 ## 1.2.15 — 2026-11-07
 
 ### Your recordings are safer
