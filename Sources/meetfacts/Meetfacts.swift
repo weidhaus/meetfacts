@@ -773,6 +773,7 @@ final class AppController {
                           push: "Meetfacts stopped unexpectedly", category: category)
             }
         }
+        Uninstall.removeLeftovers()
         beat(clean: false)
         // Every orderly quit — the menu, Sparkle, logout — goes through
         // terminate; a crash or a kill does not, which is what the next

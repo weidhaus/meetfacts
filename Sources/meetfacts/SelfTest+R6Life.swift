@@ -306,6 +306,7 @@ extension SelfTest {
                 "Library/HTTPStorages/com.meetfacts.Meetfacts.binarycookies", "Library/WebKit/com.meetfacts.Meetfacts",
                 "Library/Saved Application State/com.meetfacts.Meetfacts.savedState", "Library/Logs/meetfacts.out.log",
                 "Library/Logs/meetfacts.err.log", "Library/Application Support/meetfacts/heartbeat.json",
+                "Library/Application Support/Meetfacts/licence.txt",
             ], "the plan names exactly what Meetfacts put here")
             c.expect(plan.paths.allSatisfy(plan.allows), true, "and the gate lets each of them go")
             c.expect(plan.launchctl.first, ["remove", "com.meetfacts.Meetfacts.relaunch"], "the comeback job first")
