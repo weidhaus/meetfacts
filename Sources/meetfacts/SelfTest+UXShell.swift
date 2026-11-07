@@ -49,6 +49,7 @@ extension SelfTest {
         licenceCache(c)
         meetingWatch(c)
         launchedByAgent(c)
+        freeSpace(c)
         speakerOverride(c)
         scratchDefaults(c)
     }
@@ -194,6 +195,18 @@ extension SelfTest {
         ]
         c.expect(cases.map(Updater.launchedByAgent), [true, false, false, false, false],
                  "launch: only the agent's own job skips asking launchctl; Finder, Sparkle's relaunch and a terminal ask")
+    }
+
+    /// Free space is asked of the volume every five minutes, or at every
+    /// check once near the warning: each ask logs about 190 lines.
+    private func freeSpace(_ c: Checks) {
+        let far = 10 * AppController.lowDiskBytes, near = 3 * AppController.lowDiskBytes / 2
+        c.expect([AppController.capacityDue(lastBytes: nil, age: 0),
+                  AppController.capacityDue(lastBytes: far, age: 299), AppController.capacityDue(lastBytes: far, age: 300),
+                  AppController.capacityDue(lastBytes: near, age: 29), AppController.capacityDue(lastBytes: near, age: 30),
+                  AppController.capacityDue(lastBytes: AppController.lowDiskBytes / 2, age: 30)],
+                 [true, false, true, false, true, true],
+                 "free space: asked again after five minutes, after 30 s near the warning, and always after no answer")
     }
 
     /// MEETFACTS_SPEAKERS points the registry somewhere disposable, and
