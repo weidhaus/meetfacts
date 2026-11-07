@@ -1154,8 +1154,13 @@ struct LibrarySidebar: View {
                     .padding(.horizontal, Studio.Space.m)
             }
             .padding(.bottom, Studio.Space.s)
+            // The list scrolls on under both bars: without a ground of their
+            // own its rows showed through the lockup, the search field and
+            // the footer. A ShapeStyle background also fills the safe area
+            // above, under the title bar.
+            .background(Studio.sidebar)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { libraryFooter }
+        .safeAreaInset(edge: .bottom, spacing: 0) { libraryFooter.background(Studio.sidebar) }
         .overlay(alignment: .bottom) {
             if searching {
                 ProgressView().controlSize(.small).padding(8)
