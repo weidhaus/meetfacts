@@ -165,6 +165,8 @@ final class MicRecorder: @unchecked Sendable {
     /// it carries sound, no input channel takes the track over (`ChannelPick`).
     var otherSide: AudioLevel?
     private var pick = ChannelPick()
+    /// Only the tap's thread touches it, as `pick`.
+    private var writes = WriteFailures()
     private var otherSideQuiet: Bool {
         guard let heard = otherSide?.lastSoundUptime else { return true }
         return Self.uptime - heard > ChannelPick.hold
@@ -577,9 +579,10 @@ final class MicRecorder: @unchecked Sendable {
 
             do {
                 try file.write(from: buffer)
+                self.writes.note(nil, track: "mic")
             } catch {
                 self.writeError = error.localizedDescription
-                FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
+                self.writes.note(error, track: "mic")
             }
         }
     }
@@ -617,9 +620,10 @@ final class MicRecorder: @unchecked Sendable {
                 self.level.push(mono)
                 if let file { self.padIfPending(file) }
                 try file?.write(from: mono)
+                self.writes.note(nil, track: "mic")
             } catch {
                 self.writeError = error.localizedDescription
-                FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
+                self.writes.note(error, track: "mic")
             }
         }
     }
@@ -650,5 +654,27 @@ final class MicRecorder: @unchecked Sendable {
             ))
             file = nil
         }
+    }
+}
+
+/// A track's failing writes, logged once a run of them: a full disk wrote a
+/// line per buffer, about a hundred a second, into the log.
+struct WriteFailures {
+    private var streak = 0
+
+    /// One write's outcome. Logs, and returns, a line at the first failure
+    /// of a run and at the success that ends it; nil otherwise.
+    @discardableResult
+    mutating func note(_ error: Error?, track: String) -> String? {
+        let line: String?
+        if let error {
+            streak += 1
+            line = streak == 1 ? "\(track) track write failed: \(error) — not logged again until a write works\n" : nil
+        } else {
+            line = streak > 0 ? "\(track) track writes work again, after \(streak) failed\n" : nil
+            streak = 0
+        }
+        if let line { FileHandle.standardError.write(Data(line.utf8)) }
+        return line
     }
 }
