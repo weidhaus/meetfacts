@@ -113,17 +113,24 @@ extension SelfTest {
     }
 
     private func comeback(_ c: Checks) {
-        let agent = Updater.comeback(agent: true, after: 2, uid: 501, pid: 77, bundle: "/Applications/Meetfacts.app")
+        let agent = Updater.comeback(agent: true, after: 2, uid: 501, pid: 77, bundle: "/Applications/Meetfacts.app",
+                                     build: "24")
         c.expect(agent[2], "/bin/sleep 2; /bin/launchctl kickstart gui/501/com.meetfacts.Meetfacts; "
                  + "/bin/launchctl remove com.meetfacts.Meetfacts.relaunch", "with the agent: a kickstart, as before")
         let odd = "/Users/x/My \"Apps\"; rm -rf ~/Meetfacts.app"
-        let open = Updater.comeback(agent: false, after: 60, uid: 501, pid: 77, bundle: odd)
-        c.expect(Array(open.suffix(3)), ["sh", "77", odd], "without it: the pid and the bundle are arguments")
-        c.expect(open[2].contains(odd) || open[2].contains("rm -rf"), false, "never part of the script")
+        let open = Updater.comeback(agent: false, after: 60, uid: 501, pid: 77, bundle: odd, build: "24; reboot")
+        c.expect(Array(open.suffix(4)), ["sh", "77", odd, "24; reboot"],
+                 "without it: the pid, the bundle and this build are arguments")
+        c.expect(open[2].contains(odd) || open[2].contains("rm -rf") || open[2].contains("reboot"), false,
+                 "never part of the script")
         c.expect(open[2].contains(#"/usr/bin/open -g "$2""#), true, "it opens the bundle with Launch Services")
         c.expect(open[2].contains(#"[ "$i" -lt 30 ]"#), true, "after waiting 30 s at most for this copy to go")
-        c.expect(open[2].contains(#"/bin/kill -0 "$1" 2>/dev/null || /usr/bin/open"#), true,
+        c.expect(open[2].contains(#"/bin/kill -0 "$1" 2>/dev/null || { while"#), true,
                  "and opens nothing if it never went: a quit refused must not reopen after a quit meant")
+        c.expect(open[2].contains(#"[ "$i" -lt 60 ]"#)
+                 && open[2].contains(#"plutil -extract CFBundleVersion raw -o - "$2/Contents/Info.plist" 2>/dev/null) || v=;"#)
+                 && open[2].contains(#"[ -n "$v" ] && [ "$v" != "$3" ] && break"#), true,
+                 "nor while the install is still going: it waits for another build in the bundle, two minutes at most")
         c.expect(open[2].hasSuffix("/bin/launchctl remove com.meetfacts.Meetfacts.relaunch"), true,
                  "then removes itself")
     }

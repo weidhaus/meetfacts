@@ -305,21 +305,30 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     /// whenever it finally does — after a quit someone meant.
     nonisolated static let comebackPatience = 30
 
+    /// How long, counted with `comebackPatience` from the end of the first
+    /// sleep, the comeback waits for the install to finish: for a build other
+    /// than this one in the bundle, or until then. An install slower than a
+    /// minute and a half is not opened while the bundle is being swapped.
+    nonisolated static let comebackInstallLimit = 60
+
     /// What that job runs, `seconds` from now: a kickstart of the LaunchAgent
     /// when there is one; otherwise, once process `pid` has exited — within
-    /// `comebackPatience` seconds, or never — `open -g` of `bundle`, Launch
-    /// Services' own start, as Finder's would be, kept in the background.
-    /// Then it removes itself. The pid and the path are the script's
-    /// arguments, so neither is ever parsed as shell. Pure.
+    /// `comebackPatience` seconds, or never — and the bundle holds a build
+    /// other than `build`, or `comebackInstallLimit` is up, `open -g` of
+    /// `bundle`: Launch Services' own start, as Finder's would be, kept in
+    /// the background. Then it removes itself. The pid, the path and the
+    /// build are the script's arguments, so none is ever parsed as shell. Pure.
     nonisolated static func comeback(
-        agent: Bool, after seconds: Int, uid: uid_t, pid: Int32, bundle: String
+        agent: Bool, after seconds: Int, uid: uid_t, pid: Int32, bundle: String, build: String
     ) -> [String] {
         let start = agent
             ? "/bin/launchctl kickstart gui/\(uid)/\(LoginItem.label)"
             : #"i=0; while /bin/kill -0 "$1" 2>/dev/null && [ "$i" -lt \#(comebackPatience) ]; do /bin/sleep 1; i=$((i+1)); done; "#
-                + #"/bin/kill -0 "$1" 2>/dev/null || /usr/bin/open -g "$2""#
+                + #"/bin/kill -0 "$1" 2>/dev/null || { while [ "$i" -lt \#(comebackInstallLimit) ]; do "#
+                + #"v=$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$2/Contents/Info.plist" 2>/dev/null) || v=; "#
+                + #"[ -n "$v" ] && [ "$v" != "$3" ] && break; /bin/sleep 1; i=$((i+1)); done; /usr/bin/open -g "$2"; }"#
         let script = "/bin/sleep \(seconds); \(start); /bin/launchctl remove \(comebackJob)"
-        return ["/bin/sh", "-c", script, "sh", String(pid), bundle]
+        return ["/bin/sh", "-c", script, "sh", String(pid), bundle, build]
     }
 
     /// Book the comeback. False when it could not be: no LaunchAgent and no
@@ -329,9 +338,10 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
         let bundle = Bundle.main.bundlePath
         guard agent || bundle.hasSuffix(".app") else { return false }
         _ = launchctl(["remove", comebackJob])
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         let status = launchctl(
             ["submit", "-l", comebackJob, "--"]
-                + comeback(agent: agent, after: seconds, uid: getuid(), pid: getpid(), bundle: bundle))
+                + comeback(agent: agent, after: seconds, uid: getuid(), pid: getpid(), bundle: bundle, build: build))
         guard status == 0 else {
             FileHandle.standardError.write(Data(
                 "could not book Meetfacts' comeback: launchctl submit exited \(status)\n".utf8))
