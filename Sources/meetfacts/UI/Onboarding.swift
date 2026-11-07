@@ -397,7 +397,7 @@ struct OnboardingView: View {
             }
         case .models:
             if modelsInstalled { return advance() }
-            for model in missingModels { installer.download(model) }
+            for model in missingModels { installer.download(model, retryWhenOnline: true) }
         }
     }
 

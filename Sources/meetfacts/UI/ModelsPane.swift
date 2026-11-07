@@ -23,11 +23,19 @@ final class ModelInstaller {
     private(set) var received: [LocalModel: Int64] = [:]
     private(set) var busy: Set<LocalModel> = []
     private(set) var messages: [LocalModel: Message] = [:]
+    /// The last download of these failed: their button says Try Again.
+    private(set) var failedDownloads: Set<LocalModel> = []
     private(set) var testLines: [String] = []
     private(set) var testing = false
     /// Bumped whenever the files on disk may have changed, so rows re-read them.
     private(set) var generation = 0
     @ObservationIgnored private var downloads: [LocalModel: Task<Result<String?, Error>, Never>] = [:]
+    /// Downloads the welcome window started, which go again by themselves —
+    /// once — when cut off by the network (`waitsForNetwork`).
+    @ObservationIgnored private var retryWhenOnline: Set<LocalModel> = []
+    @ObservationIgnored private var waitingForNetwork: Set<LocalModel> = []
+    @ObservationIgnored private var retried: Set<LocalModel> = []
+    @ObservationIgnored private lazy var networkReturn = DownloadRetry()
 
     private let store = LocalModelStore.standard
 
@@ -38,8 +46,21 @@ final class ModelInstaller {
 
     func isDownloading(_ model: LocalModel) -> Bool { received[model] != nil }
 
-    func download(_ model: LocalModel) {
+    /// `retryWhenOnline`: the welcome window's, which goes again once by
+    /// itself if the network cuts it off. A download that cannot fit is not
+    /// started: it would fail minutes in, with the disk full for everything
+    /// else as well.
+    func download(_ model: LocalModel, retryWhenOnline: Bool = false) {
         guard downloads[model] == nil else { return }
+        waitingForNetwork.remove(model)
+        failedDownloads.remove(model)
+        if retryWhenOnline { self.retryWhenOnline.insert(model) }
+        if let available = Self.availableSpace(at: store.root), !DownloadTrouble.fits(model, available: available) {
+            generation += 1
+            failedDownloads.insert(model)
+            messages[model] = Message(text: Self.sentence(LocalModelProblem.cannotDownload(model, .diskFull)), isProblem: true)
+            return
+        }
         messages[model] = nil
         received[model] = 0
         let store = store
@@ -69,7 +90,43 @@ final class ModelInstaller {
     /// re-read whether the model was in.
     func downloadEnded(_ model: LocalModel, _ outcome: Result<String?, Error>) {
         finish(model, outcome, cancelled: "Download cancelled. Nothing was installed.")
+        if case .failure(let error) = outcome, !(error is CancellationError) { failedDownloads.insert(model) }
+        if case .failure(let error) = outcome,
+            Self.waitsForNetwork(error, asked: retryWhenOnline.contains(model), retried: retried.contains(model)) {
+            waitingForNetwork.insert(model)
+            messages[model] = Message(text: Self.waitingText, isProblem: true)
+            networkReturn.start { [weak self] in self?.backOnline() }
+        }
         received[model] = nil
+    }
+
+    static let waitingText = "This Mac is offline. Meetfacts downloads them as soon as it is back online, or press Try Again."
+
+    /// Whether a failed download goes again by itself when the Mac is back
+    /// online: the network cut it off, the welcome window started it, and it
+    /// has not gone again already. Pure.
+    nonisolated static func waitsForNetwork(_ error: Error, asked: Bool, retried: Bool) -> Bool {
+        guard asked, !retried, case .cannotDownload(_, .offline)? = error as? LocalModelProblem else { return false }
+        return true
+    }
+
+    private func backOnline() {
+        let models = waitingForNetwork
+        waitingForNetwork = []
+        for model in models where downloads[model] == nil {
+            FileHandle.standardError.write(Data("back online — downloading the \(model.title) again\n".utf8))
+            retried.insert(model)
+            download(model)
+        }
+    }
+
+    /// Free space for `folder`, or the nearest folder above it that is there.
+    /// Important usage counts what macOS would purge to make room.
+    static func availableSpace(at folder: URL) -> Int64? {
+        var url = folder
+        while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url.deleteLastPathComponent() }
+        return (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
     }
 
     func cancel(_ model: LocalModel) {
@@ -162,7 +219,7 @@ final class ModelInstaller {
 
     /// A sentence the error carries, else the store's message, which starts
     /// in lower case to follow "✗ name:" in Terminal.
-    static func sentence(_ error: Error) -> String {
+    nonisolated static func sentence(_ error: Error) -> String {
         let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
         return text.prefix(1).uppercased() + text.dropFirst()
     }
@@ -319,6 +376,9 @@ struct ModelsPane: View {
                 if state.installed {
                     Button("Verify") { installer.verify(model) }
                         .accessibilityLabel("Verify \(Self.name(model))")
+                } else if installer.failedDownloads.contains(model) {
+                    Button("Try Again") { installer.download(model) }
+                        .accessibilityLabel("Download \(Self.name(model)) again")
                 } else {
                     Button("Download (\(model.approximateSize.replacingOccurrences(of: "~", with: "")))") {
                         installer.download(model)
