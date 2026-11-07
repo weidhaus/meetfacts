@@ -226,19 +226,35 @@ extension SelfTest {
             defer { board.releaseGlobally() }
             let saved = ClipboardKey.boughtAt
             defer { ClipboardKey.boughtAt = saved }
+            let unasked = board.accessBehavior != .alwaysAllow
+            let key = "Your licence key: MEETFACTS-\(SelfTest.r6uuid)."
+            func copy(_ text: String) {
+                board.clearContents()
+                board.setString(text, forType: .string)
+            }
+            let bought = Date()
             board.clearContents()
-            ClipboardKey.boughtAt = board.changeCount
+            ClipboardKey.boughtAt = (board.changeCount, bought)
             let unchanged = ClipboardKey.peek(from: board)
-            board.clearContents()
-            board.setString("Your licence key: MEETFACTS-\(SelfTest.r6uuid).", forType: .string)
-            let copied = ClipboardKey.peek(from: board)
-            let taken = ClipboardKey.boughtAt.map(String.init)
-            let notAsked = board.accessBehavior == .alwaysAllow ? nil : ClipboardKey.peek(from: board)
-            return [unchanged, copied, taken, notAsked]
+            copy("Order 9F8E7D6C-5B4A-4321-8765-0FEDCBA98765")
+            let other = ClipboardKey.peek(from: board)
+            let kept = ClipboardKey.boughtAt == nil ? "used up" : "kept"
+            let again = unasked ? ClipboardKey.peek(from: board) : nil
+            copy(key)
+            let copied = ClipboardKey.peek(from: board, now: bought + 600)
+            let taken = ClipboardKey.boughtAt == nil ? nil : "kept"
+            copy(key)
+            let notAsked = unasked ? ClipboardKey.peek(from: board) : nil
+            ClipboardKey.boughtAt = (board.changeCount, bought)
+            copy("Order 9F8E7D6C-5B4A-4321-8765-0FEDCBA98765")
+            _ = ClipboardKey.peek(from: board, now: bought + ClipboardKey.patience + 60)
+            let gone = ClipboardKey.boughtAt == nil ? nil : "kept"
+            return [unchanged, other, kept, again, copied, taken, notAsked, gone]
         }
-        c.expect(seen, [nil, "MEETFACTS-\(SelfTest.r6uuid)", nil, nil],
-                 "nothing new copied since Buy: not read; the email copied: its key offered, once; "
-                    + "never read unasked, which would raise macOS's paste alert")
+        c.expect(seen, [nil, nil, "kept", nil, "MEETFACTS-\(SelfTest.r6uuid)", nil, nil, nil],
+                 "nothing new copied since Buy: not read; something else copied first: no key, and the watch kept, "
+                    + "without reading it twice; the email copied: its key offered, once; never read unasked, which "
+                    + "would raise macOS's paste alert; half an hour on, given up")
     }
 
     private func theOtherAppsKey(_ c: Checks) {

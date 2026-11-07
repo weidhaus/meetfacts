@@ -504,22 +504,28 @@ struct LicencePane: View {
 /// A licence key on the clipboard, offered on the way back from Polar's
 /// checkout.
 enum ClipboardKey {
-    /// The clipboard's change count when Buy was pressed: the person is off
-    /// to buy, and comes back with the key copied from the email. Taken by
-    /// the first look after something new is copied.
-    @MainActor static var boughtAt: Int?
+    /// The clipboard's change count when Buy was pressed, and when: the
+    /// person is off to buy, and comes back with the key copied from the
+    /// email. The count moves on with every look, so nothing is read twice;
+    /// kept until a key is found, or for `patience` — something else copied
+    /// first, a link or the order number, does not use it up.
+    @MainActor static var boughtAt: (count: Int, at: Date)?
+    static let patience: TimeInterval = 30 * 60
 
     /// Read only when that cannot raise macOS's paste alert — Meetfacts is
     /// set to Always Allow — or once something new is on the clipboard after
     /// Buy, when looking is what the person expects. Opening the pane must
     /// not make the Mac ask whether Meetfacts may read the clipboard.
     @MainActor
-    static func peek(from board: NSPasteboard) -> String? {
+    static func peek(from board: NSPasteboard, now: Date = Date()) -> String? {
         guard board.accessBehavior != .alwaysDeny else { return nil }
-        let asked = boughtAt.map { $0 != board.changeCount } ?? false
-        if asked { boughtAt = nil }
+        if let bought = boughtAt, !(0...patience).contains(now.timeIntervalSince(bought.at)) { boughtAt = nil }
+        let asked = boughtAt.map { $0.count != board.changeCount } ?? false
+        if asked { boughtAt?.count = board.changeCount }
         guard asked || board.accessBehavior == .alwaysAllow, let text = board.string(forType: .string)
         else { return nil }
-        return LicenceKey.extract(from: text)
+        let key = LicenceKey.extract(from: text)
+        if key != nil { boughtAt = nil }
+        return key
     }
 }

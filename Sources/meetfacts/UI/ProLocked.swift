@@ -116,7 +116,7 @@ struct BuyPro: View {
     /// The checkout, and a look at the clipboard once something new is
     /// copied: the way back to the licence pane with the key from the email.
     private func buy(_ base: String) {
-        ClipboardKey.boughtAt = NSPasteboard.general.changeCount
+        ClipboardKey.boughtAt = (NSPasteboard.general.changeCount, Date())
         NSWorkspace.shared.open(Purchase.url(base))
     }
 }
