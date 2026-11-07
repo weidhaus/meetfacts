@@ -5,6 +5,7 @@
 ### Changed
 
 - Clearer wording in Settings, the library window, the welcome window, the menu's alerts, the Shortcuts actions and the command-line help.
+- New colours: amber leads, and the two sides of a call are amber and blue.
 
 ## 1.2.16 — 2026-11-07
 
