@@ -760,12 +760,17 @@ final class AppController {
             self.retryTranscription(dir)
         }
         menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
-        if let gone = Heartbeat.uncleanExit(Heartbeat.read()) {
+        let lastBeat = Heartbeat.read()
+        if let gone = Heartbeat.uncleanExit(lastBeat) {
             FileHandle.standardError.write(Data("\(Health.stamp()) previous run ended unexpectedly\n".utf8))
+            // A recording it cut short gets Resume Recording: a new one, through
+            // the normal start and its consent step. Never started by itself.
+            let category = lastBeat?.recording == nil ? nil : Notifications.StoppedUnexpectedly.category
             // After Notifications.prepare has put its delegate in place, or
             // the banner is never shown.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                alertUser(title: "Meetfacts — Stopped unexpectedly", body: gone, push: "Meetfacts stopped unexpectedly")
+                alertUser(title: "Meetfacts — Stopped unexpectedly", body: gone,
+                          push: "Meetfacts stopped unexpectedly", category: category)
             }
         }
         beat(clean: false)
@@ -1009,7 +1014,7 @@ final class AppController {
     /// is about: its session, its settings pane, or the menu.
     private func handleNotification(_ action: String, _ info: [String: String]) {
         switch action {
-        case Notifications.Meeting.startRecording:
+        case Notifications.Meeting.startRecording, Notifications.StoppedUnexpectedly.resumeRecording:
             guard session == nil, !starting else { return }
             askThenStart()
         case Notifications.TranscriptionFailed.retry:
