@@ -221,7 +221,9 @@ private struct GeneralSettings: View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
             SettingsSection(
                 title: "Startup",
-                note: "Meetfacts lives in the menu bar. Without this it only runs when you open it.",
+                note: AppLocation.isTemporary
+                    ? "Meetfacts is running from its disk image. Move it to Applications first, then turn this on."
+                    : "Meetfacts lives in the menu bar. Without this it only runs when you open it.",
                 failure: failure
             ) {
                 Toggle(
@@ -229,6 +231,7 @@ private struct GeneralSettings: View {
                     isOn: $launchAtLogin.saving(in: "Startup", $failure) {
                         try LoginItem.set(enabled: $0)
                     })
+                    .disabled(AppLocation.isTemporary && !launchAtLogin)
             }
 
             SettingsSection(

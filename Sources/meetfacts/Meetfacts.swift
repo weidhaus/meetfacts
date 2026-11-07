@@ -805,7 +805,16 @@ final class AppController {
         }
         healthTimer?.tolerance = 6
         // Before the first check, so what that finds waits for the window.
-        OnboardingWindow.shared.showIfNeeded()
+        // Opened from the disk image, it says so before anything else —
+        // before any permission, which would be granted to a copy about to
+        // be thrown away — and sets nothing up to open at login.
+        if AppLocation.isTemporary {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { if AppLocation.warn() { OnboardingWindow.shared.showIfNeeded() } }
+            }
+        } else {
+            OnboardingWindow.shared.showIfNeeded()
+        }
         refreshProblem()
         watchSpeechDownload()
 
