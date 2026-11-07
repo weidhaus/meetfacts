@@ -289,7 +289,8 @@ struct PlayerBar: View {
         .accessibilityRepresentation {
             Slider(
                 value: Binding(get: { player.time }, set: { player.seek(to: $0) }),
-                in: 0...max(player.duration, 0.01), step: Self.step)
+                in: 0...max(player.duration, 0.01),
+                step: Self.voiceOverStep(upTo: max(player.duration, 0.01)))
                 .accessibilityLabel("Position")
                 .accessibilityValue(Self.position(player.time, of: player.duration))
                 .accessibilityAdjustableAction { direction in
@@ -300,6 +301,14 @@ struct PlayerBar: View {
                     }
                 }
         }
+    }
+
+    /// The VoiceOver slider's step: `step`, or the whole range when that is
+    /// shorter. SwiftUI traps on a step longer than the range ("max stride
+    /// must be positive"), so a recording under 15 s, or one whose length had
+    /// not loaded yet, crashed the app when the player opened.
+    nonisolated static func voiceOverStep(upTo upper: TimeInterval) -> TimeInterval {
+        min(step, upper)
     }
 
     /// One VoiceOver increment of the scrubber, in seconds.
