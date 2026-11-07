@@ -82,20 +82,39 @@ final class RecordingSession: @unchecked Sendable {
         max(0, uptime - (trackStarts.compactMap { $0 }.min() ?? fallback))
     }
 
-    /// Capture again, into the same tracks: the microphone first, then the
-    /// tap (`start`), each with the pause left out, so the two line up after
-    /// it as they did at the start. The microphone is chosen as at a start.
-    func resume(now: TimeInterval = MicRecorder.uptime, date: Date = Date()) {
-        guard let since = pausedSince else { return }
+    // Resume Recording is three steps (`AppController.resume`): the pause
+    // ends on the main actor (`endPause`), the devices open again off it
+    // (`reopen`), and capture is watched again back on it (`resumed`).
+
+    /// End the pause, and say by how much the tracks' timelines move on for
+    /// it, for `reopen`. The microphone is chosen as at a start: `micUID`,
+    /// nil for the system default.
+    func endPause(now: TimeInterval = MicRecorder.uptime, date: Date = Date(), micUID: String?) -> TimeInterval {
+        guard let since = pausedSince else { return 0 }
         pausedSince = nil
         let gap = max(0, now - since.uptime), wall = max(0, date.timeIntervalSince(since.date))
         pausedUptime += gap
         pausedSeconds += wall
         pauses.append(Transcript.Pause(at_ms: Int(since.at * 1000), wall_seconds: Int(wall.rounded())))
-        capturingSince = now
-        mic.preferredDeviceUID = Config.inputDeviceUID()
+        mic.preferredDeviceUID = micUID
+        return gap
+    }
+
+    /// Capture again, into the same tracks: the microphone first, then the
+    /// tap (`start`), each with the pause left out, so the two line up after
+    /// it as they did at the start. Off the main actor, and slow: a Bluetooth
+    /// headset renegotiates its microphone. The recorders stay paused to the
+    /// main actor until `resumed`, which nothing before it may call.
+    func reopen(afterPause gap: TimeInterval) {
         mic.resume(afterPause: gap)
         system.resume(afterPause: gap)
+    }
+
+    /// Back on the main actor once `reopen` has returned.
+    func resumed(now: TimeInterval = MicRecorder.uptime) {
+        capturingSince = now
+        mic.resumed()
+        system.resumed()
     }
 
     /// How long this recording has captured: the clock since it started,
@@ -331,7 +350,17 @@ final class RecordingSession: @unchecked Sendable {
     func stop(endedAt: Date? = nil) {
         mic.stop()
         system.stop()
+        writeMeta(endedAt: endedAt)
+        // After meta.json: a scan sees the lock, or a stopped session.
+        unlockLive()
 
+        writeMeeting()
+    }
+
+    /// meta.json, as `stop` leaves it. On its own for a quit while a resume
+    /// opens the devices (`AppController.stopSession`), which cannot wait
+    /// for them: the recording is then whole whatever happens next.
+    func writeMeta(endedAt: Date? = nil) {
         let ended = endedAt ?? pausedSince?.date ?? Date()
         let iso = ISO8601DateFormatter()
 
@@ -364,10 +393,6 @@ final class RecordingSession: @unchecked Sendable {
             // power cut read as a session that failed at every launch.
             try? data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
         }
-        // After meta.json: a scan sees the lock, or a stopped session.
-        unlockLive()
-
-        writeMeeting()
     }
 
     /// Written separately from meta.json so a transcript is never blocked by

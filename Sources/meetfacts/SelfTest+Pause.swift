@@ -17,16 +17,17 @@ extension SelfTest {
 
     /// What Pause, Resume and Stop do in each phase.
     private func pausePhases(_ c: Checks) {
-        let phases: [AppController.Phase] = [.idle, .starting, .recording, .paused]
-        c.expect(phases.map { $0.acts(pausing: true) }, [false, false, true, false],
-                 "pause: only while recording — not idle, not during a start, and a second Pause does nothing")
-        c.expect(phases.map { $0.acts(pausing: false) }, [false, false, false, true], "resume: only while paused")
+        let phases: [AppController.Phase] = [.idle, .starting, .recording, .paused, .resuming]
+        c.expect(phases.map { $0.acts(pausing: true) }, [false, false, true, false, false],
+                 "pause: only while recording — not idle, not during a start or a resume, and a second Pause does nothing")
+        c.expect(phases.map { $0.acts(pausing: false) }, [false, false, false, true, false],
+                 "resume: only while paused, and a second Resume while the devices open does nothing")
         c.expect("\(AppController.toggling(recording: true, starting: false))", "stop",
-                 "stop: works while paused, which still holds a session")
-        c.expect(phases.map(\.busy), [false, true, true, true],
+                 "stop: works while paused or resuming, which still hold a session")
+        c.expect(phases.map(\.busy), [false, true, true, true, true],
                  "paused counts as recording: updates wait, Uninstall refuses, the meeting watcher stays quiet")
-        c.expect(phases.map(\.watched), [false, false, true, false],
-                 "paused: no keep-alive, one-side-missing or auto-stop watch runs")
+        c.expect(phases.map(\.watched), [false, false, true, false, false],
+                 "paused or resuming: no keep-alive, one-side-missing or auto-stop watch runs")
     }
 
     /// A real session, never started, so no device opens: pause, a second
@@ -37,14 +38,21 @@ extension SelfTest {
         defer { try? FileManager.default.removeItem(at: root) }
         let session = try RecordingSession(root: root, consent: nil)
         let t0 = session.startedUptime, d0 = session.startedAt
+        /// Resume `at` seconds in, as the app does (`AppController.resume`),
+        /// with the microphone given rather than read from the settings.
+        func resume(_ session: RecordingSession, at t: TimeInterval) {
+            let gap = session.endPause(now: t0 + t, date: d0.addingTimeInterval(t), micUID: nil)
+            session.reopen(afterPause: gap)
+            session.resumed(now: t0 + t)
+        }
 
         session.pause(now: t0 + 60, date: d0.addingTimeInterval(60))
         c.expect(session.isPaused, true, "session: paused")
         session.pause(now: t0 + 90, date: d0.addingTimeInterval(90))
         c.expect(session.pausedSince?.uptime, t0 + 60, "session: a second pause changes nothing")
         c.expect(session.captured(at: d0.addingTimeInterval(200)), 60, "session: the time recorded stands still while paused")
-        session.resume(now: t0 + 300, date: d0.addingTimeInterval(300))
-        session.resume(now: t0 + 310, date: d0.addingTimeInterval(310))
+        resume(session, at: 300)
+        resume(session, at: 310)
         c.expect(session.pauses, [Transcript.Pause(at_ms: 60_000, wall_seconds: 240)],
                  "session: resumed, the pause is kept where it fell and how long it lasted; a second resume adds none")
         c.expect(session.captured(at: d0.addingTimeInterval(330)), 90, "session: and the time recorded runs on")
@@ -62,6 +70,17 @@ extension SelfTest {
                  "meta.json: pauses, each at_ms and wall_seconds; the one it stopped in is the end, not a pause")
         c.expect(try SessionMeta.read(from: session.dir).pauses, [Transcript.Pause(at_ms: 60_000, wall_seconds: 240)],
                  "meta.json: and read back for the transcript")
+
+        // Quit while a resume opens the devices: meta.json at once, without them.
+        let quit = try RecordingSession(root: root, consent: nil)
+        quit.pause(now: quit.startedUptime + 10, date: quit.startedAt.addingTimeInterval(10))
+        _ = quit.endPause(now: quit.startedUptime + 40, date: quit.startedAt.addingTimeInterval(40), micUID: nil)
+        quit.writeMeta()
+        c.expect(try SessionMeta.read(from: quit.dir).pauses, [Transcript.Pause(at_ms: 10_000, wall_seconds: 30)],
+                 "quit while resuming: meta.json is written with the pause just ended")
+        c.expect(TranscriptionCoordinator.isLive(quit.dir), true,
+                 "quit while resuming: and the folder stays locked until the process goes")
+        quit.stop()
 
         let plain = try RecordingSession(root: root, consent: nil)
         plain.stop()

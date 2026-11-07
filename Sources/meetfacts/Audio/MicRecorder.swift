@@ -212,7 +212,9 @@ final class MicRecorder: @unchecked Sendable {
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
         ) { [weak self] note in
-            guard let self, (note.object as AnyObject?) === self.engine else { return }
+            // Paused, `engine` may be a resume's, opening on another thread
+            // (`resume(afterPause:)`): not read until `resumed`.
+            guard let self, !self.paused, (note.object as AnyObject?) === self.engine else { return }
             // A Bluetooth reconnect publishes several changes within
             // milliseconds; one rebuild answers them all, and keepAlive
             // catches anything this skips.
@@ -290,23 +292,35 @@ final class MicRecorder: @unchecked Sendable {
     /// with the system track, which does the same. The microphone is chosen
     /// again (`attach`), the system default if it has gone, as at a start.
     /// Raw, as a restart is: the voice-processing check deletes the track.
+    ///
+    /// Off the main thread (`RecordingSession.reopen`): a Bluetooth headset
+    /// the pause let go of negotiates its microphone again in `engine.start`,
+    /// measured at up to 48 s. Still `paused` until `resumed`, so nothing on
+    /// the main thread restarts or reads the engine meanwhile.
     func resume(afterPause gap: TimeInterval) {
         guard isRecording, paused else { return }
-        paused = false
-        let now = Self.uptime
         lock.lock()
         _firstBufferUptime = _firstBufferUptime.map { $0 + gap }
-        _lastBufferUptime = now
         _padPending = true
         lock.unlock()
-        attachedAt = now
-        failedRestarts = 0
         do {
             try attach(voiceProcessing: false)
         } catch {
             // keepAlive tries again, as after a failed restart.
             FileHandle.standardError.write(Data("mic resume failed: \(error) — retrying\n".utf8))
         }
+    }
+
+    /// On the main thread, once `resume(afterPause:)` has returned: watched
+    /// again from now, as after a start, so the time the microphone took to
+    /// open is not taken for a stall.
+    func resumed() {
+        guard isRecording, paused else { return }
+        paused = false
+        let now = Self.uptime
+        lastBufferUptime = now
+        attachedAt = now
+        failedRestarts = 0
     }
 
     /// Rebuild capture onto the same track. Main thread only.

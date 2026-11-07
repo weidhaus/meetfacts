@@ -85,6 +85,8 @@ final class MenuBarController: NSObject {
     private let liveMeterItem = NSMenuItem()
     private let liveMeter = SoundCheckView(rows: 2)
     private var liveMeterTimer: Timer?
+    /// The menu is open, so the live meter runs while there is anything to meter.
+    private var menuOpen = false
     /// What VoiceOver has been told, so it hears changes and never a tick.
     private var spoken = MenuAnnouncer()
 
@@ -408,6 +410,14 @@ final class MenuBarController: NSObject {
         say(spoken.phase(.starting))
     }
 
+    /// Resume Recording pressed, the devices not open yet (`AppController.resume`):
+    /// the state line says so, and Resume greys out. Stop stays.
+    func updateResuming() {
+        stateLabel.title = "Resuming…"
+        pauseItem.title = "Resuming…"
+        pauseItem.isEnabled = false
+    }
+
     /// Reflect recording state in the glyph and menu item titles. The menu
     /// bar shows only the mark (heavy and red while recording); the elapsed
     /// counter lives in the menu's state label. Call once a second while
@@ -427,12 +437,15 @@ final class MenuBarController: NSObject {
         toggleItem.title = recording ? "Stop Recording" : "Start Recording"
         pauseItem.isHidden = !recording
         pauseItem.title = Self.pauseTitle(paused: paused)
-        // Paused, nothing is captured, so there is nothing to meter.
+        pauseItem.isEnabled = true
+        // Paused, nothing is captured, so there is nothing to meter; resumed
+        // with the menu open, the meter runs again.
         liveMeterItem.isHidden = !recording || paused
         if paused { liveMeterTimer?.invalidate(); liveMeterTimer = nil }
         if let mic { liveMeter.setLabel("You · \(mic)", row: 0) }
         self.recording = recording
         self.paused = recording && paused
+        if menuOpen { startLiveMeter() }
         showState()
     }
 
@@ -830,6 +843,7 @@ extension MenuBarController: NSMenuDelegate {
             return
         }
         guard menu === self.menu else { return }
+        menuOpen = true
         onMenuOpen?()
         refreshSetupItem()
         startLiveMeter()
@@ -863,6 +877,7 @@ extension MenuBarController: NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         if menu === soundCheckMenu || menu === problemSoundCheckMenu { stopSoundCheck() }
         if menu === self.menu {
+            menuOpen = false
             liveMeterTimer?.invalidate()
             liveMeterTimer = nil
         }

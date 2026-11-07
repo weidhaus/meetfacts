@@ -539,7 +539,7 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
         case #selector(togglePause):
             let phase = phase?() ?? .idle
             item.isHidden = onSetPaused == nil
-            item.title = MenuBarController.pauseTitle(paused: phase == .paused)
+            item.title = MenuBarController.pauseTitle(paused: phase == .paused || phase == .resuming)
             return phase == .recording || phase == .paused
         case #selector(showActionItems), #selector(showSpeakers): return inLibrary
         case #selector(transcriptionCommand):

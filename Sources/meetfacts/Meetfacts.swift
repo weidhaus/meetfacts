@@ -636,8 +636,11 @@ final class AppController {
     private var ticker: Timer?
     /// A start is in flight: not recording yet, and not idle either.
     private var starting = false { didSet { libraryRecording() } }
-    /// Stop was pressed during that start: carried out once it is running,
-    /// and dropped if it fails, there being nothing then to stop.
+    /// Resume Recording is opening the devices again (`resume`).
+    private var resuming = false { didSet { libraryRecording() } }
+    /// Stop was pressed during that start, or that resume: carried out once
+    /// the devices are open, and dropped if a start fails, there being
+    /// nothing then to stop.
     private var stopOnceStarted = false
     /// The menu's Sound Check while nothing records.
     private let soundCheck = SoundCheck()
@@ -691,7 +694,7 @@ final class AppController {
         // Every quit — the menu, ⌘Q, ^C, SIGTERM, logout, Sparkle — asks here
         // first, so each one stops and saves a recording in progress.
         appDelegate.shouldTerminate = { [weak self] in
-            self?.stopSession()
+            self?.stopSession(quitting: true)
             return .terminateNow
         }
         NSApp.delegate = appDelegate
@@ -760,8 +763,12 @@ final class AppController {
         noteLastInstall()
         menuBar.update(recording: false, elapsed: nil)
         health.onChange = { [weak self] in self?.showHealth() }
-        // Picking a mic used to wait for the next recording, silently.
-        menuBar.onMicPicked = { [weak self] in self?.session?.useMic(Config.inputDeviceUID()) }
+        // Picking a mic used to wait for the next recording, silently. While
+        // a resume opens the devices, it is taken once they are (`resumed`).
+        menuBar.onMicPicked = { [weak self] in
+            guard let self, !self.resuming else { return }
+            self.session?.useMic(Config.inputDeviceUID())
+        }
         // A choice that failed to save used to reach stderr and nowhere else.
         menuBar.onSettingSaved = { [weak self] what, error in self?.settingSaved(what, error) }
         menuBar.onRetryTranscription = { [weak self] in
@@ -1214,11 +1221,12 @@ final class AppController {
     private func startSoundCheck() {
         if let session {
             // Paused, the recording's devices are closed, and opening the
-            // meter's own would light the indicators it turned off.
-            let paused = SoundCheck.Failure(text: "recording is paused")
-            menuBar.soundCheckOpened(session.isPaused
-                ? .init(mic: .failure(paused), system: .failure(paused))
-                : .init(mic: .success(session.micName), system: .success(())))
+            // meter's own would light the indicators it turned off. Resuming,
+            // they are opening on another thread, and nothing reads them.
+            let closed = resuming ? "recording is resuming" : session.isPaused ? "recording is paused" : nil
+            menuBar.soundCheckOpened(closed.map { SoundCheck.Failure(text: $0) }
+                .map { .init(mic: .failure($0), system: .failure($0)) }
+                ?? .init(mic: .success(session.micName), system: .success(())))
             return
         }
         guard !starting else {
@@ -1240,7 +1248,7 @@ final class AppController {
     }
 
     private func soundCheckLevels() -> (mic: Float, system: Float) {
-        if let session { return session.isPaused ? (0, 0) : (session.micLevel, session.systemLevel) }
+        if let session { return phase == .recording ? (session.micLevel, session.systemLevel) : (0, 0) }
         guard soundCheckOwnsDevices else { return (0, 0) }
         return (soundCheck.micLevel, soundCheck.systemLevel)
     }
@@ -1251,7 +1259,7 @@ final class AppController {
     /// exit even then, rather than linger until launchd's SIGKILL — the
     /// recording is saved by this point.
     func shutdown(force: Bool = false) {
-        stopSession()
+        stopSession(quitting: true)
         NSApp.terminate(nil)
         // Reached only when AppKit refused.
         guard force else { return }
@@ -1266,9 +1274,10 @@ final class AppController {
         SessionsWindowController.shared.model.paused = phase == .paused
     }
 
-    /// Recording, paused, starting or idle, as every surface asks it.
+    /// Recording, paused, resuming, starting or idle, as every surface asks it.
     enum Phase: Equatable {
-        case idle, starting, recording, paused
+        /// `resuming`: Resume Recording is opening the devices again.
+        case idle, starting, recording, paused, resuming
 
         /// A recording runs, is paused or is starting: updates wait for it,
         /// Uninstall refuses, the meeting watcher nudges for no other.
@@ -1279,14 +1288,16 @@ final class AppController {
         var watched: Bool { self == .recording }
 
         /// Whether Pause (`pause` true) or Resume does anything now: Pause
-        /// only while recording — not during a start, nor twice — and
-        /// Resume only while paused. Stop works in either (`toggling`).
+        /// only while recording — not during a start or a resume, nor twice
+        /// — and Resume only while paused. Stop works in each
+        /// (`toggling`), during a resume once it has opened the devices.
         func acts(pausing pause: Bool) -> Bool { pause ? self == .recording : self == .paused }
     }
 
     private var phase: Phase {
         if starting { return .starting }
         guard let session else { return .idle }
+        if resuming { return .resuming }
         return session.isPaused ? .paused : .recording
     }
 
@@ -1450,14 +1461,24 @@ final class AppController {
     }
 
     /// `automatically`: auto-stop ended it, and says so. `endedAt`: when it
-    /// really ended, if not now (`woke`).
+    /// really ended, if not now (`woke`). `quitting`: Meetfacts is quitting.
     ///
     /// Only the quick half runs here — the tracks closed, meta.json written —
     /// so a back-to-back meeting can start at once and a quit need not wait.
     /// Compressing (about 22 s per recorded hour, once on the main actor) is
     /// the queue's, before it transcribes (`compressIfPending`).
-    private func stopSession(automatically: Bool = false, endedAt: Date? = nil) {
+    ///
+    /// While a resume opens the devices, another thread has them: the stop
+    /// is carried out once it has (`resumed`), as during a start. A quit
+    /// cannot wait for that, so it writes meta.json now: the recording is
+    /// whole if the quit goes through, and stopped in full if it doesn't.
+    private func stopSession(automatically: Bool = false, endedAt: Date? = nil, quitting: Bool = false) {
         guard let session else { return }
+        if resuming {
+            stopOnceStarted = true
+            if quitting { session.writeMeta(endedAt: endedAt) }
+            return
+        }
         let shortfalls = session.shortfalls()
         let lasted = session.captured(at: endedAt ?? Date())
         session.stop(endedAt: endedAt)
@@ -1550,7 +1571,8 @@ final class AppController {
     }
 
     private func tick() {
-        guard let session else { return }
+        // Resuming, the menu says so until the devices are open (`resumed`).
+        guard let session, !resuming else { return }
         let elapsed = session.captured()
         let mic = session.micName
         menuBar.update(
@@ -1633,20 +1655,53 @@ final class AppController {
     /// pause: only Resume and Stop end one.
     private func setPaused(_ pause: Bool) {
         guard phase.acts(pausing: pause), let session else { return }
-        if pause {
-            session.pause()
-            if autoStop.promptedAt != nil { withdrawNotification(Notifications.AutoStop.id) }
-            autoStop.promptedAt = nil
-            menuBar.setAutoStop(nil)
-            health.clearAll("rec.")
-            longPauseNoted = false
-        } else {
-            session.resume()
-            startWatching(from: MicRecorder.uptime)
-        }
-        FileHandle.standardError.write(Data("\(Health.stamp()) \(pause ? "‖ paused" : "● resumed") · \(session.dir.path)\n".utf8))
+        guard pause else { return resume(session) }
+        session.pause()
+        if autoStop.promptedAt != nil { withdrawNotification(Notifications.AutoStop.id) }
+        autoStop.promptedAt = nil
+        menuBar.setAutoStop(nil)
+        health.clearAll("rec.")
+        longPauseNoted = false
+        FileHandle.standardError.write(Data("\(Health.stamp()) ‖ paused · \(session.dir.path)\n".utf8))
         menuBar.update(
-            recording: true, paused: pause, elapsed: Self.format(session.captured()), title: recordingTitle,
+            recording: true, paused: true, elapsed: Self.format(session.captured()), title: recordingTitle,
+            mic: session.micName)
+        libraryRecording()
+        beat(clean: false)
+    }
+
+    /// Resume Recording. The pause ends now; the devices open again off the
+    /// main actor, as at a start (`openDevices`): the pause let a Bluetooth
+    /// headset's microphone go, and opening it again renegotiates its
+    /// profile inside `engine.start`, measured at up to 48 s — which, here,
+    /// froze the menu, Stop and the SIGTERM handler. Meanwhile the menu says
+    /// "Resuming…", nothing is watched, and Stop waits for the devices
+    /// (`stopSession`).
+    private func resume(_ session: RecordingSession) {
+        resuming = true
+        let gap = session.endPause(micUID: Config.inputDeviceUID())
+        menuBar.updateResuming()
+        FileHandle.standardError.write(Data("\(Health.stamp()) resuming · \(session.dir.path)\n".utf8))
+        Task { [weak self] in
+            await Task.detached { session.reopen(afterPause: gap) }.value
+            self?.resumed(session)
+        }
+    }
+
+    /// The devices are open again: watched from now, and a Stop pressed
+    /// meanwhile carried out.
+    private func resumed(_ session: RecordingSession) {
+        resuming = false
+        session.resumed()
+        startWatching(from: MicRecorder.uptime)
+        FileHandle.standardError.write(Data("\(Health.stamp()) ● resumed · \(session.dir.path)\n".utf8))
+        let stopPressed = stopOnceStarted
+        stopOnceStarted = false
+        if stopPressed { return stopSession() }
+        // A microphone picked while they opened (`onMicPicked`).
+        session.useMic(Config.inputDeviceUID())
+        menuBar.update(
+            recording: true, paused: false, elapsed: Self.format(session.captured()), title: recordingTitle,
             mic: session.micName)
         libraryRecording()
         beat(clean: false)

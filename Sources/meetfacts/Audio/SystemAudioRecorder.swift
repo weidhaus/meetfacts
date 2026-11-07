@@ -188,15 +188,28 @@ final class SystemAudioRecorder {
     }
 
     /// Reopen after a pause `gap` seconds of uptime long, with the pause left
-    /// out of the track (`MicRecorder.resume(afterPause:)`).
+    /// out of the track: off the main thread, and `paused` until `resumed`,
+    /// as `MicRecorder.resume(afterPause:)`.
     func resume(afterPause gap: TimeInterval) {
         guard isRecording, paused else { return }
-        paused = false
         lock.lock()
         _firstBufferUptime = _firstBufferUptime.map { $0 + gap }
-        _lastBufferUptime = MicRecorder.uptime
         lock.unlock()
-        resume()
+        do {
+            try open(creatingFileAt: nil)
+        } catch {
+            // keepAlive reopens it, as after a failed reopening.
+            FileHandle.standardError.write(Data("system tap resume failed: \(error) — retrying\n".utf8))
+        }
+    }
+
+    /// On the main thread, once `resume(afterPause:)` has returned.
+    func resumed() {
+        guard isRecording, paused else { return }
+        paused = false
+        let now = MicRecorder.uptime
+        lastBufferUptime = now
+        reopenedAt = now
     }
 
     /// Tap, aggregate device and IO proc. A resume keeps writing the track it
