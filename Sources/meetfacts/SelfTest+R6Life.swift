@@ -69,6 +69,9 @@ extension SelfTest {
         c.expect(Updater.attemptOnQuit(attempt, now: now.addingTimeInterval(9_000), uninstalled: false)?.at,
                  now.addingTimeInterval(9_000), "a staged update is stamped with the quit, when it installs")
         c.expect(Updater.attemptOnQuit(attempt, now: now, uninstalled: true), nil, "not after Uninstall")
+        c.expect(Updater.attemptOnQuit(attempt, now: now, sessionEnding: true, uninstalled: false), nil,
+                 "nor at a logout or shutdown, which may cut the installer off: Sparkle resumes it, and the next "
+                    + "launch must not call that a failed update")
     }
 
     private func updateAttemptFile(_ c: Checks) throws {

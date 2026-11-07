@@ -31,7 +31,20 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
             controller = SPUStandardUpdaterController(
                 startingUpdater: true, updaterDelegate: self, userDriverDelegate: self)
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { Updater.shared.sessionEnding = true }
+        }
     }
+
+    /// Logging out, restarting or shutting down: for an app that opens at
+    /// login, the usual quit. `quitting` then writes nothing down.
+    ///
+    /// ponytail: a logout someone cancels leaves it set, so a staged update
+    /// installed at a later quit of this run shows no What's New. Clear it on
+    /// the next user activity if that matters.
+    var sessionEnding = false
 
     /// Menu action. Sparkle shows its own window from here.
     func checkForUpdates() {
@@ -119,16 +132,20 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     /// nothing else would write it down (`willInstallUpdate` is not called
     /// for it). Called from willTerminate.
     func quitting(now: Date = Date()) {
-        Self.attemptOnQuit(stagedForQuit, now: now)?.write()
+        Self.attemptOnQuit(stagedForQuit, now: now, sessionEnding: sessionEnding)?.write()
     }
 
     /// What `quitting` writes down: the staged update, stamped now — the
     /// install happens in the next seconds, whenever it was downloaded.
-    /// Nothing when none is staged, or Uninstall has run. Pure.
+    /// Nothing when none is staged, or Uninstall has run; nor when the
+    /// session is ending, as a shutdown can kill the installer, which is no
+    /// failure — Sparkle installs the staged update at the next launch — yet
+    /// would read as one there ("Something on this Mac stopped the update").
+    /// Pure.
     nonisolated static func attemptOnQuit(
-        _ staged: UpdateAttempt?, now: Date, uninstalled: Bool = Uninstall.done
+        _ staged: UpdateAttempt?, now: Date, sessionEnding: Bool = false, uninstalled: Bool = Uninstall.done
     ) -> UpdateAttempt? {
-        guard var attempt = staged, !uninstalled else { return nil }
+        guard var attempt = staged, !sessionEnding, !uninstalled else { return nil }
         attempt.at = now
         return attempt
     }
