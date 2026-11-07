@@ -16,7 +16,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
     private var tabs: SettingsTabs?
 
-    private static let lastTabKey = "meetfacts.settings.pane"
+    nonisolated static let lastTabKey = "meetfacts.settings.pane"
 
     init(model: SessionsModel, onClose: @escaping (NSWindow) -> Void) {
         self.model = model
@@ -28,9 +28,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     /// The pane asked for; with none — ⌘, or the library's gear — the one
     /// that was open last.
-    static func reopening(_ requested: SettingsSheet.Tab?) -> SettingsSheet.Tab {
+    nonisolated static func reopening(
+        _ requested: SettingsSheet.Tab?, _ defaults: UserDefaults = .standard
+    ) -> SettingsSheet.Tab {
         requested
-            ?? SettingsSheet.Tab(rawValue: UserDefaults.standard.string(forKey: lastTabKey) ?? "")
+            ?? SettingsSheet.Tab(rawValue: defaults.string(forKey: lastTabKey) ?? "")
             ?? .general
     }
 

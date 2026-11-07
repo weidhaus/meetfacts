@@ -846,21 +846,15 @@ extension SelfTest {
     /// Items 9 and 12: the gear and ⌘, reopen the last pane; a pane is as
     /// tall as its content, up to the screen.
     private func settingsPanes(_ c: Checks) {
-        let key = "meetfacts.settings.pane"
-        let saved = UserDefaults.standard.object(forKey: key)
-        defer {
-            if let saved { UserDefaults.standard.set(saved, forKey: key) } else {
-                UserDefaults.standard.removeObject(forKey: key)
-            }
-        }
-        UserDefaults.standard.set(SettingsSheet.Tab.models.rawValue, forKey: key)
-        let reopened = MainActor.assumeIsolated { SettingsWindowController.reopening(nil) }
-        let asked = MainActor.assumeIsolated { SettingsWindowController.reopening(.licence) }
+        // A suite of the run's own, never the app's defaults.
+        let defaults = SelfTest.scratchDefaults()
+        defaults.set(SettingsSheet.Tab.models.rawValue, forKey: SettingsWindowController.lastTabKey)
+        let reopened = SettingsWindowController.reopening(nil, defaults)
+        let asked = SettingsWindowController.reopening(.licence, defaults)
         c.expect(reopened, .models, "gear and ⌘,: the pane last open (Models), not General")
         c.expect(asked, .licence, "a deep link still opens the pane it names")
-        UserDefaults.standard.removeObject(forKey: key)
-        c.expect(MainActor.assumeIsolated { SettingsWindowController.reopening(nil) }, .general,
-            "first time: General")
+        defaults.removeObject(forKey: SettingsWindowController.lastTabKey)
+        c.expect(SettingsWindowController.reopening(nil, defaults), .general, "first time: General")
 
         let height = { (content: CGFloat) in MainActor.assumeIsolated { SettingsSheet.height(for: content, screen: 900) } }
         c.expect(height(412), 412, "a short pane: its own height")

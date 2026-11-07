@@ -148,7 +148,23 @@ struct SelfTest: ParsableCommand {
     }
 
     func run() throws {
-        defer { Self.removeScratchDefaults() }
+        // No section reads or writes the person's own settings, voices or
+        // recordings: the run has a config, a speaker registry and a
+        // recordings folder of its own. A section that wants a config of its
+        // own still sets one, and puts this back (`setEnv`).
+        let own = FileManager.default.temporaryDirectory
+            .appendingPathComponent("meetfacts-selftest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["recordings_dir": own.appendingPathComponent("Recordings").path])
+            .write(to: own.appendingPathComponent("config.json"))
+        let restoreConfig = Self.setEnv("MEETFACTS_CONFIG", own.appendingPathComponent("config.json").path)
+        let restoreSpeakers = Self.setEnv("MEETFACTS_SPEAKERS", own.appendingPathComponent("speakers.json").path)
+        defer {
+            restoreConfig()
+            restoreSpeakers()
+            try? FileManager.default.removeItem(at: own)
+            Self.removeScratchDefaults()
+        }
         let c = Checks()
         var ran = 0
         for (name, body) in sections {
