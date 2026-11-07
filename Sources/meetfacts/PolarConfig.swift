@@ -62,14 +62,16 @@ enum PolarConfig {
 
     // MARK: - Endpoints
 
-    /// Both endpoints are unauthenticated and documented by Polar as safe for
-    /// a public desktop client. No API secret ships in this binary, and none
+    /// All three endpoints are unauthenticated and documented by Polar as safe
+    /// for a public desktop client. No API secret ships in this binary, and none
     /// should ever be added here — anything in this file is readable with
     /// `strings` by anyone who downloads the free build.
     static let activateURL = URL(
         string: "https://api.polar.sh/v1/customer-portal/license-keys/activate")!
     static let validateURL = URL(
         string: "https://api.polar.sh/v1/customer-portal/license-keys/validate")!
+    static let deactivateURL = URL(
+        string: "https://api.polar.sh/v1/customer-portal/license-keys/deactivate")!
 
     // MARK: - Numbers
 

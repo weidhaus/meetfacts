@@ -455,6 +455,18 @@ enum LicenceMessage {
             + "more than \(PolarConfig.graceDays) days ago."
     }
 
+    /// After Remove Licence: whether the key can now go on another Mac.
+    static func removed(_ outcome: PolarDeactivateResult) -> String {
+        switch outcome {
+        case .deactivated:
+            return "Licence removed. Its activation at Polar is freed, so the key is ready for another Mac."
+        case .unreachable:
+            return "Licence removed from this Mac, but Polar could not free its activation, so it may "
+                + "still count against the key's limit. If you need the slot, remove this Mac in your "
+                + "Polar customer portal."
+        }
+    }
+
     static func offline(lastGood: Date, daysLeft: Int) -> String {
         "Last checked with Polar on \(day(lastGood)). Pro keeps working offline for another "
             + "\(daysLeft) day\(daysLeft == 1 ? "" : "s")."

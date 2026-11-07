@@ -2,8 +2,9 @@ import Foundation
 
 /// Talking to Polar's licence-key API, and nothing else.
 ///
-/// Two unauthenticated endpoints: activate this Mac once, then re-check
-/// periodically. The seam between "what HTTP said" and "what that means for
+/// Three unauthenticated endpoints: activate this Mac once, re-check it
+/// periodically, and deactivate it when the licence is removed. The seam
+/// between "what HTTP said" and "what that means for
 /// the licence" is deliberate — every interesting case (revoked, activation
 /// limit, outage, garbage body, a clock that says the response is from next
 /// year) is reachable in a test without a network.
@@ -37,9 +38,13 @@ enum PolarResponse: Equatable {
     }
 }
 
-/// What freeing this Mac's activation at Polar came to (round 6 contract).
+/// Whether Remove Licence freed this Mac's place against the key's limit.
 enum PolarDeactivateResult: Equatable, Sendable {
+    /// `204`, or a `404` from Polar: the activation is gone either way.
     case deactivated
+    /// No answer, or one that did not free it. The record goes anyway; the
+    /// activation may still count against the key until it is removed in the
+    /// customer portal.
     case unreachable(String)
 }
 
@@ -201,6 +206,30 @@ struct PolarClient {
                 return .refused(status == 403 ? .forbidden : .notFound)
             default: return .unreachable("Polar answered \(status)")
             }
+        }
+    }
+
+    /// Give this Mac's place against the key's activation limit back.
+    ///
+    /// The same three identifiers validate sends, and nothing else. A `404`
+    /// from Polar — no such key or activation, or one not belonging to it —
+    /// means there is nothing left to free, which is what was asked for.
+    func deactivate(key: String, activationID: String) async -> PolarDeactivateResult {
+        let body: [String: Any] = [
+            "key": key, "organization_id": organizationID, "activation_id": activationID,
+        ]
+        guard let encoded = try? JSONSerialization.data(withJSONObject: body) else {
+            return .unreachable("could not encode the request")
+        }
+        switch await transport.post(PolarConfig.deactivateURL, body: encoded) {
+        case .unreachable(let why):
+            return .unreachable(why)
+        case .http(204, _, _):
+            return .deactivated
+        case .http(404, let contentType, let data) where Self.isPolarRefusal(contentType: contentType, body: data):
+            return .deactivated
+        case .http(let status, _, _):
+            return .unreachable("Polar answered \(status)")
         }
     }
 

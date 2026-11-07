@@ -364,8 +364,11 @@ enum LicenceStore {
         // reporting Polar's answer about an organisation that does not exist
         // would read as though the user had mistyped something.
         guard configured else { return .failure(.refused(LicenceMessage.notConfigured)) }
-        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return .failure(.refused(LicenceMessage.keyNotFound)) }
+        // Said here, before any request: an empty field, and HoldFn's key,
+        // which Polar would activate — spending one of its activations — only
+        // for this build to refuse it.
+        if let why = LicenceKey.notAKey(rawKey) { return .failure(.refused(why)) }
+        let key = LicenceKey.extract(from: rawKey) ?? rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let client = PolarClient(transport: transport)
         let activationID: String
@@ -385,7 +388,12 @@ enum LicenceStore {
                 key: key, activationID: activationID, validation: validation, label: label,
                 now: now)
             guard PolarConfig.acceptedBenefitIDs.contains(stored.benefitID) else {
-                return .failure(.refused(LicenceMessage.unrecognisedBenefit))
+                // Polar took a key this build will not: give the activation
+                // straight back, rather than leave it counting against a key
+                // that belongs on another app.
+                _ = await client.deactivate(key: key, activationID: activationID)
+                return .failure(.refused(
+                    stored.benefitID == PolarConfig.holdfnBenefitID ? LicenceKey.holdfn : LicenceMessage.unrecognisedBenefit))
             }
             // Checked, not discarded. Reporting success on a write that failed
             // told the user they were activated while storing nothing — and the
@@ -487,7 +495,58 @@ enum LicenceStore {
     }
 }
 
-/// One licence row for the menu (round 6 contract).
+/// A licence key as pasted: from Polar's email, with the sentence around it,
+/// or on its own.
+///
+/// Deliberately not a format check. Polar's keys are a prefix and a UUID
+/// today — MEETFACTS, or AVIARY for the bundle — but a key in a shape Polar
+/// has not issued yet must still reach Polar, so only what is clearly no
+/// Meetfacts key is refused here.
+enum LicenceKey {
+    nonisolated(unsafe) private static let ours = try? Regex(
+        "(?:MEETFACTS|AVIARY)-[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"
+    ).ignoresCase()
+    nonisolated(unsafe) private static let bare = try? Regex(
+        "[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"
+    ).ignoresCase()
+
+    static let holdfn =
+        "That is a HoldFn key. Meetfacts takes the key from a Meetfacts or bundle purchase, "
+        + "starting MEETFACTS- or AVIARY-."
+
+    /// The key in `text`: a Meetfacts or bundle key anywhere in it — the
+    /// purchase email's paragraph, an order number before it and all — or a
+    /// bare UUID that is the whole of it. A UUID inside a longer paste is an
+    /// order or checkout id as often as a key, so it is not taken. Nil when
+    /// there is no such key; what was typed is then sent as it is.
+    static func extract(from text: String) -> String? {
+        if let ours, let key = words(text).first(where: { (try? ours.wholeMatch(in: $0)) != nil }) {
+            return String(key)
+        }
+        let whole = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let bare, (try? bare.wholeMatch(in: whole)) != nil else { return nil }
+        return whole
+    }
+
+    /// Why `text` is not sent to Polar, or nil to send it.
+    static func notAKey(_ text: String) -> String? {
+        guard extract(from: text) == nil else { return nil }
+        let words = words(text)
+        if words.isEmpty {
+            return "Paste the licence key from your purchase email. It starts MEETFACTS- or AVIARY-."
+        }
+        if words.contains(where: { $0.uppercased().hasPrefix("HOLDFN-") }) { return holdfn }
+        return nil
+    }
+
+    /// Split on anything a key cannot hold, so the UUID inside a HoldFn key
+    /// is never taken for a bare one, nor a trailing full stop for part of it.
+    private static func words(_ text: String) -> [Substring] {
+        text.split { !($0.isLetter || $0.isNumber || $0 == "-") }
+    }
+}
+
+/// One licence row for the menu.
 struct LicenceMenuRow: Equatable {
     let title: String
     let detail: String?
@@ -495,11 +554,13 @@ struct LicenceMenuRow: Equatable {
 }
 
 extension LicenceStore {
-    /// Free this Mac's activation at Polar.
+    /// Free this Mac's activation at Polar, so the key can go on another Mac
+    /// without this one counting against its limit. Remove Licence calls it
+    /// before clearing the record, and clears it whatever the answer.
     static func deactivate(
         _ stored: LicenceRecord, transport: PolarTransport = PolarURLSessionTransport()
     ) async -> PolarDeactivateResult {
-        .unreachable("not built yet")
+        await PolarClient(transport: transport).deactivate(key: stored.key, activationID: stored.activationID)
     }
 
     /// The menu's licence row, or none: the offline warning while Pro still

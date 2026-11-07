@@ -133,7 +133,114 @@ extension SelfTest {
         trialRows(c)
         proEndedOnce(c)
         proForThisRun(c)
+        keyInTheField(c)
+        theOtherAppsKey(c)
+        deactivation(c)
         noUpdateCutoff(c)
+    }
+
+    private func keyInTheField(_ c: Checks) {
+        print("\nLicenceKey: the key out of what was pasted, and only what is clearly no key refused")
+        let uuid = SelfTest.r6uuid
+        let order = "9F8E7D6C-5B4A-4321-8765-0FEDCBA98765"
+        let email = """
+            Thank you for buying Meetfacts Pro! Order \(order).
+
+            Your licence key: MEETFACTS-\(uuid).
+            Keep this email — the key is also in your customer portal.
+            """
+        c.expect(LicenceKey.extract(from: email), "MEETFACTS-\(uuid)",
+                 "the key out of the email paragraph, not the order's UUID before it")
+        c.expect(LicenceKey.extract(from: "  MEETFACTS-\(uuid)\n"), "MEETFACTS-\(uuid)", "on its own, trimmed")
+        c.expect(LicenceKey.extract(from: "(aviary-\(uuid.lowercased()))"), "aviary-\(uuid.lowercased())",
+                 "a bundle key in brackets, any case")
+        c.expect(LicenceKey.extract(from: " \(uuid) "), uuid, "a bare UUID that is the whole paste")
+        c.expect(LicenceKey.extract(from: "Order \(order) is paid"), nil, "but not one inside a sentence")
+        c.expect(LicenceKey.extract(from: "Key: HOLDFN-\(uuid)"), nil, "the UUID inside a HoldFn key is not taken for a bare one")
+        c.expect(LicenceKey.notAKey("HOLDFN-\(uuid)"), LicenceKey.holdfn, "a HoldFn key is named for what it is")
+        c.expect(LicenceKey.notAKey("Your key: holdfn-\(uuid)."), LicenceKey.holdfn, "in an email, any case")
+        c.expect(LicenceKey.notAKey(" \n ")?.hasPrefix("Paste the licence key"), true, "nothing pasted: said plainly")
+        c.expect([LicenceKey.notAKey("MEETFACTS-NEW-SHAPE-2027"), LicenceKey.notAKey(email)], [nil, nil],
+                 "a key in a shape Polar has not issued yet still goes to Polar")
+
+        let sent = SentBodies()
+        let refused = try? runBlocking {
+            await LicenceStore.activate(
+                key: "HOLDFN-\(uuid)", label: "Ada's MacBook", version: "0.0.0",
+                transport: LicenceStub(answers: [:], sent: sent), vault: StubVault(), configured: true)
+        }
+        c.expect(refused, .failure(.refused(LicenceKey.holdfn)), "activating a HoldFn key: the audit's sentence")
+        c.expect(sent.endpoints, [], "without a call to Polar")
+        let pasted = SentBodies()
+        _ = try? runBlocking {
+            await LicenceStore.activate(
+                key: email, label: "Ada's MacBook", version: "0.0.0",
+                transport: LicenceStub(answers: [:], sent: pasted), vault: StubVault(), configured: true)
+        }
+        c.expect(pasted.value("activate", "key"), "MEETFACTS-\(uuid)", "a pasted email sends the key alone, not the email")
+    }
+
+    private func theOtherAppsKey(_ c: Checks) {
+        print("\nA key Polar activates for another app is given straight back")
+        for (benefit, sentence, label) in [
+            (PolarConfig.holdfnBenefitID, LicenceKey.holdfn, "HoldFn's"),
+            ("some-other-benefit", LicenceMessage.unrecognisedBenefit, "another product's"),
+        ] {
+            let sent = SentBodies()
+            let vault = StubVault()
+            let validate = SelfTest.r6json(200, [
+                "status": "granted", "benefit_id": benefit, "created_at": "2026-11-07T10:00:00Z",
+                "customer": ["name": "Ada", "email": "ada@example.com"],
+            ])
+            let result = try? runBlocking {
+                await LicenceStore.activate(
+                    key: "AVIARY-\(SelfTest.r6uuid)", label: "Ada's MacBook", version: "0.0.0",
+                    transport: LicenceStub(answers: [
+                        "activate": SelfTest.r6json(200, ["id": "ACT-7"]), "validate": validate,
+                        "deactivate": .http(status: 204, contentType: nil, body: Data()),
+                    ], sent: sent),
+                    vault: vault, configured: true)
+            }
+            c.expect(result, .failure(.refused(sentence)), "\(label) key: refused, saying whose it is")
+            c.expect(sent.endpoints, ["activate", "deactivate", "validate"], "\(label) key: and deactivated at once")
+            c.expect(sent.value("deactivate", "activation_id"), "ACT-7", "\(label) key: the activation just made")
+            c.expect(vault.read() == nil, true, "\(label) key: nothing stored")
+        }
+    }
+
+    private func deactivation(_ c: Checks) {
+        print("\nRemove Licence frees the activation at Polar")
+        let stored = SelfTest.r6record()
+        func remove(_ answer: PolarResponse?, sent: SentBodies? = nil) -> (PolarDeactivateResult?, Bool) {
+            let vault = StubVault(stored)
+            let stub = LicenceStub(answers: answer.map { ["deactivate": $0] } ?? [:], sent: sent)
+            let outcome = try? runBlocking {
+                let result = await LicenceStore.deactivate(stored, transport: stub)
+                _ = LicenceStore.remove(in: vault)
+                return result
+            }
+            return (outcome, vault.read() == nil)
+        }
+        let sent = SentBodies()
+        let online = remove(.http(status: 204, contentType: nil, body: Data()), sent: sent)
+        c.expect(online.0, .deactivated, "204: the activation is freed")
+        c.expect(online.1, true, "and the licence is gone from this Mac")
+        c.expect(sent.fields("deactivate"), ["activation_id", "key", "organization_id"],
+                 "sending the key, the organisation and this Mac's activation, nothing else")
+        c.expect(remove(SelfTest.r6json(404, ["error": "ResourceNotFound", "detail": "Not found"])).0, .deactivated,
+                 "Polar's 404: nothing left to free, which is what was asked for")
+        let offline = remove(nil)
+        c.expect(offline.0, .unreachable("no stub for deactivate"), "offline: not freed")
+        c.expect(offline.1, true, "and removed from this Mac anyway")
+        c.expect(remove(.html(404)).0, .unreachable("Polar answered 404"), "a proxy's 404 is not Polar's, so the slot may still be held")
+        c.expect(remove(SelfTest.r6json(403, ["error": "NotPermitted", "detail": "No"])).0,
+                 .unreachable("Polar answered 403"), "a 403 frees nothing")
+        c.expect(remove(SelfTest.r6json(200, [:])).0, .unreachable("Polar answered 200"), "nor anything but a 204")
+        c.expect(remove(.json(500, Data())).0, .unreachable("Polar answered 500"), "nor an outage")
+        c.expect(LicenceMessage.removed(.deactivated).contains("ready for another Mac"), true,
+                 "freed: the pane says the key can move")
+        c.expect(LicenceMessage.removed(.unreachable("offline")).contains("may still count against the key's limit"),
+                 true, "not freed: it says the slot may still be in use")
     }
 
     private func menuRow(_ c: Checks) {
@@ -280,6 +387,8 @@ extension SelfTest {
             LicenceMessage.activationRefused, LicenceMessage.keyNotFound, LicenceMessage.couldNotSave,
             LicenceMessage.unrecognisedBenefit, LicenceMessage.graceExpired(lastGood: t0),
             LicenceMessage.offline(lastGood: t0, daysLeft: 3), LicenceMessage.couldNotRemove(status: -25308),
+            LicenceMessage.removed(.deactivated), LicenceMessage.removed(.unreachable("offline")), LicenceKey.holdfn,
+            LicenceKey.notAKey("") ?? "",
         ]
         for state in r6states {
             said += LicenceStore.diagnostics(for: state.record, now: state.now)

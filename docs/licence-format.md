@@ -18,9 +18,9 @@ the organisation id, this Mac's activation id, the app name and version, and
 the Mac's visible name. The licence pane shows that list before the first
 call.
 
-## The two calls
+## The calls
 
-Both endpoints are unauthenticated and documented by Polar as safe for a
+All three endpoints are unauthenticated and documented by Polar as safe for a
 public desktop client. **No API secret ships in the app.** If a change here
 seems to need one, stop.
 
@@ -55,6 +55,23 @@ POST https://api.polar.sh/v1/customer-portal/license-keys/validate
 | `403`/`404` with anything else | An outage — see [Who sent that refusal?](#who-sent-that-refusal) |
 | `400` | Unreachable in principle — we never send `increment_usage`. Reported as our bug and treated as an outage. |
 | `5xx`, timeout, DNS failure, unparseable body | An outage. **The entitlement does not change.** |
+
+### Deactivate — Remove Licence
+
+```
+POST https://api.polar.sh/v1/customer-portal/license-keys/deactivate
+{ "key": "…", "organization_id": "…", "activation_id": "…" }
+```
+
+| Answer | What the app does |
+|---|---|
+| `204` | The activation is freed: the key can go on another Mac. |
+| `404` **with a Polar JSON error body** | Nothing left to free — treated as freed. |
+| anything else / no answer | The record is removed anyway; the pane says the activation may still count against the key's limit until it is removed in the customer portal. |
+
+Activation also deactivates at once when Polar activates a key whose benefit
+this build does not take — a HoldFn key, typically — so trying the wrong key
+costs no activation. A key starting `HOLDFN-` is refused before any request.
 
 ## Where each old field went
 
@@ -157,26 +174,28 @@ not honour.
 
 ## Degrading loudly
 
-`refreshIfDue` resolves the entitlement twice: once from the record as it was
-read, **at that record's own clock anchor**, and once from the record as it
-stands after Polar's answer, at `now`. On a true → false transition it posts one
-user notification whose body is `diagnostics(for:now:).first` — so the sentence
-is `LicenceMessage.graceExpired`, `.revoked`, `.notActivated` or
-`.unrecognisedBenefit`, and there is no second copy of the same explanation to
-keep in step.
+Pro is held per run (`RunPro`): latched at launch, and whenever a licence
+turns it on mid-run — a key activated, a re-check that finds the licence good
+again — with no restart. It is never turned off mid-run: a trial that ends or a
+licence refunded during a meeting leaves Pro on until Meetfacts next starts.
+`LicenceStore.allowsPro` is the latch or the licence; processes that are not
+the menu-bar app (the CLI, `selftest`) never latch.
 
-The anchor, not `now`, is what makes the comparison work. The grace window is a
-function of the clock, so resolving the old record at `now` would report the
-cliff as already past and the transition would never be seen at all.
+So Pro goes off at a launch, and that launch says so:
+`LicenceStore.noteProEndedIfNeeded` posts one notification on the first launch
+without Pro after a launch with it — the trial over, or the licence no longer
+granting it — and remembers it posted (`ProEnded`, one `ran_with_pro` bit in
+the defaults, also set when Pro comes on mid-run). It waits for the launch's
+re-check first, so a Mac back online is not told Pro is off a second before
+the check turns it on, and for macOS's answer on notifications, since a banner
+posted before it is dropped. A first launch after an update has nothing
+remembered and says nothing; Remove Licence remembers no Pro, so a licence
+removed on purpose is not announced. `refreshIfDue` posts nothing.
 
-It fires **once**: the write that precedes it moves the anchor to `now`, so the
-next launch resolves the "before" side as already-not-Pro and says nothing. A
-notification on every launch would be worse than the silence it replaced.
-
-`announce` is injected (defaulting to `notifyUser`) so the transition can be
-counted in the selftest without posting to a real Notification Center. So is
-`trialStarted`, because whether the machine running the checks happens to have a
-live trial of its own must not decide whether they pass.
+The menu says it too, for as long as it is true: `LicenceStore.menuRow`
+returns "Meetfacts Pro is off" with the reason (`LicenceMessage.whyOff`) once
+a licence stops granting Pro, "Pro stays on until Meetfacts restarts" while
+the run still has it, and the trial's last days and end.
 
 This is the failure mode most likely to be read as "the app broke", and the one
 that produces a refund request instead of a support email. Before WEI-77 the
