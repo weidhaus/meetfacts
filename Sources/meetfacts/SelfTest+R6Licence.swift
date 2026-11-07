@@ -53,8 +53,13 @@ private final class StubVault: LicenceVault, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: LicenceRecord?
     private(set) var writes = 0
+    /// Answers every delete as a locked keychain does.
+    private let refuses: Bool
 
-    init(_ record: LicenceRecord? = nil) { stored = record }
+    init(_ record: LicenceRecord? = nil, refuses: Bool = false) {
+        stored = record
+        self.refuses = refuses
+    }
 
     func read() -> LicenceRecord? {
         lock.lock()
@@ -74,6 +79,7 @@ private final class StubVault: LicenceVault, @unchecked Sendable {
     func clear() -> LicenceRemoval {
         lock.lock()
         defer { lock.unlock() }
+        guard !refuses else { return .failed(status: -25308) }
         stored = nil
         return .removed
     }
@@ -137,6 +143,7 @@ extension SelfTest {
         backFromCheckout(c)
         theOtherAppsKey(c)
         deactivation(c)
+        uninstallFrees(c)
         quietRefresh(c)
         noUpdateCutoff(c)
     }
@@ -295,6 +302,42 @@ extension SelfTest {
                  "freed: the pane says the key can move")
         c.expect(LicenceMessage.removed(.unreachable("offline")).contains("may still count against the key's limit"),
                  true, "not freed: it says the slot may still be in use")
+    }
+
+    private func uninstallFrees(_ c: Checks) {
+        print("\nUninstall's “Also free this Mac’s activation”, as Remove Licence does it")
+        let stored = SelfTest.r6record()
+        // In a run of this check's own, with defaults of its own: the next
+        // launch must have no Pro lost to announce.
+        func free(_ answer: PolarResponse?, refuses: Bool = false) -> (why: String?, gone: Bool, ranWithPro: Bool?) {
+            let vault = StubVault(stored, refuses: refuses)
+            nonisolated(unsafe) let defaults = SelfTest.scratchDefaults()
+            defaults.set(true, forKey: ProEnded.ranWithPro)
+            RunPro.start(true)
+            defer { RunPro.start(nil) }
+            let stub = LicenceStub(answers: answer.map { ["deactivate": $0] } ?? [:])
+            let why = try? runBlocking {
+                await Uninstall.freeActivation(stored, transport: stub, vault: vault, defaults: defaults)
+            }
+            return (why, vault.read() == nil, defaults.object(forKey: ProEnded.ranWithPro) as? Bool)
+        }
+        let freed = free(.http(status: 204, contentType: nil, body: Data()))
+        c.expect(freed.why, nil, "freed: Uninstall goes ahead")
+        c.expect(freed.gone, true, "with the licence gone from this Mac")
+        c.expect(freed.ranWithPro, false,
+                 "and remembered as removed on purpose, so a reinstall is not told its trial ended months ago")
+        let locked = free(.http(status: 204, contentType: nil, body: Data()), refuses: true)
+        c.expect(locked.why?.contains("couldn’t remove the licence from this Mac (keychain error -25308)"), true,
+                 "freed, but the keychain kept the licence: said, with the status")
+        c.expect(locked.why?.contains("Nothing was uninstalled"), true, "and nothing is uninstalled, so it can be retried")
+        c.expect([locked.gone ? "gone" : "kept", "\(locked.ranWithPro ?? false)"], ["kept", "true"],
+                 "the record stays, and so does the run's Pro")
+        let offline = free(nil)
+        c.expect(offline.why?.hasPrefix("Meetfacts couldn’t free this Mac’s activation (no stub for deactivate)"), true,
+                 "Polar not reached: nothing freed, the reason without its own full stop")
+        c.expect([offline.gone ? "gone" : "kept", "\(offline.ranWithPro ?? false)"], ["kept", "true"],
+                 "and nothing removed or forgotten")
+        c.expect(RunPro.isRun, false, "the check's run is over again")
     }
 
     private func menuRow(_ c: Checks) {

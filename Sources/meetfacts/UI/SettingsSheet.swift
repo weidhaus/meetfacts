@@ -344,33 +344,16 @@ private struct GeneralSettings: View {
                     rows: uninstallRows, kept: Uninstall.keptHere(licence: hasLicence), hasLicence: hasLicence,
                     recording: SessionsWindowController.shared.isRecording?() ?? false,
                     onCancel: { uninstall = nil },
-                    onUninstall: { free, answer in Self.uninstall(plan, freeActivation: free, answer: answer) },
+                    onUninstall: { free, answer in Uninstall.start(plan, freeActivation: free, answer: answer) },
                     onQuit: {
+                        // Not under a recording that started since.
+                        guard !Uninstall.recordingNow else { return false }
                         // The sheet down first: AppKit will not quit under one.
                         uninstall = nil
                         DispatchQueue.main.async { Uninstall.quit(plan) }
+                        return true
                     })
             }
-        }
-    }
-
-    /// Free the activation first when asked — stopping there, with nothing
-    /// removed, if Polar cannot be reached — then everything else.
-    private static func uninstall(
-        _ plan: Uninstall.Plan, freeActivation: Bool, answer: @escaping @MainActor (Uninstall.Outcome) -> Void
-    ) {
-        Task { @MainActor in
-            if freeActivation, let record = LicenceStore.record() {
-                switch await LicenceStore.deactivate(record) {
-                case .deactivated:
-                    _ = LicenceStore.remove()
-                case .unreachable(let why):
-                    let reason = why.hasSuffix(".") ? String(why.dropLast()) : why
-                    return answer(.notFreed(
-                        "Meetfacts couldn’t free this Mac’s activation (\(reason)). Nothing was removed. Try again, or untick it to uninstall anyway."))
-                }
-            }
-            Uninstall.perform(plan) { answer($0 ? .gone : .stuck) }
         }
     }
 

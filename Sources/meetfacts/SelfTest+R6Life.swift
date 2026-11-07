@@ -17,6 +17,7 @@ extension SelfTest {
         downloadWords(c)
         try uninstallPlan(c)
         try uninstallRun(c)
+        try uninstallWhileRecording(c)
     }
 
     private func updateAttempt(_ c: Checks) {
@@ -340,6 +341,39 @@ extension SelfTest {
                      "the confirmation names the recordings first")
             c.expect(kept.first?.hasSuffix("and in the 2 folders you used before"), true, "and earlier folders")
             c.expect(kept.contains("Your licence and your trial"), true, "the licence and trial stay")
+        }
+    }
+
+    /// A recording can start from the menu bar, a Shortcut or a meeting
+    /// notification while the sheet is up: asked again as Uninstall is
+    /// pressed, and as it quits.
+    private func uninstallWhileRecording(_ c: Checks) throws {
+        try scratchHome { home in
+            let plan = Uninstall.plan(home: home, uid: 501, app: nil, protected: [])
+            func press(recording: Bool) -> (answer: Uninstall.Outcome?, performed: Int) {
+                MainActor.assumeIsolated {
+                    var answer: Uninstall.Outcome?
+                    var performed = 0
+                    // Never freeActivation here: that reads the keychain and asks Polar.
+                    Uninstall.start(plan, freeActivation: false, recording: { recording },
+                                    perform: { _, done in
+                                        performed += 1
+                                        done(true)
+                                    }) { answer = $0 }
+                    let deadline = Date().addingTimeInterval(5)
+                    while answer == nil, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+                    return (answer, performed)
+                }
+            }
+            let refused = press(recording: true)
+            c.expect(refused.answer, .refused("A recording is running. Stop it first, then uninstall."),
+                     "a recording started since the sheet opened: Uninstall refuses, in a sentence")
+            c.expect(refused.performed, 0, "and removes nothing")
+            let quits = MainActor.assumeIsolated { Uninstall.quit(plan, recording: { true }) }
+            c.expect(quits, false, "nor does it quit under a recording")
+            let goes = press(recording: false)
+            c.expect([goes.answer == .gone ? "gone" : "-", "\(goes.performed)"], ["gone", "1"],
+                     "with none running, it goes ahead")
         }
     }
 

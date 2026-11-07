@@ -156,7 +156,8 @@ enum RunPro {
     /// Nil until `start`: no run in this process.
     private static let state = Mutex<Bool?>(nil)
 
-    static func start(_ pro: Bool) { state.withLock { $0 = pro } }
+    /// Nil ends the run again: a check's, which starts one of its own.
+    static func start(_ pro: Bool?) { state.withLock { $0 = pro } }
 
     static var latched: Bool { state.withLock { $0 ?? false } }
 
@@ -176,8 +177,8 @@ enum RunPro {
 
     /// The licence was removed on purpose: the next launch without Pro has
     /// nothing to announce.
-    static func forget() {
+    static func forget(_ defaults: UserDefaults = .standard) {
         guard isRun else { return }
-        UserDefaults.standard.set(false, forKey: ProEnded.ranWithPro)
+        defaults.set(false, forKey: ProEnded.ranWithPro)
     }
 }

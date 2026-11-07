@@ -15,22 +15,28 @@ struct UninstallSheet: View {
     let onCancel: () -> Void
     /// Carry it out, freeing the activation first when asked.
     let onUninstall: (_ freeActivation: Bool, _ answer: @escaping @MainActor (Uninstall.Outcome) -> Void) -> Void
-    let onQuit: () -> Void
+    /// Quit, or false while a recording runs.
+    let onQuit: () -> Bool
     /// The app could not go to the Trash. Settable for a drawn check.
     @State var stuck = false
-    /// Why the activation was not freed, when it was asked for.
-    @State var notFreed: String?
+    /// Everything went, the app too, and the quit waits for a recording
+    /// that started meanwhile.
+    @State private var held = false
+    /// Why Uninstall, or the quit, did not go ahead.
+    @State var refusal: String?
     @State private var working = false
     @State private var freeActivation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.m) {
-            Text(stuck ? "Drag Meetfacts to the Trash" : "Uninstall Meetfacts?")
+            Text(stuck ? "Drag Meetfacts to the Trash" : held ? "Meetfacts is uninstalled" : "Uninstall Meetfacts?")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
                 .accessibilityAddTraits(.isHeader)
             if stuck {
                 paragraph("Everything else is gone, but macOS did not let Meetfacts move itself to the Trash — it may be running from its disk image, or something on this Mac guards Applications. Quit Meetfacts, then drag it to the Trash.")
+            } else if held {
+                paragraph("Everything is gone, Meetfacts itself included.")
             } else {
                 paragraph("Meetfacts removes these from this Mac, moves itself to the Trash and quits.")
                 table
@@ -62,13 +68,13 @@ struct UninstallSheet: View {
                             .padding(.leading, 20)
                     }
                 }
-                if let notFreed { problemLine(notFreed) }
                 if recording { problemLine("Stop the recording first. Uninstalling quits Meetfacts.") }
             }
+            if let refusal { problemLine(refusal) }
             HStack {
                 Spacer()
-                if stuck {
-                    Button("Quit Meetfacts", action: onQuit)
+                if stuck || held {
+                    Button("Quit Meetfacts") { quit() }
                         .keyboardShortcut(.defaultAction)
                 } else {
                     if working { ProgressView().controlSize(.small) }
@@ -77,13 +83,13 @@ struct UninstallSheet: View {
                         .disabled(working)
                     Button("Uninstall", role: .destructive) {
                         working = true
-                        notFreed = nil
+                        refusal = nil
                         onUninstall(freeActivation) { outcome in
                             working = false
                             switch outcome {
-                            case .gone: onQuit()
+                            case .gone: held = !quit()
                             case .stuck: stuck = true
-                            case .notFreed(let why): notFreed = why
+                            case .refused(let why): refusal = why
                             }
                         }
                     }
@@ -95,6 +101,13 @@ struct UninstallSheet: View {
         .padding(Studio.Space.l)
         .frame(width: 460)
         .background(Studio.surface)
+    }
+
+    @discardableResult
+    private func quit() -> Bool {
+        let quits = onQuit()
+        refusal = quits ? nil : "A recording is running. Stop it first, then quit."
+        return quits
     }
 
     private var table: some View {

@@ -71,8 +71,64 @@ enum Uninstall {
         case gone
         /// Everything but the app, which did not go to the Trash.
         case stuck
-        /// The activation was asked to be freed, and was not; nothing was removed.
-        case notFreed(String)
+        /// Nothing was removed, and the sentence says why: a recording is
+        /// running, or the activation was asked to be freed and was not.
+        case refused(String)
+    }
+
+    /// Whether a recording is running now. Asked as Uninstall is pressed and
+    /// again as it quits, not as the sheet opened: one can start from the
+    /// menu bar, a Shortcut or a meeting notification while the sheet is up.
+    @MainActor
+    static var recordingNow: Bool { SessionsWindowController.shared.isRecording?() ?? false }
+
+    static let recordingRefusal = "A recording is running. Stop it first, then uninstall."
+
+    /// The confirmation's Uninstall: refused while a recording runs; then the
+    /// activation freed first when asked — stopping there, with nothing
+    /// removed, if that did not work — then everything else (`perform`, a
+    /// check's own).
+    @MainActor
+    static func start(
+        _ plan: Plan, freeActivation: Bool, recording: () -> Bool = { recordingNow },
+        perform: @escaping @MainActor (Plan, @escaping @MainActor (Bool) -> Void) -> Void = {
+            Uninstall.perform($0, finished: $1)
+        },
+        answer: @escaping @MainActor (Outcome) -> Void
+    ) {
+        guard !recording() else { return answer(.refused(recordingRefusal)) }
+        Task { @MainActor in
+            if freeActivation, let record = LicenceStore.record(), let why = await Uninstall.freeActivation(record) {
+                return answer(.refused(why))
+            }
+            perform(plan) { answer($0 ? .gone : .stuck) }
+        }
+    }
+
+    /// "Also free this Mac's activation", as Remove Licence does it: freed at
+    /// Polar, then out of the keychain, then remembered as removed on purpose
+    /// (`RunPro.forget`), so a reinstall announces no Pro lost. Nil once all
+    /// of that happened; otherwise why not, and nothing is uninstalled.
+    static func freeActivation(
+        _ record: LicenceRecord, transport: PolarTransport = PolarURLSessionTransport(),
+        vault: LicenceVault = LicenceStore.keychain, defaults: UserDefaults = .standard
+    ) async -> String? {
+        switch await LicenceStore.deactivate(record, transport: transport) {
+        case .unreachable(let why):
+            let reason = why.hasSuffix(".") ? String(why.dropLast()) : why
+            return "Meetfacts couldn’t free this Mac’s activation (\(reason)). Nothing was removed. "
+                + "Try again, or untick it to uninstall anyway."
+        case .deactivated:
+            switch LicenceStore.remove(in: vault) {
+            case .removed:
+                RunPro.forget(defaults)
+                return nil
+            case .failed(let status):
+                return "This Mac’s activation is freed, but Meetfacts couldn’t remove the licence from this Mac "
+                    + "(keychain error \(status)). Nothing was uninstalled. Unlock the keychain in Keychain Access, "
+                    + "then try again."
+            }
+        }
     }
 
     /// What stays, in the confirmation's words, recordings first. Pure.
@@ -348,11 +404,14 @@ enum Uninstall {
         }
     }
 
-    /// Stop the LaunchAgent and quit. Windows are told not to save their
-    /// state, which would write Saved Application State back, and sheets go,
-    /// which AppKit would not quit under.
+    /// Stop the LaunchAgent and quit — false, and nothing done, while a
+    /// recording runs, which quitting would end. Windows are told not to
+    /// save their state, which would write Saved Application State back, and
+    /// sheets go, which AppKit would not quit under.
     @MainActor
-    static func quit(_ plan: Plan) {
+    @discardableResult
+    static func quit(_ plan: Plan, recording: () -> Bool = { recordingNow }) -> Bool {
+        guard !recording() else { return false }
         for window in NSApp.windows {
             window.isRestorable = false
             if let sheet = window.attachedSheet { window.endSheet(sheet) }
@@ -374,5 +433,6 @@ enum Uninstall {
             }
             await MainActor.run { NSApp.terminate(nil) }
         }
+        return true
     }
 }
