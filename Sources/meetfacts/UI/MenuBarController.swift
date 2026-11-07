@@ -849,7 +849,7 @@ extension MenuBarController: NSMenuDelegate {
     /// The licence row, or none for nil.
     func show(_ row: LicenceMenuRow?) {
         showLicenceHint(row?.title, trial: row?.trial ?? false)
-        if let row, !row.trial { licenceHint.subtitle = row.detail }
+        licenceHint.subtitle = row?.detail
     }
 
     /// The licence hint's row, or none for nil. A trial running out is
@@ -861,15 +861,7 @@ extension MenuBarController: NSMenuDelegate {
         licenceHint.image = trial
             ? NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Trial")
             : Self.warningImage(.warning)
-        licenceHint.subtitle = trial ? "Then summaries, meeting alerts and calendar titles stop. Recording and transcripts stay free." : nil
         showAlertsSection()
-    }
-
-    /// The menu's line in the trial's last three days, nil before them; a
-    /// trial that has ended, or a licence, says nothing here.
-    nonisolated static func trialHint(_ entitlement: Entitlement) -> String? {
-        guard case .trial(let left) = entitlement, left <= 3 else { return nil }
-        return left == 1 ? "Trial ends within a day" : "Trial ends in \(left) days"
     }
 
     func rebuildAudioMenus() {

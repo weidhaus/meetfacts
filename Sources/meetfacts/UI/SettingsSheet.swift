@@ -365,8 +365,9 @@ private struct GeneralSettings: View {
                 case .deactivated:
                     _ = LicenceStore.remove()
                 case .unreachable(let why):
+                    let reason = why.hasSuffix(".") ? String(why.dropLast()) : why
                     return answer(.notFreed(
-                        "Meetfacts couldn’t free this Mac’s activation (\(why)). Nothing was removed. Try again, or untick it to uninstall anyway."))
+                        "Meetfacts couldn’t free this Mac’s activation (\(reason)). Nothing was removed. Try again, or untick it to uninstall anyway."))
                 }
             }
             Uninstall.perform(plan) { answer($0 ? .gone : .stuck) }

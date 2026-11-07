@@ -63,13 +63,13 @@ struct Run: ParsableCommand {
         let root = Config.resolveRoot(cliOverride: out)
 
         // Ask Polar whether the stored licence is still good, if it has been
-        // a week. Detached and unawaited: the answer lands in the keychain
-        // and is read on the next launch or the next time the licence pane
-        // opens, so nothing on the way to a working recorder waits on a
-        // network that may not be there. A revocation that arrives mid-run
-        // therefore applies from the next launch, which is deliberate —
-        // taking a recording apart underneath somebody would be worse than
-        // the day's grace inside the thirty we already give.
+        // a week. Detached and unawaited: nothing on the way to a working
+        // recorder waits on a network that may not be there. A check that finds
+        // the licence good again turns Pro on for this run when it lands; one
+        // that finds it refused or out of grace changes nothing until the next
+        // launch, because Pro is held per run (`RunPro`) — taking summaries and
+        // meeting alerts away under a meeting would be worse. That launch says
+        // so once (`LicenceStore.noteProEndedIfNeeded`).
         LicenceStore.refreshInBackground()
 
         // One menu bar, one recorder. Double-clicking the app while the
