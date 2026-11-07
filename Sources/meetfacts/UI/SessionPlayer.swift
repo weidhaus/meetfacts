@@ -47,7 +47,10 @@ final class SessionPlayer: ObservableObject {
         trouble = nil
         you = open(dir.appendingPathComponent("mic.caf"))
         them = open(dir.appendingPathComponent("system.caf"))
-        duration = max(you?.duration ?? 0, them?.duration ?? 0)
+        // A damaged file can report NaN or infinity, and either one reaching
+        // the scrubber's Slider crashes it.
+        let longest = max(you?.duration ?? 0, them?.duration ?? 0)
+        duration = longest.isFinite ? longest : 0
         applyVolume()
     }
 

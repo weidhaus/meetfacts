@@ -18,6 +18,7 @@ extension SelfTest {
         roundTwo(c)
         try roundThree(c)
         roundFour(c)
+        try roundFive(c)
     }
 
     /// UX round 2, window half: the pure parts of each item.
@@ -1013,7 +1014,7 @@ extension SelfTest {
 
             // The menu bar the library installs, over a model that never
             // reads the licence; no window is key, as after ⌘M.
-            let library = SessionsWindowController(model: SessionsModel(allowsPro: false))
+            let library = SessionsWindowController(model: SessionsModel(licence: { false }))
             let bar = library.mainMenu()
             func items(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) } }
             let all = items(bar).filter { !$0.keyEquivalent.isEmpty }
@@ -1189,5 +1190,201 @@ extension SelfTest {
         c.expect(during, true, "download done: installed while still downloading, so no Needs speech model between")
         c.expect(after, false, "and then not downloading")
         c.expect(failed, nil, "a cancelled one tells nobody it is in")
+    }
+
+    // MARK: - Round 5
+
+    /// UX round 5 (speed, and regressions), window half: the pure parts.
+    private func roundFive(_ c: Checks) throws {
+        print("\nUX · window, round 5")
+        searchFolding(c)
+        libraryMemo(c)
+        try folderReloads(c)
+        try durationGuards(c)
+        inviteNames(c)
+    }
+
+    /// Item 2: one fold for the counts and the highlights. The cases where
+    /// `lowercased()` and Foundation's case-insensitive search disagree — ß
+    /// and İ — plus Umlauts and accents, composed and not.
+    private func searchFolding(_ c: Checks) {
+        /// The count the window used to give, by Foundation's own search.
+        func foundation(_ needle: String, _ text: String) -> Int {
+            var found = 0
+            var index = text.startIndex
+            while let match = text.range(of: needle, options: .caseInsensitive, range: index..<text.endIndex) {
+                found += 1
+                index = match.upperBound
+            }
+            return found
+        }
+        let decomposed = "Cafe\u{301} am Eck"
+        let cases: [(text: String, needle: String, count: Int, marked: [String], what: String)] = [
+            ("Die Straße, die STRASSE", "strasse", 2, ["Straße", "STRASSE"], "ß is ss, as Foundation folds it"),
+            ("Die Straße", "STRASSE", 1, ["Straße"], "and capitals find it"),
+            ("STRASSE", "straße", 1, ["STRASSE"], "ß in the search finds SS"),
+            ("İstanbul", "İSTANBUL", 1, ["İstanbul"], "İ finds itself"),
+            ("İstanbul", "istanbul", 0, [], "İ is i and a dot, so plain i does not, as before"),
+            ("MÜLLER und Müller", "müller", 2, ["MÜLLER", "Müller"], "Umlauts fold with case"),
+            ("Müller", "muller", 0, [], "but an Umlaut is not its bare letter"),
+            ("CAFÉ", "café", 1, ["CAFÉ"], "accented capitals"),
+            (decomposed, "café", 1, ["Cafe\u{301}"], "e and an accent is the é typed"),
+            ("café", "cafe\u{301}", 1, ["café"], "and the other way round"),
+            ("ΣΟΦΟΣ σοφός", "σοφοσ", 1, ["ΣΟΦΟΣ"], "final sigma is sigma"),
+            ("budget Budget BUDGET", "budget", 3, ["budget", "Budget", "BUDGET"], "plain ASCII"),
+            ("aaaa", "aa", 2, ["aa", "aa"], "matches do not overlap"),
+        ]
+        for item in cases {
+            let ranges = SessionStore.ranges(of: item.needle, in: item.text)
+            let counted = SessionStore.occurrences(of: item.needle, in: item.text)
+            let bytes = SessionStore.count(
+                folded: Array(SessionStore.searchFolded(item.needle).utf8),
+                in: Array(SessionStore.searchFolded(item.text).utf8))
+            c.expect(counted, item.count, "search fold: \(item.what)")
+            c.expect([ranges.count, bytes], [counted, counted], "search fold: highlights and the sidebar count agree (\(item.what))")
+            c.expect(ranges.map { String(item.text[$0]) }, item.marked, "search fold: marks the characters matched (\(item.what))")
+            c.expect(counted, foundation(item.needle, item.text), "search fold: the same answer Foundation's search gave (\(item.what))")
+        }
+        // A match that ends inside ß's "ss" marks the whole ß.
+        let partial = SessionStore.ranges(of: "ras", in: "Straße")
+        c.expect(partial.map { String("Straße"[$0]) }, ["raß"], "search fold: half of ß marks all of it")
+    }
+
+    /// Item 4: the sidebar's lists are worked out once per change of what
+    /// they depend on, and again after each such change.
+    private func libraryMemo(_ c: Checks) {
+        let (builds, lists): ([Int], [[String]]) = MainActor.assumeIsolated {
+            let model = SessionsModel(licence: { false })
+            model.activityLookup = { nil }
+            func session(_ id: String, duration: TimeInterval, transcript: Bool = true) -> Session {
+                Session(
+                    dir: URL(fileURLWithPath: "/tmp/\(id)"), started: nil, duration: duration, meeting: nil,
+                    hasTranscript: transcript, hasSummary: false, hasSpeakers: false)
+            }
+            var builds: [Int] = []
+            var lists: [[String]] = []
+            @MainActor func note() {
+                lists.append(model.library.visible.map(\.id))
+                builds.append(model.libraryBuilds)
+            }
+            model.sort = .newest
+            model.sessions = [
+                session("2026.11.03-0900", duration: 600), session("2026.11.05-0900", duration: 60),
+                session("2026.10.01-0900", duration: 3600, transcript: false),
+            ]
+            note()                                  // 0: built
+            note()                                  // 1: read again, not rebuilt
+            model.selection = ["2026.11.03-0900"]
+            note()                                  // 2: a click: not rebuilt
+            model.sort = .longest
+            note()                                  // 3: sort
+            model.query = "budget"
+            note()                                  // 4: searching
+            model.query = "budget plan"
+            note()                                  // 5: still searching: not rebuilt
+            model.hits = ["2026.11.05-0900": 2]
+            note()                                  // 6: results
+            model.query = ""
+            model.attentionOnly = true
+            note()                                  // 7: filter
+            model.attentionOnly = false
+            model.sessions.removeAll { $0.id == "2026.11.05-0900" }
+            note()                                  // 8: sessions
+            return (builds, lists)
+        }
+        c.expect(builds, [1, 1, 1, 2, 3, 3, 4, 5, 6], "library memo: rebuilt for sort, search, results, filter and sessions only")
+        c.expect(lists[0], ["2026.11.05-0900", "2026.11.03-0900", "2026.10.01-0900"], "library memo: newest first")
+        c.expect(lists[3], ["2026.10.01-0900", "2026.11.03-0900", "2026.11.05-0900"], "library memo: longest first after the sort")
+        c.expect(lists[4], [], "library memo: searching with no results yet shows nothing")
+        c.expect(lists[6], ["2026.11.05-0900"], "library memo: then the results")
+        c.expect(lists[7], ["2026.10.01-0900"], "library memo: Needs Attention: the untranscribed one")
+        c.expect(lists[8], ["2026.10.01-0900", "2026.11.03-0900"], "library memo: a session gone is gone from the list")
+    }
+
+    /// Item 3: an edit reads its own folder again, an activity change
+    /// only the folders that came, went or changed; nothing else is read.
+    private func folderReloads(_ c: Checks) throws {
+        let root = try scratchDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent("config.json")
+        try JSONSerialization.data(withJSONObject: ["recordings_dir": root.appendingPathComponent("rec").path])
+            .write(to: config)
+        let previous = ProcessInfo.processInfo.environment["MEETFACTS_CONFIG"]
+        setenv("MEETFACTS_CONFIG", config.path, 1)
+        defer { if let previous { setenv("MEETFACTS_CONFIG", previous, 1) } else { unsetenv("MEETFACTS_CONFIG") } }
+        let rec = root.appendingPathComponent("rec")
+        func make(_ id: String, minutes: Int) throws {
+            let dir = rec.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: ["duration_seconds": minutes * 60])
+                .write(to: dir.appendingPathComponent("meta.json"))
+        }
+        try make("2026.11.01-0900", minutes: 10)
+        try make("2026.11.02-0900", minutes: 20)
+
+        struct Seen: Sendable { var names: [String?] = []; var ids: [[String]] = []; var reloads: [Int] = [] }
+        let seen: Seen = try MainActor.assumeIsolated {
+            var seen = Seen()
+            let model = SessionsModel(licence: { false })
+            model.activityLookup = { nil }
+            model.reload()
+            seen.ids.append(model.sessions.map(\.id))
+            let start = model.reloads
+            // Renamed here: that folder only.
+            try Data("Board".utf8).write(to: rec.appendingPathComponent("2026.11.01-0900/name.txt"))
+            try Data("Unseen".utf8).write(to: rec.appendingPathComponent("2026.11.02-0900/name.txt"))
+            model.reload("2026.11.01-0900")
+            seen.names = model.sessions.map(\.name)
+            seen.reloads.append(model.reloads - start)
+            // A recording started: its folder appears. One went to the Trash.
+            try make("2026.11.03-0900", minutes: 5)
+            try FileManager.default.removeItem(at: rec.appendingPathComponent("2026.11.01-0900"))
+            model.selection = ["2026.11.01-0900"]
+            model.activityChanged()
+            seen.ids.append(model.sessions.map(\.id))
+            seen.names.append(model.sessions.first { $0.id == "2026.11.02-0900" }?.name)
+            seen.reloads.append(model.reloads - start)
+            seen.ids.append(Array(model.selection))
+            return seen
+        }
+        c.expect(seen.ids.first, ["2026.11.02-0900", "2026.11.01-0900"], "reload: every folder, newest first")
+        c.expect(seen.names.prefix(2).map { $0 }, [nil, "Board"], "edit: only the edited folder is read again")
+        c.expect(seen.ids.dropFirst().first, ["2026.11.03-0900", "2026.11.02-0900"],
+            "activity change: a new folder comes in and a trashed one goes")
+        c.expect(seen.names.last ?? nil, nil, "activity change: a folder that did not change is not read again")
+        c.expect(seen.reloads, [1, 2], "each counts as a re-read, so a waiting pane looks again")
+        c.expect(seen.ids.last, [], "activity change: a selection that is gone is let go")
+    }
+
+    /// Items 8 and 9: a length no recording has never reaches `Int()`.
+    private func durationGuards(_ c: Checks) throws {
+        c.expect(SessionStore.recordedLength(1e20), nil, "duration: 1e20 seconds is refused")
+        c.expect(SessionStore.recordedLength(Double.infinity), nil, "duration: infinity is refused")
+        c.expect(SessionStore.recordedLength(Double.nan), nil, "duration: NaN is refused")
+        c.expect(SessionStore.recordedLength(-1.0), nil, "duration: negative is refused")
+        c.expect(SessionStore.recordedLength(NSNumber(value: 3600)), 3600, "duration: whole seconds from JSON")
+        c.expect(SessionStore.recordedLength("3600"), nil, "duration: not a number")
+        c.expect(Format.duration(.infinity), "0s", "format: infinity is 0s, not a crash")
+        c.expect(Format.duration(.nan), "0s", "format: NaN")
+        c.expect(Format.duration(-5), "0s", "format: negative")
+        c.expect(Format.duration(1e20), "277777h 46m", "format: past a billion seconds is capped")
+        c.expect(Format.duration(3725), "1h 2m", "format: an hour and two minutes")
+
+        let dir = try scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data(#"{"started": "2026-11-05T08:00:00Z", "duration_seconds": 1e20}"#.utf8)
+            .write(to: dir.appendingPathComponent("meta.json"))
+        let session = SessionStore.load(dir: dir)
+        c.expect(session.duration, nil, "meta.json with 1e20: no duration")
+        c.expect(session.started != nil, true, "and the rest of it still read")
+        c.expect(session.rowSubtitle(activity: .idle, mark: .notTranscribed), "Not transcribed", "and the row says what it can")
+    }
+
+    /// Item 10: the invite's names once each, and not the speaker's own.
+    private func inviteNames(_ c: Checks) {
+        let long = "Maximilian Alexander von Hohenzollern-Sigmaringen (Product Strategy, EMEA)"
+        c.expect(SpeakerNaming.inviteNames([long, "Alex", "Alex", " alex ", "Bea"], for: long), ["Alex", "Bea"],
+            "invite: duplicates and the speaker's own name left out")
+        c.expect(SpeakerNaming.inviteNames(["Alex", "Bea"], for: "them 1"), ["Alex", "Bea"], "invite: a label keeps every name")
     }
 }

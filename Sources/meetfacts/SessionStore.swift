@@ -8,7 +8,9 @@ import SwiftUI
 /// existed, is still a session worth listing. The window degrades a row rather
 /// than hiding it — a session you cannot find is worse than one with blanks.
 struct Session: Identifiable, Equatable {
-    var id: String { dir.lastPathComponent }
+    /// The folder's name, kept rather than asked of the URL each time: the
+    /// list compares and looks up ids thousands of times per update.
+    let id: String
     let dir: URL
     let started: Date?
     let duration: TimeInterval?
@@ -35,6 +37,29 @@ struct Session: Identifiable, Equatable {
     /// The last line of transcribe.log, read only for a session with no
     /// transcript: it is what tells a failed run from one never tried.
     var logTail: String? = nil
+
+    /// The memberwise initializer, written out only to keep `id`.
+    init(
+        dir: URL, started: Date?, duration: TimeInterval?, meeting: MeetingContext?,
+        hasTranscript: Bool, hasSummary: Bool, hasSpeakers: Bool,
+        name: String? = nil, nothingSaid: Bool = false, logTail: String? = nil
+    ) {
+        // Native: as bridged from the URL, every hash and comparison of it
+        // went character by character through NSString.
+        var id = dir.lastPathComponent
+        id.makeContiguousUTF8()
+        self.id = id
+        self.dir = dir
+        self.started = started
+        self.duration = duration
+        self.meeting = meeting
+        self.hasTranscript = hasTranscript
+        self.hasSummary = hasSummary
+        self.hasSpeakers = hasSpeakers
+        self.name = name
+        self.nothingSaid = nothingSaid
+        self.logTail = logTail
+    }
 
     /// When this was recorded. meta.json is authoritative; the folder name is
     /// itself a timestamp, so a session whose meta is missing or unreadable
@@ -241,19 +266,29 @@ enum SessionSort: String, CaseIterable, Identifiable {
 /// to megabytes, so they are loaded for the selected session and not before.
 enum SessionStore {
     static func list(root: URL = Config.resolveRoot(cliOverride: nil)) -> [Session] {
-        let fm = FileManager.default
+        let dirs = folders(in: root)
+        guard !dirs.isEmpty else { return [] }
+        // Side by side: each folder is a few small reads of its own, and a
+        // thousand of them one after another took a fifth of a second.
+        let loaded = [Session](unsafeUninitializedCapacity: dirs.count) { buffer, count in
+            nonisolated(unsafe) let base = buffer.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: dirs.count) { (base + $0).initialize(to: load(dir: dirs[$0])) }
+            count = dirs.count
+        }
+        // Folder names are zero-padded timestamps, so lexical order is
+        // chronological — and it still sorts sessions whose meta.json is
+        // missing or unreadable.
+        return loaded.sorted { $0.id > $1.id }
+    }
+
+    /// The session folders under `root`, unread: what is there, for a
+    /// re-read that only wants to know what came or went.
+    static func folders(in root: URL) -> [URL] {
         let entries =
-            (try? fm.contentsOfDirectory(
+            (try? FileManager.default.contentsOfDirectory(
                 at: root, includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles])) ?? []
-        return
-            entries
-            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-            .map(load(dir:))
-            // Folder names are zero-padded timestamps, so lexical order is
-            // chronological — and it still sorts sessions whose meta.json is
-            // missing or unreadable.
-            .sorted { $0.dir.lastPathComponent > $1.dir.lastPathComponent }
+        return entries.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
     }
 
     /// Move a session to the Trash.
@@ -279,9 +314,9 @@ enum SessionStore {
             let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         {
             if let s = meta["started"] as? String {
-                started = ISO8601DateFormatter().date(from: s)
+                started = isoDates.date(from: s)
             }
-            duration = meta["duration_seconds"] as? TimeInterval
+            duration = recordedLength(meta["duration_seconds"])
         }
 
         let hasTranscript = exists("transcript.json")
@@ -297,6 +332,24 @@ enum SessionStore {
             nothingSaid: hasTranscript && saysNothing(dir),
             logTail: hasTranscript ? nil : NoTranscript.logTail(in: dir)
         )
+    }
+
+    /// One of each for every folder, rather than one per read: making a
+    /// formatter or decoder costs more than the small file it reads. Both
+    /// are safe to share between threads.
+    nonisolated(unsafe) private static let isoDates = ISO8601DateFormatter()
+    private static let isoDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+
+    /// meta.json's length, if it could be one: finite, not negative, and
+    /// under about thirty years. A damaged or hand-edited file said 1e20,
+    /// and turning that into a whole number of seconds crashed the library.
+    static func recordedLength(_ value: Any?) -> TimeInterval? {
+        guard let seconds = value as? Double, seconds.isFinite, (0..<1e9).contains(seconds) else { return nil }
+        return seconds
     }
 
     /// True for a transcript.json with no words in it. Listing reads no
@@ -339,18 +392,14 @@ enum SessionStore {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent("meeting.json")) else {
             return nil
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(MeetingContext.self, from: data)
+        return try? isoDecoder.decode(MeetingContext.self, from: data)
     }
 
     static func summary(in dir: URL) -> MeetingSummary? {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent("summary.json")) else {
             return nil
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(MeetingSummary.self, from: data)
+        return try? isoDecoder.decode(MeetingSummary.self, from: data)
     }
 
     static func transcript(in dir: URL) -> Transcript? {
@@ -635,25 +684,84 @@ enum SessionStore {
         }
     }
 
+    /// Text as search compares it: case folded as Foundation's
+    /// case-insensitive search folds (ß is ss, ﬁ is fi, ς is σ, İ is i and a
+    /// dot), then composed, so an é written as e and an accent is the é
+    /// typed. Accents still count: Müller is not Muller.
+    ///
+    /// The one fold for the sidebar's counts, the transcript's matches and
+    /// the highlights. `lowercased()` and `.caseInsensitive` disagree about
+    /// ß and İ, and two folds would count matches nobody can see.
+    nonisolated static func searchFolded(_ text: some StringProtocol) -> String {
+        text.folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping
+    }
+
+    /// Non-overlapping occurrences of `needle` in `haystack`, both already
+    /// `searchFolded`, as UTF-8 bytes: a byte search, which over a thousand
+    /// transcripts is a hundred times faster than comparing as strings.
+    nonisolated static func count(folded needle: [UInt8], in haystack: [UInt8]) -> Int {
+        var found = 0
+        eachMatch(of: needle, in: haystack) { _ in found += 1 }
+        return found
+    }
+
+    /// Where each of those matches starts, in bytes. One loop for counting
+    /// and marking, so the two cannot find different things.
+    nonisolated static func eachMatch(of needle: [UInt8], in haystack: [UInt8], _ body: (Int) -> Void) {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return }
+        haystack.withUnsafeBytes { hay in
+            needle.withUnsafeBytes { pin in
+                var offset = 0
+                while let hit = memmem(hay.baseAddress! + offset, hay.count - offset, pin.baseAddress!, pin.count) {
+                    let start = hay.baseAddress!.distance(to: hit)
+                    body(start)
+                    offset = start + pin.count
+                }
+            }
+        }
+    }
+
     /// Every case-insensitive match, in order. Non-overlapping: the search
     /// after a hit resumes past it, so "aa" in "aaaa" is two matches rather
     /// than three, which is what a reader counting them would say.
+    ///
+    /// Folded a character at a time, remembering where each folded byte
+    /// came from, so a match is marked on the characters it covers: one
+    /// that ends halfway through ß's "ss" marks the whole ß.
     static func ranges(of needle: String, in haystack: String) -> [Range<String.Index>] {
-        guard !needle.isEmpty else { return [] }
-        var found: [Range<String.Index>] = []
+        let pin = Array(searchFolded(needle).utf8)
+        guard !pin.isEmpty else { return [] }
+        var folded: [UInt8] = []
+        var from: [Range<String.Index>] = []
+        var owner: [Int] = []
         var index = haystack.startIndex
-        while let match = haystack.range(
-            of: needle, options: .caseInsensitive, range: index..<haystack.endIndex)
-        {
-            found.append(match)
-            index = match.upperBound
+        while index < haystack.endIndex {
+            let next = haystack.index(after: index)
+            let character = haystack[index..<next]
+            if character.utf8.count == 1, let byte = character.utf8.first {
+                // ASCII, which is most of any transcript: the fold is the
+                // lower case, and asking Foundation per letter is slow.
+                folded.append((65...90).contains(byte) ? byte + 32 : byte)
+                owner.append(from.count)
+            } else {
+                let bytes = searchFolded(character).utf8
+                folded.append(contentsOf: bytes)
+                owner.append(contentsOf: repeatElement(from.count, count: bytes.count))
+            }
+            from.append(index..<next)
+            index = next
+        }
+        var found: [Range<String.Index>] = []
+        eachMatch(of: pin, in: folded) { start in
+            found.append(from[owner[start]].lowerBound..<from[owner[start + pin.count - 1]].upperBound)
         }
         return found
     }
 
-    /// Case-insensitive occurrence count, for search results.
+    /// Case-insensitive occurrence count, for search results. The same
+    /// count `ranges` marks, by the same fold.
     static func occurrences(of needle: String, in haystack: String) -> Int {
-        ranges(of: needle, in: haystack).count
+        count(folded: Array(searchFolded(needle).utf8), in: Array(searchFolded(haystack).utf8))
     }
 
     /// The same text with every match marked, for display: filled, and
