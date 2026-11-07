@@ -113,10 +113,17 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// by modal sheet"). Meetfacts has Check for Updates inside its Settings
     /// sheet, so Install and Relaunch waited there until the window was
     /// closed. Sparkle calls this just before it asks for the quit.
+    ///
+    /// It also books the LaunchAgent to start in a minute. When the install
+    /// fails (seen: the installer refused moving the old app, "Permission
+    /// denied"), Sparkle relaunches nothing and launchd does not restart a
+    /// clean exit, so the app was simply gone. After a good install the
+    /// relaunched copy's own hand-off replaces this job (same label) first.
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
         for window in NSApp.windows {
             if let sheet = window.attachedSheet { window.endSheet(sheet) }
         }
+        if Self.agentDescription() != nil { Self.handOffToAgent(after: 60) }
     }
 
     // MARK: - Handing over to launchd
@@ -163,9 +170,9 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// `otherRunningInstance` and quit, leaving nothing running; and a plain
     /// child would not outlive us. The job removes itself once the kickstart
     /// has gone out (submitted jobs are kept alive until removed).
-    static func handOffToAgent() {
+    static func handOffToAgent(after seconds: Int = 2) {
         let job = "\(LoginItem.label).relaunch"
-        let start = "sleep 2; /bin/launchctl kickstart gui/\(getuid())/\(LoginItem.label); /bin/launchctl remove \(job)"
+        let start = "sleep \(seconds); /bin/launchctl kickstart gui/\(getuid())/\(LoginItem.label); /bin/launchctl remove \(job)"
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         task.arguments = [
