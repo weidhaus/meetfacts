@@ -146,10 +146,10 @@ final class RecordingSession: @unchecked Sendable {
     /// once stopped). Main actor only, like `stop()`.
     private var liveLock: Int32 = -1
 
-    /// Open and lock `liveMarker` in `dir`, or -1 when it can't be: the age
-    /// of the tracks is then the only guard.
-    static func lockLive(_ dir: URL) -> Int32 {
-        let fd = open(dir.appendingPathComponent(liveMarker).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    /// Open and lock `liveMarker` (or another marker `name`) in `dir`, or -1
+    /// when it can't be: the age of the tracks is then the only guard.
+    static func lockLive(_ dir: URL, _ name: String = liveMarker) -> Int32 {
+        let fd = open(dir.appendingPathComponent(name).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return -1 }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             close(fd)

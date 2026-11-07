@@ -1,6 +1,7 @@
 import AVFoundation
 import FluidAudio
 import Foundation
+import Synchronization
 
 /// Post-recording pipeline: a serial queue of session folders to transcribe.
 /// mic.caf → "me", system.caf → "them"; each track's segments are shifted by
@@ -167,6 +168,9 @@ actor TranscriptionCoordinator {
         for dir in transcribe where !queue.contains(.session(dir)) && current != .session(dir) {
             queue.append(.session(dir))
         }
+        for dir in found.flatMap(\.interrupted) where !queue.contains(.session(dir)) && current != .session(dir) {
+            if Self.markInterrupted(dir) { notifyFailed(dir, title: SessionStore.load(dir: dir).title) }
+        }
         // Only while automatic summaries still run; otherwise the window's
         // Generate Summary is the way, and nothing is started unasked.
         let cutShort = found.flatMap(\.summarize)
@@ -198,17 +202,18 @@ actor TranscriptionCoordinator {
 
     /// What `resumePending` queues, oldest first (folder names sort
     /// chronologically): sessions with a meta.json that reads and no
-    /// transcript, unless marked `untranscribable`, and transcripts carrying
-    /// `summaryPending` with no summary. Never a folder in `skipping`. With
-    /// `recover`, rebuilds a missing or unreadable meta.json first, except in
-    /// the folders it returns as `live`.
+    /// transcript, unless marked `untranscribable` or `transcribingMarker`,
+    /// and transcripts carrying `summaryPending` with no summary. Never a
+    /// folder in `skipping`. With `recover`, rebuilds a missing or unreadable
+    /// meta.json first, except in the folders it returns as `live`.
+    /// `interrupted`: sessions Meetfacts died transcribing.
     static func pending(in root: URL, recover: Bool, skipping: [URL], now: Date = Date())
-        -> (transcribe: [URL], summarize: [URL], live: [URL])
+        -> (transcribe: [URL], summarize: [URL], live: [URL], interrupted: [URL])
     {
         let fm = FileManager.default
         let skipped = Set(skipping.map(key))
         guard let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-        else { return ([], [], []) }
+        else { return ([], [], [], []) }
         let candidates = entries.filter { !skipped.contains(key($0)) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         func has(_ dir: URL, _ name: String) -> Bool { fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
 
@@ -226,9 +231,15 @@ actor TranscriptionCoordinator {
                 if isLive(dir, now: now) { live.append(dir) } else { recoverMeta(in: dir) }
             }
         }
+        let untranscribed = candidates.filter { !has($0, "transcript.json") }
+        func interrupted(_ dir: URL) -> Bool {
+            has(dir, transcribingMarker) && !held(dir.appendingPathComponent(transcribingMarker))
+        }
         return (
-            candidates.filter { !has($0, "transcript.json") && !has($0, untranscribable) && metaReads($0) },
-            candidates.filter(summaryCutShort), live)
+            untranscribed.filter {
+                !has($0, untranscribable) && !has($0, transcribingMarker) && metaReads($0)
+            },
+            candidates.filter(summaryCutShort), live, untranscribed.filter(interrupted))
     }
 
     /// How recently a track must have been written for a folder without
@@ -240,11 +251,7 @@ actor TranscriptionCoordinator {
     /// recording holds its `RecordingSession.liveMarker` locked — in this
     /// process or another — or a track was written within `liveWindow`.
     static func isLive(_ dir: URL, now: Date = Date()) -> Bool {
-        let fd = open(dir.appendingPathComponent(RecordingSession.liveMarker).path, O_RDONLY | O_CLOEXEC)
-        if fd >= 0 {
-            defer { close(fd) }
-            if flock(fd, LOCK_SH | LOCK_NB) != 0, errno == EWOULDBLOCK { return true }
-        }
+        if held(dir.appendingPathComponent(RecordingSession.liveMarker)) { return true }
         return ["mic.caf", "system.caf"].contains { name in
             let url = dir.appendingPathComponent(name)
             guard let written = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
@@ -253,6 +260,45 @@ actor TranscriptionCoordinator {
             return abs(now.timeIntervalSince(written)) < liveWindow
         }
     }
+
+    /// Whether a process — this one or another — holds `marker` locked
+    /// (`RecordingSession.lockLive`). A process that dies lets go of it.
+    static func held(_ marker: URL) -> Bool {
+        let fd = open(marker.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
+    }
+
+    /// Marks a session being transcribed, held locked while it is and
+    /// removed when it ends either way — or when Meetfacts quits in order
+    /// (`inFlight`). Found unlocked, Meetfacts died transcribing it, maybe on
+    /// that very recording: it is not tried again on its own, which could
+    /// only take the app down again at every launch, but shown as failed for
+    /// Retry (`markInterrupted`). Never `untranscribable`.
+    static let transcribingMarker = ".transcribing"
+
+    /// Why a session `transcribingMarker` was left in failed, as the window says it.
+    static let interruptedReason =
+        "Meetfacts stopped while transcribing this recording, so it isn’t tried again on its own."
+
+    /// Log a session Meetfacts died transcribing as failed, once: true if it
+    /// was not already, for a single banner.
+    static func markInterrupted(_ dir: URL) -> Bool {
+        guard SessionStore.NoTranscript.logTail(in: dir)?.hasSuffix(interruptedReason) != true else { return false }
+        appendLog(dir, "transcription failed: \(interruptedReason)")
+        return true
+    }
+
+    /// The marker of the transcription running now. A quit — the menu, an
+    /// update, a logout — runs `atexit` and takes it away, so the next
+    /// launch resumes that session as it always did; a crash leaves it.
+    private static let inFlight = Mutex<URL?>(nil)
+    private static let clearsAtExit: Void = {
+        atexit {
+            if let marker = TranscriptionCoordinator.inFlight.withLock({ $0 }) { unlink(marker.path) }
+        }
+    }()
 
     /// The id of a session's "Transcription failed" banner: one per session,
     /// replaced by the next failure and taken away by a success, so an old
@@ -440,9 +486,8 @@ actor TranscriptionCoordinator {
             publish(.transcribing(title: title, queued: queue.count))
             let gaveUp = dir.appendingPathComponent(Self.untranscribable)
             do {
-                Self.compressIfPending(in: dir)
                 try? FileManager.default.removeItem(at: gaveUp)
-                let segments = try await transcribe(dir)
+                let segments = try await transcribeMarked(dir)
                 withdrawNotification(Self.failureNotice(dir))
                 if Self.followsUp(segments: segments) {
                     // Now, not after the summary: that can take minutes, and the
@@ -510,6 +555,21 @@ actor TranscriptionCoordinator {
             category: Notifications.TranscriptionFailed.category,
             id: Self.failureNotice(dir),
             userInfo: [Notifications.sessionKey: dir.path])
+    }
+
+    /// Compress and transcribe under `transcribingMarker`.
+    private func transcribeMarked(_ dir: URL) async throws -> Int {
+        _ = Self.clearsAtExit
+        let marker = dir.appendingPathComponent(Self.transcribingMarker)
+        let lock = RecordingSession.lockLive(dir, Self.transcribingMarker)
+        Self.inFlight.withLock { $0 = marker }
+        defer {
+            Self.inFlight.withLock { $0 = nil }
+            if lock >= 0 { close(lock) }
+            try? FileManager.default.removeItem(at: marker)
+        }
+        Self.compressIfPending(in: dir)
+        return try await transcribe(dir)
     }
 
     /// Writes the transcript and says how many segments it holds.

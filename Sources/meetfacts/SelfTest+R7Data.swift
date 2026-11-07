@@ -10,6 +10,7 @@ extension SelfTest {
         try corruptVoices(c)
         try unreadableSettings(c)
         try unreadableMeta(c)
+        try crashWhileTranscribing(c)
         try legacyVoicesRetired(c)
     }
 
@@ -229,6 +230,37 @@ extension SelfTest {
             c.expect(r7MetaRead(dir)?["recovered"] as? Bool, true, "meta: the rebuilt one reads")
             c.expect(SetAside.kept(dir.appendingPathComponent("meta.json"), "corrupt").first.flatMap { try? Data(contentsOf: $0) },
                      cut, "meta: and the one cut short is kept beside it")
+        }
+    }
+
+    /// P2-6: a recording that crashes the speech model crashed the app at
+    /// every launch, cutting any recording made in between.
+    private func crashWhileTranscribing(_ c: Checks) throws {
+        print("\nR7 data: a crash while transcribing")
+        try r7Scratch("crash") { root in
+            let fm = FileManager.default
+            let dir = root.appendingPathComponent("2026.11.07-1100", isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try r7Track(dir.appendingPathComponent("mic.caf"), seconds: 0.5)
+            try r7Meta(dir)
+            let marker = TranscriptionCoordinator.transcribingMarker
+            let fd = RecordingSession.lockLive(dir, marker)
+            let running = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [])
+            c.expect([running.transcribe.count, running.interrupted.count], [0, 0],
+                     "crash: one being transcribed now, here or by another copy, is left to it")
+            close(fd)
+            let after = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [])
+            c.expect([after.transcribe.count, after.interrupted.count], [0, 1],
+                     "crash: its marker left behind, it is not tried again on its own")
+            c.expect(TranscriptionCoordinator.markInterrupted(dir), true, "crash: it is marked failed")
+            let tail = SessionStore.NoTranscript.logTail(in: dir)
+            c.expect(SessionStore.NoTranscript.reason(logTail: tail, modelsReady: true, transcriptionEnabled: true), .failed,
+                     "crash: the window shows it failed, with Retry")
+            c.expect(SessionStore.NoTranscript.failureReason(logTail: tail), TranscriptionCoordinator.interruptedReason,
+                     "crash: and says why in plain words")
+            c.expect(TranscriptionCoordinator.markInterrupted(dir), false, "crash: once, not at every launch")
+            c.expect(fm.fileExists(atPath: dir.appendingPathComponent(TranscriptionCoordinator.untranscribable).path), false,
+                     "crash: never given up on for good")
         }
     }
 
