@@ -11,6 +11,7 @@ extension SelfTest {
         try pauseLiveMarker(c)
         pauseMarkers(c)
         try pauseTranscriptFile(c)
+        try pauseSearch(c)
         try pauseAlignment(c)
         pauseWatches(c)
         pauseWords(c)
@@ -201,6 +202,27 @@ extension SelfTest {
         try Data(#"{"engine":"t","model":"t","created_at":"","segments":[]}"#.utf8)
             .write(to: dir.appendingPathComponent("transcript.json"))
         c.expect(try Transcript.read(from: dir).pauses == nil, true, "transcript.json: one from before reads, with none")
+    }
+
+    /// The sidebar's count agrees with the pane, which a pause splits: a
+    /// phrase across it is no hit in either.
+    private func pauseSearch(_ c: Checks) throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("meetfacts-pause-search-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let segments: [Transcript.Segment] = [
+            .init(speaker: "me", start_ms: 0, end_ms: 900, text: "We wrote the action"),
+            .init(speaker: "me", start_ms: 1_000, end_ms: 1_800, text: "items down."),
+            .init(speaker: "them 1", start_ms: 1_800, end_ms: 2_700, text: "Action items, again."),
+        ]
+        let pauses = [Transcript.Pause(at_ms: 950, wall_seconds: 60)]
+        try Transcript(engine: "test", model: "test", created_at: "now", segments: segments, pauses: pauses).write(to: dir)
+        let session = SessionStore.load(dir: dir)
+        let sidebar = try runBlocking { await TranscriptSearch().hits(for: "action items", in: [session]) }
+        let pane = SessionStore.blocks(from: segments, pauses: pauses).map { SessionStore.ranges(of: "action items", in: $0.text).count }
+        c.expect(pane, [0, 0, 1], "search: the pane finds no phrase across a pause, which splits its paragraph")
+        c.expect(sidebar[session.id], 1, "search: and the sidebar counts the same")
     }
 
     /// Two tracks written as the recorders write them: whole tap-sized
