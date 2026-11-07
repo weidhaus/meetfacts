@@ -6,6 +6,7 @@ import Foundation
 extension SelfTest {
     func r7Data(_ c: Checks) throws {
         try compressionOnAFullDisk(c)
+        try transcriptsKept(c)
         try corruptVoices(c)
         try unreadableSettings(c)
         try unreadableMeta(c)
@@ -112,6 +113,29 @@ extension SelfTest {
             c.expect(lost, [], "full disk: the track is never lost — kept as it was, or replaced by AAC that reads back")
             c.expect(leftovers, [], "full disk: no half-written copy is left behind")
             c.expect(compressedAtFull, true, "full disk: with just enough room, it compresses")
+        }
+    }
+
+    /// P2-2: an old banner's Retry ran the queue over a transcript that had
+    /// been edited since.
+    private func transcriptsKept(_ c: Checks) throws {
+        print("\nR7 data: a transcript is never transcribed over")
+        try r7Scratch("kept") { root in
+            let dir = root.appendingPathComponent("2026.11.07-0900", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            c.expect(TranscriptionCoordinator.transcribed(dir), false, "kept: no transcript, so the queue may write one")
+            try Data("{\"segm".utf8).write(to: dir.appendingPathComponent("transcript.json"))
+            c.expect(TranscriptionCoordinator.transcribed(dir), false,
+                     "kept: one that can't be read does not count (and is kept beside the new one)")
+            try Transcript(engine: "t", model: "t", created_at: "now",
+                           segments: [.init(speaker: "Ada", start_ms: 0, end_ms: 900, text: "Edited by hand.")])
+                .write(to: dir)
+            c.expect(TranscriptionCoordinator.transcribed(dir), true,
+                     "kept: one that reads is done — a queued run, an old Retry included, is skipped")
+            let slash = URL(fileURLWithPath: dir.path + "/", isDirectory: true)
+            c.expect([TranscriptionCoordinator.failureNotice(dir), TranscriptionCoordinator.failureNotice(slash)],
+                     Array(repeating: "transcription-failed:\(dir.standardizedFileURL.path)", count: 2),
+                     "kept: one failure banner per session, however its folder is spelled, for a success to take away")
         }
     }
 

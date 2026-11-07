@@ -254,6 +254,15 @@ actor TranscriptionCoordinator {
         }
     }
 
+    /// The id of a session's "Transcription failed" banner: one per session,
+    /// replaced by the next failure and taken away by a success, so an old
+    /// banner's Retry is never left to run over a transcript.
+    static func failureNotice(_ dir: URL) -> String { "transcription-failed:\(key(dir))" }
+
+    /// A transcript.json that reads: the session is done, and may have been
+    /// edited since. Nothing queued runs over it.
+    static func transcribed(_ dir: URL) -> Bool { (try? Transcript.read(from: dir)) != nil }
+
     /// A transcript whose automatic summary was started and never finished.
     /// Asked again when its job runs: one queued while that same summary was
     /// still being written has nothing left to do.
@@ -420,13 +429,22 @@ actor TranscriptionCoordinator {
                 FileHandle.standardError.write(Data("skipping \(dir.lastPathComponent): the folder is gone\n".utf8))
                 continue
             }
+            // Done already: an old banner's Retry, or a session queued twice.
+            // Its transcript may have been edited, and a second run wrote over it.
+            guard !Self.transcribed(dir) else {
+                FileHandle.standardError.write(Data("skipping \(dir.lastPathComponent): it has a transcript\n".utf8))
+                withdrawNotification(Self.failureNotice(dir))
+                continue
+            }
             let title = SessionStore.load(dir: dir).title
             publish(.transcribing(title: title, queued: queue.count))
             let gaveUp = dir.appendingPathComponent(Self.untranscribable)
             do {
                 Self.compressIfPending(in: dir)
                 try? FileManager.default.removeItem(at: gaveUp)
-                if Self.followsUp(segments: try await transcribe(dir)) {
+                let segments = try await transcribe(dir)
+                withdrawNotification(Self.failureNotice(dir))
+                if Self.followsUp(segments: segments) {
                     // Now, not after the summary: that can take minutes, and the
                     // transcript is ready to read while it is written.
                     notifyUser(
@@ -467,11 +485,7 @@ actor TranscriptionCoordinator {
                 }
                 lastFailure = (dir, title)
                 lastFailureWasModels = false
-                notifyUser(
-                    title: "Meetfacts — Transcription failed",
-                    body: "\(title). The recording is kept.",
-                    category: Notifications.TranscriptionFailed.category,
-                    userInfo: [Notifications.sessionKey: dir.path])
+                notifyFailed(dir, title: title)
             }
         }
         await engine?.release()
@@ -489,6 +503,15 @@ actor TranscriptionCoordinator {
         drainIfIdle()
     }
 
+    private func notifyFailed(_ dir: URL, title: String) {
+        notifyUser(
+            title: "Meetfacts — Transcription failed",
+            body: "\(title). The recording is kept.",
+            category: Notifications.TranscriptionFailed.category,
+            id: Self.failureNotice(dir),
+            userInfo: [Notifications.sessionKey: dir.path])
+    }
+
     /// Writes the transcript and says how many segments it holds.
     private func transcribe(_ dir: URL) async throws -> Int {
         let meta = try SessionMeta.read(from: dir)
@@ -501,6 +524,10 @@ actor TranscriptionCoordinator {
             created_at: ISO8601DateFormatter().string(from: Date()),
             segments: merged
         )
+        // Here only when there is none that reads (`transcribed`); one that
+        // doesn't is kept beside it, never written over.
+        let existing = dir.appendingPathComponent("transcript.json")
+        if FileManager.default.fileExists(atPath: existing.path) { try SetAside.keep(existing, "corrupt") }
         try transcript.write(to: dir)
         log(dir, "done — \(merged.count) segments")
         return merged.count
