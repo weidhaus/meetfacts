@@ -234,6 +234,18 @@ extension SelfTest {
             c.expect(r7MetaRead(dir)?["recovered"] as? Bool, true, "meta: the rebuilt one reads")
             c.expect(SetAside.kept(dir.appendingPathComponent("meta.json"), "corrupt").first.flatMap { try? Data(contentsOf: $0) },
                      cut, "meta: and the one cut short is kept beside it")
+
+            let locked = root.appendingPathComponent("2026.11.07-1030", isDirectory: true)
+            try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+            try r7Track(locked.appendingPathComponent("mic.caf"), seconds: 0.5)
+            try r7Meta(locked, ["title": "kept as it is"])
+            let meta = locked.appendingPathComponent("meta.json"), original = try Data(contentsOf: meta)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: meta.path)
+            let refused = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [], now: later)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: meta.path)
+            c.expect([refused.transcribe.contains { $0.lastPathComponent == "2026.11.07-1030" },
+                      (try? Data(contentsOf: meta)) == original, SetAside.kept(meta, "corrupt").isEmpty], [false, true, true],
+                     "meta: one that can't be read at all (not allowed) is left as it is, pending, never rebuilt")
         }
     }
 

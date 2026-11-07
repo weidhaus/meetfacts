@@ -398,6 +398,12 @@ actor TranscriptionCoordinator {
     /// tracks slightly. A slightly skewed transcript beats none.
     static func recoverMeta(in dir: URL) {
         let fm = FileManager.default
+        let url = dir.appendingPathComponent("meta.json")
+        // One there is rebuilt only when its bytes read and don't parse, as
+        // for the tracks (`bytesRead`). Not allowed, evicted to iCloud, on a
+        // volume gone away: nothing is wrong with it, and the session waits
+        // as it is for a launch that can read it.
+        if fm.fileExists(atPath: url.path), !bytesRead(url) { return }
         var files: [String: String] = [:]
         for (key, name) in [("mic", "mic.caf"), ("system", "system.caf")]
         where fm.fileExists(atPath: dir.appendingPathComponent(name).path) {
@@ -437,7 +443,6 @@ actor TranscriptionCoordinator {
                 withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         else { return }
         // One that can't be read is kept beside it, never written over.
-        let url = dir.appendingPathComponent("meta.json")
         if fm.fileExists(atPath: url.path) {
             guard (try? SetAside.keep(url, "corrupt")) != nil else { return }
         }
