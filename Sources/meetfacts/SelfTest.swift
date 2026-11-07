@@ -969,28 +969,6 @@ struct SelfTest: ParsableCommand {
         }
     }
 
-    /// Every sentence the gate tried to put in front of the user.
-    ///
-    /// Stands in for the real Notification Center, which a check has no business
-    /// posting to — and counting is the point: the failure being guarded against
-    /// is both "said nothing" and "said it on every launch from now on".
-    private final class Spoken: @unchecked Sendable {
-        private let lock = NSLock()
-        private var lines: [String] = []
-
-        func say(_ line: String) {
-            lock.lock()
-            defer { lock.unlock() }
-            lines.append(line)
-        }
-
-        var all: [String] {
-            lock.lock()
-            defer { lock.unlock() }
-            return lines
-        }
-    }
-
     private static let t0 = Date(timeIntervalSince1970: 1_790_000_000)
     private static let aDay: TimeInterval = 86_400
     private static let testKey = "TEST-KEY-0001-0001"
@@ -1530,69 +1508,21 @@ struct SelfTest: ParsableCommand {
             "a licence checked today is not a warning")
 
         print("\nDegrading loudly")
-        // Pro must not switch off in silence. Losing vocabulary, filler removal
-        // and sticky hold with nothing on screen reads as "the app broke", and
-        // the explanation only ever existed in Settings → Licence.
-        //
-        // This record is one day inside the grace window when it is last seen,
-        // and two days past it when the app next opens.
+        // Pro must not switch off in silence — but the re-check is not where
+        // that is said. Pro is held per run, so it goes off at the next
+        // launch, and that launch says so once (`ProEnded`, checked in
+        // r6Licence). Said here, at launch, the banner was dropped before
+        // macOS had answered about notifications.
         let cliff = MemoryVault()
         var nearlyOut = good
         nearlyOut.apply(validateWithStub(.unreachable("offline")), now: t0 + 29 * day)
         cliff.write(nearlyOut)
-        let said = Spoken()
         let fellOut = try? runBlocking {
             await LicenceStore.refreshIfDue(
                 transport: Stub(answers: ["validate": .unreachable("still offline")]),
-                vault: cliff, now: t0 + 31 * day, trialStarted: nil,
-                announce: { said.say($0) })
+                vault: cliff, now: t0 + 31 * day, trialStarted: nil)
         }
         c.expect(fellOut, .free, "falling out of grace does take Pro off")
-        c.expect(said.all.count, 1, "and says so, exactly once")
-        c.expect(
-            said.all.first?.contains("not been able to reach Polar") ?? false, true,
-            "with the sentence that already explains it, rather than new copy")
-
-        // The next launch, a day later. Nothing about the state has changed, so
-        // there is nothing to announce — a notification every launch from here
-        // would be worse than the silence it replaced.
-        _ = try? runBlocking {
-            await LicenceStore.refreshIfDue(
-                transport: Stub(answers: ["validate": .unreachable("still offline")]),
-                vault: cliff, now: t0 + 32 * day, trialStarted: nil,
-                announce: { said.say($0) })
-        }
-        c.expect(
-            said.all.count, 1,
-            "a record already out of grace on the previous launch says nothing more")
-
-        // The same transition by the other route: a refusal that becomes
-        // confirmed between launches. It has to name the actual reason, not the
-        // grace window.
-        let losing = MemoryVault()
-        losing.write(revoked)
-        let onRevocation = Spoken()
-        _ = try? runBlocking {
-            await LicenceStore.refreshIfDue(
-                transport: Stub(answers: ["validate": SelfTest.refusalBody(404)]),
-                vault: losing, now: confirmed, trialStarted: nil,
-                announce: { onRevocation.say($0) })
-        }
-        c.expect(onRevocation.all.count, 1, "a refusal that gets confirmed is announced too")
-        c.expect(
-            onRevocation.all.first?.contains("no longer recognises") ?? false, true,
-            "and says the licence was revoked, not that the network is down")
-
-        let steady = MemoryVault()
-        steady.write(good)
-        let quietRefresh = Spoken()
-        _ = try? runBlocking {
-            await LicenceStore.refreshIfDue(
-                transport: Stub(answers: ["validate": SelfTest.grantedBody()]),
-                vault: steady, now: t0 + 7 * day, trialStarted: nil,
-                announce: { quietRefresh.say($0) })
-        }
-        c.expect(quietRefresh.all, [], "a licence that is still good is not announced at all")
 
         print("\nClock handling")
         var wound = offline

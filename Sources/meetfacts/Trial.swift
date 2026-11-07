@@ -83,6 +83,11 @@ enum Trial {
         max(0, days - Elapsed.days(from: start, to: now))
     }
 
+    /// When a trial begun at `start` ends.
+    static func end(started start: Date) -> Date {
+        start.addingTimeInterval(Double(days) * 86_400)
+    }
+
     // MARK: - Application Support
 
     private static func fileDate() -> Date? {

@@ -129,7 +129,127 @@ extension SelfTest {
     }
 
     func roundSixLicence(_ c: Checks) {
+        menuRow(c)
+        trialRows(c)
+        proEndedOnce(c)
+        proForThisRun(c)
         noUpdateCutoff(c)
+    }
+
+    private func menuRow(_ c: Checks) {
+        print("\nLicenceStore.menuRow, every licence state")
+        func row(_ state: String, runsPro: Bool = false, trialStarted: Date? = nil) -> [String?]? {
+            let found = SelfTest.r6state(state)
+            return LicenceStore.menuRow(record: found.record, trialStarted: trialStarted, now: found.now, runsPro: runsPro)
+                .map { [$0.title, $0.detail, $0.trial ? "trial" : nil] }
+        }
+        c.expect(row("none"), nil, "no licence, no trial: no row")
+        c.expect(row("active"), nil, "a working licence: none")
+        c.expect(row("offline warning")?.first, "Pro needs to reach Polar soon",
+                 "six days from the offline limit: the warning")
+        c.expect(row("offline warning")?[1]?.contains("another 6 days"), true, "saying how long is left")
+        c.expect(row("refusal unconfirmed"), nil, "a refusal not yet confirmed: Pro is still on, so no row")
+        c.expect(row("revoked"), [LicenceStore.proIsOffTitle,
+                                  "Polar no longer recognises the licence: it was refunded, revoked or disabled.", nil],
+                 "revoked: Meetfacts Pro is off, and why")
+        c.expect(row("not activated")?[1], "This Mac is no longer activated for the licence at Polar.",
+                 "not activated on this Mac")
+        c.expect(row("offline too long")?[1]?.hasPrefix("Meetfacts has not reached Polar since"), true,
+                 "past the offline limit: Polar has not been reached")
+        c.expect(row("HoldFn's key")?[1], "The licence is HoldFn’s, not Meetfacts’.", "the other app's key")
+        c.expect(row("another product's key")?[1], "The licence is for another app or version.",
+                 "a key this build does not take")
+        c.expect(row("revoked", runsPro: true)?.first, "Pro stays on until Meetfacts restarts",
+                 "while this run still has Pro, the row says so instead of “off”")
+        let revoked = SelfTest.r6state("revoked")
+        c.expect(LicenceStore.menuRow(record: revoked.record, trialStarted: nil, now: revoked.now)?.title,
+                 LicenceStore.proIsOffTitle, "outside the menu-bar app's run, no run Pro is read")
+        c.expect(row("revoked", trialStarted: revoked.now - 10 * SelfTest.r6day), nil,
+                 "a trial still running gives Pro, so a refused licence is not news in the menu yet")
+        let expired = SelfTest.r6state("offline too long")
+        let sentence = LicenceStore.diagnostics(for: expired.record, now: expired.now).first ?? ""
+        c.expect(sentence.contains("straight back"), false, "the pane no longer promises Pro the moment the Mac is online")
+        c.expect(sentence.contains("one successful check"), true, "it says a successful check brings it back")
+        c.expect(LicenceStore.couldNotReach("The Internet connection appears to be offline."),
+                 "Could not reach Polar (The Internet connection appears to be offline). Nothing has changed — try "
+                    + "again when this Mac is online.", "the reason's own full stop is not doubled")
+    }
+
+    private func trialRows(_ c: Checks) {
+        print("\nLicenceStore.menuRow, the trial")
+        let start = SelfTest.r6t0
+        func row(_ daysIn: Double, runsPro: Bool = false) -> [String?]? {
+            LicenceStore.menuRow(record: nil, trialStarted: start, now: start + daysIn * SelfTest.r6day, runsPro: runsPro)
+                .map { [$0.title, $0.detail, $0.trial ? "trial" : nil] }
+        }
+        let ended = LicenceMessage.day(Trial.end(started: start))
+        c.expect(row(1), nil, "day one: nothing in the menu")
+        c.expect(row(28), ["Trial ends in 2 days", LicenceStore.trialHintDetail, "trial"], "the last three days: counting down")
+        c.expect(row(29.5)?.first, "Trial ends within a day", "the last day")
+        c.expect(row(30.5)?.first, "Pro trial ended on \(ended)", "ended: the date it ended")
+        c.expect(row(30.5)?[1]?.hasPrefix("Recording and transcripts keep working. Buy Pro"), true,
+                 "with what still works, and Buy")
+        c.expect(row(30.5, runsPro: true), ["Your trial has ended", "Pro stays on until Meetfacts restarts.", nil],
+                 "ended with Pro still on in this run: no “buy to turn it back on” over working features")
+        c.expect(row(45, runsPro: true)?.first, "Your trial has ended", "said for as long as the run lasts")
+        c.expect(row(37.5), nil, "and, off, let go after a week")
+        c.expect(LicenceStore.menuRow(
+            record: SelfTest.r6record(), trialStarted: start - 31 * SelfTest.r6day, now: start + SelfTest.r6day),
+                 nil, "a licence after the trial: nothing")
+    }
+
+    private func proEndedOnce(_ c: Checks) {
+        print("\nProEnded: one notice, on the first launch without Pro")
+        let start = SelfTest.r6t0
+        let ended = start + 31 * SelfTest.r6day
+        // A run of launches, with the one remembered bit carried between them
+        // as `noteProEndedIfNeeded` keeps it in the defaults.
+        var remembered: Bool?
+        func launch(runsPro: Bool, record: LicenceRecord? = nil, now: Date = ended) -> ProEnded.Notice? {
+            defer { remembered = runsPro }
+            return ProEnded.atLaunch(
+                hadPro: remembered, runsPro: runsPro, record: record, trialStarted: start, now: now,
+                switchedOn: ProFeature.allCases)
+        }
+        c.expect(launch(runsPro: false, now: start), nil, "nothing remembered (a first launch, or the first after this update): nothing")
+        c.expect(launch(runsPro: true, now: start), nil, "a launch in the trial: nothing")
+        let trialOver = launch(runsPro: false)
+        c.expect(trialOver?.title, "Your Meetfacts Pro trial has ended", "the first launch without Pro: the trial ended")
+        c.expect(trialOver?.body, "It ended on \(LicenceMessage.day(Trial.end(started: start))). "
+                    + LicenceStore.trialEndedBody(ProFeature.allCases), "naming the day and what stopped")
+        c.expect(launch(runsPro: false), nil, "the next launch says nothing more")
+        c.expect(launch(runsPro: false), nil, "nor the one after")
+        c.expect(
+            ProEnded.atLaunch(hadPro: true, runsPro: false, record: nil, trialStarted: start, now: start + SelfTest.r6day),
+            nil, "a trial still running is never announced as ended")
+        c.expect(ProEnded.atLaunch(hadPro: false, runsPro: false, record: nil, trialStarted: start, now: ended), nil,
+                 "a launch after Remove Licence (remembered as no Pro): nothing")
+
+        func lost(_ state: String) -> ProEnded.Notice? {
+            let found = SelfTest.r6state(state)
+            return ProEnded.atLaunch(hadPro: true, runsPro: false, record: found.record, trialStarted: start, now: found.now)
+        }
+        c.expect(lost("revoked")?.title, LicenceStore.proIsOffTitle, "a licence revoked since the last run: Pro is off")
+        c.expect(lost("revoked")?.body.hasPrefix("Polar no longer recognises the licence"), true, "naming the revocation")
+        c.expect(lost("revoked")?.body.hasSuffix("activate a key, or buy Pro."), true, "and the way back")
+        c.expect(lost("offline too long")?.body.contains("choose Check Now in Settings › Licence"), true,
+                 "past the offline limit, the way back is a check, not a key")
+        c.expect(lost("not activated")?.body.hasPrefix("This Mac is no longer activated"), true, "an activation removed")
+        c.expect(lost("active"), nil, "a licence that still grants Pro is not announced")
+        let fixed = SelfTest.r6state("offline too long")
+        c.expect(ProEnded.atLaunch(hadPro: true, runsPro: true, record: fixed.record, trialStarted: start, now: fixed.now),
+                 nil, "the launch's re-check put the licence right and Pro on: nothing to say")
+    }
+
+    private func proForThisRun(_ c: Checks) {
+        print("\nRunPro outside the menu-bar app")
+        let before = UserDefaults.standard.object(forKey: ProEnded.ranWithPro) as? Bool
+        RunPro.turnOn(true)
+        RunPro.forget()
+        c.expect([RunPro.isRun, RunPro.latched], [false, false],
+                 "selftest and the CLI have no run: Pro is the licence as it stands, as before")
+        c.expect(UserDefaults.standard.object(forKey: ProEnded.ranWithPro) as? Bool, before,
+                 "and turning Pro on or forgetting it there writes nothing to the defaults")
     }
 
     private func noUpdateCutoff(_ c: Checks) {
@@ -163,6 +283,27 @@ extension SelfTest {
         ]
         for state in r6states {
             said += LicenceStore.diagnostics(for: state.record, now: state.now)
+            for runsPro in [true, false] {
+                if let row = LicenceStore.menuRow(record: state.record, trialStarted: nil, now: state.now, runsPro: runsPro) {
+                    said += [row.title, row.detail].compactMap { $0 }
+                }
+            }
+            if let notice = ProEnded.atLaunch(
+                hadPro: true, runsPro: false, record: state.record, trialStarted: t0, now: state.now)
+            {
+                said += [notice.title, notice.body]
+            }
+        }
+        for days in [1.0, 28, 29.5, 30.5, 45] {
+            let now = t0 + days * r6day
+            for runsPro in [true, false] {
+                if let row = LicenceStore.menuRow(record: nil, trialStarted: t0, now: now, runsPro: runsPro) {
+                    said += [row.title, row.detail].compactMap { $0 }
+                }
+            }
+            if let notice = ProEnded.atLaunch(hadPro: true, runsPro: false, record: nil, trialStarted: t0, now: now) {
+                said += [notice.title, notice.body]
+            }
         }
         return said
     }

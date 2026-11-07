@@ -260,6 +260,13 @@ extension LicenceRecord {
         return age >= Double(hours)
     }
 
+    /// Off for want of a successful check alone: no refusal to believe, and a
+    /// benefit this build takes. Check Now is the fix, not a key. Meaningful
+    /// once `grantsPro` is false.
+    func offOnlyForACheck(now: Date) -> Bool {
+        !refusalIsConfirmed(now: now) && PolarConfig.acceptedBenefitIDs.contains(benefitID)
+    }
+
     /// Whether this record, on its own, still buys Pro.
     func grantsPro(
         now: Date,
@@ -309,6 +316,45 @@ extension Entitlement {
         guard let trialStarted else { return .free }
         let left = trialDays - Elapsed.days(from: trialStarted, to: now)
         return left > 0 ? .trial(daysLeft: left) : .free
+    }
+}
+
+/// The one notification when Pro ends: on the first launch without it after
+/// a run with it. Pure, so `selftest` can play a run of launches through it;
+/// `LicenceStore.noteProEndedIfNeeded` keeps the one bit it needs between
+/// launches.
+enum ProEnded {
+    /// The defaults key: whether the last launch ran with Pro. Absent on a
+    /// first launch, and after an update from a build that did not keep it —
+    /// which says nothing, rather than announcing a trial that ended months
+    /// ago.
+    static let ranWithPro = "ran_with_pro"
+
+    struct Notice: Equatable {
+        let title: String
+        let body: String
+    }
+
+    /// What to post at launch, if anything. `switchedOn` is what the trial's
+    /// notice names as stopped.
+    static func atLaunch(
+        hadPro: Bool?, runsPro: Bool, record: LicenceRecord?, trialStarted: Date?, now: Date,
+        switchedOn: [ProFeature] = ProFeature.allCases.filter { $0.isActive(allowsPro: true) }
+    ) -> Notice? {
+        guard hadPro == true, !runsPro else { return nil }
+        if let record {
+            guard let why = LicenceMessage.whyOff(record, now: now) else { return nil }
+            return Notice(
+                title: LicenceStore.proIsOffTitle,
+                body: why + " Recording and transcripts keep working. " + (record.offOnlyForACheck(now: now)
+                    ? "Once this Mac is online, choose Check Now in Settings › Licence."
+                    : "To turn Pro back on, open Settings › Licence: activate a key, or buy Pro."))
+        }
+        guard let trialStarted, now >= Trial.end(started: trialStarted) else { return nil }
+        let ended = Trial.end(started: trialStarted)
+        return Notice(
+            title: "Your Meetfacts Pro trial has ended",
+            body: "It ended on \(LicenceMessage.day(ended)). " + LicenceStore.trialEndedBody(switchedOn))
     }
 }
 
@@ -380,10 +426,33 @@ enum LicenceMessage {
             + "Polar customer portal frees the activation either way."
     }
 
+    /// Not "Pro comes back when this Mac is online": being online does
+    /// nothing until a check succeeds, and that check is what turns it back on.
     static func graceExpired(lastGood: Date) -> String {
         "Pro is off because Meetfacts has not been able to reach Polar since "
-            + "\(day(lastGood)). Nothing you have made is locked away, and Pro comes straight "
-            + "back the next time this Mac is online."
+            + "\(day(lastGood)). Nothing you have made is locked away. Pro comes back after one "
+            + "successful check with Polar: once this Mac is online, choose Check Now."
+    }
+
+    /// Why a stored licence no longer turns Pro on, in one short line, or nil
+    /// while it does. The menu's row and the Pro-ended notice both say it.
+    /// Checked in the order `diagnostics` reports them, so the three never
+    /// give different reasons for the same record.
+    static func whyOff(_ stored: LicenceRecord, now: Date = Date()) -> String? {
+        guard !stored.grantsPro(now: now) else { return nil }
+        if stored.refusalIsConfirmed(now: now) {
+            switch stored.lastOutcome {
+            case .notActivated: return "This Mac is no longer activated for the licence at Polar."
+            case .revoked: return "Polar no longer recognises the licence: it was refunded, revoked or disabled."
+            case .granted, .unreachable: break
+            }
+        }
+        if stored.benefitID == PolarConfig.holdfnBenefitID { return "The licence is HoldFn’s, not Meetfacts’." }
+        if !PolarConfig.acceptedBenefitIDs.contains(stored.benefitID) {
+            return "The licence is for another app or version."
+        }
+        return "Meetfacts has not reached Polar since \(day(stored.lastValidated)), "
+            + "more than \(PolarConfig.graceDays) days ago."
     }
 
     static func offline(lastGood: Date, daysLeft: Int) -> String {

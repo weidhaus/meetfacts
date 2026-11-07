@@ -408,35 +408,25 @@ enum LicenceStore {
     /// a working licence it makes at most one request a week, and with no
     /// licence at all it makes none.
     ///
-    /// `announce` is called at most once, and only when Pro has just gone off.
-    /// Injected rather than calling `notifyUser` directly so the transition can
-    /// be counted in a check without posting anything to a real Notification
-    /// Center.
+    /// Says nothing when Pro goes off. Pro is held per run, so it goes off at
+    /// the next launch, and `noteProEndedIfNeeded` says so then, once — this
+    /// used to post "Pro is off" at launch, before macOS had answered about
+    /// notifications, so the banner was dropped, and over a run that still had
+    /// Pro.
     @discardableResult
     static func refreshIfDue(
         transport: PolarTransport = PolarURLSessionTransport(),
         vault: LicenceVault = keychain,
         now: Date = Date(),
         force: Bool = false,
-        // Read once, and injectable: the before/after comparison below has to
-        // resolve both sides against the same trial, and a check of the
-        // transition cannot depend on whether the machine running it happens to
-        // have a live trial of its own.
-        trialStarted: Date? = Trial.started(),
-        announce: @Sendable (String) -> Void = { notifyUser(title: proIsOffTitle, body: $0) }
+        // Injectable, so a check does not depend on whether the machine
+        // running it happens to have a live trial of its own.
+        trialStarted: Date? = Trial.started()
     ) async -> Entitlement {
         guard let before = vault.read() else {
             return Entitlement.resolve(record: nil, trialStarted: trialStarted, now: now)
         }
         var stored = before
-
-        // What this Mac concluded the last time it looked, which is what the
-        // user was last told. Resolved at the record's own anchor rather than at
-        // `now` on purpose: the grace window is a function of the clock, so
-        // resolving `before` at `now` would report the cliff as already past and
-        // the transition would never be seen at all.
-        let wasPro = Entitlement.resolve(
-            record: before, trialStarted: trialStarted, now: before.clockAnchor).allowsPro
 
         // The anchor moves whether or not a check happens, so a Mac simply
         // switched off for a month still spends that month of grace.
@@ -460,34 +450,40 @@ enum LicenceStore {
         // Only write when something actually moved: a keychain write that does
         // not need to happen is a failure mode that does not need to exist.
         if stored != before { vault.write(stored) }
-        let after = Entitlement.resolve(record: stored, trialStarted: trialStarted, now: now)
-
-        // Degrade loudly. Losing vocabulary, filler removal and sticky hold with
-        // nothing on screen reads as "the app broke", and the explanation only
-        // existed in Settings → Licence, which nobody has a reason to open. Said
-        // once, because the write above moved the anchor to `now` — so the next
-        // launch resolves `wasPro` as false and this branch is not taken again.
-        if wasPro, !after.allowsPro, let why = diagnostics(for: stored, now: now).first {
-            announce(why)
-        }
-        return after
+        return Entitlement.resolve(record: stored, trialStarted: trialStarted, now: now)
     }
 
     /// Kick a re-check off without waiting for it.
     ///
     /// The UI renders the cached entitlement immediately and this updates it
-    /// underneath; nothing the user can press waits on the network.
+    /// underneath; nothing the user can press waits on the network. A check
+    /// that finds the licence good again turns Pro on for this run when it
+    /// lands, however late.
+    @MainActor
     static func refreshInBackground() {
-        Task.detached(priority: .utility) { _ = await refreshIfDue() }
+        launchCheckRunning = true
+        Task.detached(priority: .utility) {
+            let after = await refreshIfDue()
+            await MainActor.run {
+                launchCheckRunning = false
+                RunPro.turnOn(after.allowsPro)
+            }
+        }
     }
 
-    /// The title on the one notification the licence path ever posts. Names
-    /// what happened rather than the app, because the body is the explanation
-    /// and a notification is read title-first.
+    /// The launch's re-check is still out, for `noteProEndedIfNeeded`.
+    @MainActor private static var launchCheckRunning = false
+
+    /// The title on the notification the licence path posts and on the menu's
+    /// row. Names what happened rather than the app, because the body is the
+    /// explanation and a notification is read title-first.
     static let proIsOffTitle = "Meetfacts Pro is off"
 
+    /// The reason comes from URLSession with its own full stop, which the
+    /// brackets used to keep: "(…offline.).".
     static func couldNotReach(_ why: String) -> String {
-        "Could not reach Polar (\(why)). Nothing has changed — try again when this Mac is online."
+        let reason = why.hasSuffix(".") ? String(why.dropLast()) : why
+        return "Could not reach Polar (\(reason)). Nothing has changed — try again when this Mac is online."
     }
 }
 
@@ -498,7 +494,6 @@ struct LicenceMenuRow: Equatable {
     let trial: Bool
 }
 
-// Round 6 contracts. Stubs keep today's behaviour until the licence side lands.
 extension LicenceStore {
     /// Free this Mac's activation at Polar.
     static func deactivate(
@@ -507,31 +502,83 @@ extension LicenceStore {
         .unreachable("not built yet")
     }
 
-    /// The menu's licence row, or none.
+    /// The menu's licence row, or none: the offline warning while Pro still
+    /// works; why Pro is off once a licence stops granting it; the trial's
+    /// last three days; and its end, for a week after it. A revoked licence,
+    /// one past the offline limit and a trial that had ended used to say
+    /// nothing in the menu at all.
+    ///
+    /// A run that started with Pro keeps it until it ends (`RunPro`), so
+    /// while it does the row says that rather than "off" over features that
+    /// still work.
     static func menuRow(
         record: LicenceRecord?, trialStarted: Date?, now: Date = Date(), runsPro: Bool = RunPro.latched
     ) -> LicenceMenuRow? {
-        if let offline = offlineWarning(for: record, now: now) {
-            return LicenceMenuRow(title: offline, detail: nil, trial: false)
+        if let warning = offlineWarning(for: record, now: now) {
+            return LicenceMenuRow(title: "Pro needs to reach Polar soon", detail: warning, trial: false)
         }
         let entitlement = Entitlement.resolve(record: record, trialStarted: trialStarted, now: now)
-        guard let trial = MenuBarController.trialHint(entitlement) else { return nil }
+        if let hint = trialHint(entitlement) {
+            return LicenceMenuRow(title: hint, detail: trialHintDetail, trial: true)
+        }
+        guard !entitlement.allowsPro else { return nil }
+        if let record, let why = LicenceMessage.whyOff(record, now: now) {
+            return LicenceMenuRow(
+                title: runsPro ? "Pro stays on until Meetfacts restarts" : proIsOffTitle, detail: why, trial: false)
+        }
+        guard record == nil, let trialStarted else { return nil }
+        let ended = Trial.end(started: trialStarted)
+        if runsPro {
+            return LicenceMenuRow(title: "Your trial has ended", detail: "Pro stays on until Meetfacts restarts.", trial: false)
+        }
+        guard now.timeIntervalSince(ended) < 7 * 86_400 else { return nil }
         return LicenceMenuRow(
-            title: trial,
-            detail: "Then summaries, meeting alerts and calendar titles stop. Recording and transcripts stay free.",
-            trial: true)
+            title: "Pro trial ended on \(LicenceMessage.day(ended))",
+            detail: "Recording and transcripts keep working. Buy Pro to turn summaries, meeting alerts and "
+                + "calendar titles back on.",
+            trial: false)
     }
 
-    /// Once, at the first launch without Pro after one with it.
-    @MainActor static func noteProEndedIfNeeded() {}
+    /// Under the trial's countdown: what stops when it ends.
+    static let trialHintDetail =
+        "Then summaries, meeting alerts and calendar titles stop. Recording and transcripts stay free."
 
-    static let trialEndSaidKey = "trial_end_said"
+    /// The menu's line in the trial's last three days, nil before them; a
+    /// trial that has ended, or a licence, says nothing here.
+    static func trialHint(_ entitlement: Entitlement) -> String? {
+        guard case .trial(let left) = entitlement, left <= 3 else { return nil }
+        return left == 1 ? "Trial ends within a day" : "Trial ends in \(left) days"
+    }
 
-    /// Whether to say the trial ended: it has, nobody licensed Meetfacts,
-    /// it was not said before — and within a week of it, so a trial that ran
-    /// out long before this version arrived is not announced as news.
-    static func saysTrialEnded(endsAt: Date, licensed: Bool, alreadySaid: Bool, now: Date) -> Bool {
-        !licensed && !alreadySaid && now >= endsAt && now.timeIntervalSince(endsAt) < 7 * 86_400
+    /// Called once, two seconds after launch: one notification on the first
+    /// launch without Pro after a run with it — the trial over, or the licence
+    /// no longer granting it. Remembered, so the next launch says nothing more
+    /// (`ProEnded`); a first launch after an update has nothing remembered and
+    /// says nothing; Remove Licence remembers no Pro (`RunPro.forget`).
+    ///
+    /// Waits for the launch's re-check first: a Mac back online after a month
+    /// gets Pro back from it, and must not be told Pro is off a second before.
+    /// Then for macOS's answer on notifications: posted before it, the banner
+    /// is dropped. Neither for longer than `Notifications.undecidedLimit`.
+    @MainActor
+    static func noteProEndedIfNeeded() {
+        guard RunPro.isRun else { return }
+        Task { @MainActor in
+            let asked = Date()
+            while launchCheckRunning || Notifications.isUndecided,
+                Date().timeIntervalSince(asked) < Notifications.undecidedLimit
+            {
+                try? await Task.sleep(for: .seconds(1))
+            }
+            let runsPro = RunPro.latched
+            let defaults = UserDefaults.standard
+            let hadPro = defaults.object(forKey: ProEnded.ranWithPro) as? Bool
+            defaults.set(runsPro, forKey: ProEnded.ranWithPro)
+            guard let notice = ProEnded.atLaunch(
+                hadPro: hadPro, runsPro: runsPro, record: record(), trialStarted: Trial.started(), now: Date())
+            else { return }
+            notifyUser(title: notice.title, body: notice.body, userInfo: [Notifications.linkKey: AppLink.licence])
+        }
     }
 
     /// "Summaries, calendar titles and meeting alerts have stopped." — the

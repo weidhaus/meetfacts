@@ -272,8 +272,12 @@ extension SelfTest {
                             bar.setProblems(shown)
                             for off in [false, true] {
                                 bar.showNotificationsOff(off, neverAnswered: false)
-                                for hint in [nil, "Trial ends in 2 days", "Offline for 25 days"] {
-                                    bar.showLicenceHint(hint, trial: hint?.hasPrefix("Trial") == true)
+                                for row in [
+                                    nil,
+                                    LicenceMenuRow(title: "Trial ends in 2 days", detail: LicenceStore.trialHintDetail, trial: true),
+                                    LicenceMenuRow(title: LicenceStore.proIsOffTitle, detail: "Offline too long.", trial: false),
+                                ] {
+                                    bar.show(row)
                                     found += MenuBarController.mixedSections(in: bar.menu).map {
                                         "recording \(recording), \(shown.count) problems: \($0)"
                                     }
@@ -1324,19 +1328,13 @@ extension SelfTest {
                  "folder: a folder that can't be written names where to choose another")
     }
 
-    /// The trial's last days are said in the menu, and its end once.
+    /// The trial's last days are said in the menu, and its end once
+    /// (`ProEnded`, checked in r6Licence).
     private func trialEnd(_ c: Checks) {
         c.expect([.trial(daysLeft: 4), .trial(daysLeft: 3), .trial(daysLeft: 2), .trial(daysLeft: 1), .free, .pro]
-            .map(MenuBarController.trialHint),
+            .map(LicenceStore.trialHint),
                  [nil, "Trial ends in 3 days", "Trial ends in 2 days", "Trial ends within a day", nil, nil],
                  "trial: the menu says so for the last three days, and not before or after")
-        let end = Date(timeIntervalSince1970: 1_800_000_000)
-        func says(_ now: TimeInterval, licensed: Bool = false, said: Bool = false) -> Bool {
-            LicenceStore.saysTrialEnded(endsAt: end, licensed: licensed, alreadySaid: said, now: end.addingTimeInterval(now))
-        }
-        c.expect([says(-60), says(3_600), says(3_600, licensed: true), says(3_600, said: true), says(8 * 86_400)],
-                 [false, true, false, false, false],
-                 "trial: its end is said once, never with a licence, and not as news a week later")
         c.expect(LicenceStore.trialEndedBody(ProFeature.allCases),
                  "Summaries, calendar titles and meeting alerts have stopped. Recording and transcripts carry on, free; "
                     + "Pro turns the rest back on.", "trial: the notification names what stopped")
