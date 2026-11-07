@@ -6,8 +6,8 @@ import SwiftUI
 struct UninstallSheet: View {
     /// `Uninstall.present`, worked out as the sheet opened.
     let rows: [(title: String, bytes: Int64)]
-    /// `Uninstall.kept`, recordings first.
-    let kept: [String]
+    /// `Uninstall.kept`, recordings first, given whether the licence stays.
+    let kept: (_ licence: Bool) -> [String]
     /// A licence is stored: the sheet offers to free this Mac's activation.
     let hasLicence: Bool
     /// A recording is running, which quitting would end.
@@ -25,7 +25,8 @@ struct UninstallSheet: View {
     /// Why Uninstall, or the quit, did not go ahead.
     @State var refusal: String?
     @State private var working = false
-    @State private var freeActivation = false
+    /// Settable for a drawn check.
+    @State var freeActivation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.m) {
@@ -44,7 +45,7 @@ struct UninstallSheet: View {
                     Text("Stays on this Mac")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Studio.textPrimary)
-                    ForEach(kept, id: \.self) { line in
+                    ForEach(kept(hasLicence && !freeActivation), id: \.self) { line in
                         Label {
                             Text(line).fixedSize(horizontal: false, vertical: true)
                         } icon: {
@@ -110,21 +111,31 @@ struct UninstallSheet: View {
         return quits
     }
 
+    /// What goes, with its size; the licence too, without one, when its
+    /// activation is to be freed.
+    private var lines: [(title: String, size: String?)] {
+        rows.map { ($0.title, ByteCountFormatter.string(fromByteCount: $0.bytes, countStyle: .file)) }
+            + (hasLicence && freeActivation ? [("Your licence, and this Mac’s activation", nil)] : [])
+    }
+
     private var table: some View {
-        VStack(spacing: 0) {
-            ForEach(rows.indices, id: \.self) { i in
+        let lines = lines
+        return VStack(spacing: 0) {
+            ForEach(lines.indices, id: \.self) { i in
                 HStack {
-                    Text(rows[i].title)
+                    Text(lines[i].title)
                         .foregroundStyle(Studio.textPrimary)
                     Spacer(minLength: Studio.Space.m)
-                    Text(ByteCountFormatter.string(fromByteCount: rows[i].bytes, countStyle: .file))
-                        .monospacedDigit()
-                        .foregroundStyle(Studio.textSecondary)
+                    if let size = lines[i].size {
+                        Text(size)
+                            .monospacedDigit()
+                            .foregroundStyle(Studio.textSecondary)
+                    }
                 }
                 .font(.system(size: 13))
                 .padding(.vertical, 6)
                 .accessibilityElement(children: .combine)
-                if i < rows.count - 1 { Divider().overlay(Studio.lineSubtle) }
+                if i < lines.count - 1 { Divider().overlay(Studio.lineSubtle) }
             }
         }
         .padding(.horizontal, Studio.Space.m)

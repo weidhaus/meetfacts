@@ -354,6 +354,10 @@ extension SelfTest {
                      "the confirmation names the recordings first")
             c.expect(kept.first?.hasSuffix("and in the 2 folders you used before"), true, "and earlier folders")
             c.expect(kept.contains("Your licence and your trial"), true, "the licence and trial stay")
+            let freeing = Uninstall.kept(recordings: URL(fileURLWithPath: h + "/Recordings"), earlier: 0,
+                                         voiceNotes: nil, licence: false)
+            c.expect(freeing.filter { $0.localizedCaseInsensitiveContains("licence") || $0.contains("trial") },
+                     ["Your trial"], "with the activation to be freed, the licence is not said to stay")
         }
     }
 

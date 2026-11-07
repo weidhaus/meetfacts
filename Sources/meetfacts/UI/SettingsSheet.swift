@@ -341,7 +341,7 @@ private struct GeneralSettings: View {
         .sheet(isPresented: Binding(get: { uninstall != nil }, set: { if !$0 { uninstall = nil } })) {
             if let plan = uninstall {
                 UninstallSheet(
-                    rows: uninstallRows, kept: Uninstall.keptHere(licence: hasLicence), hasLicence: hasLicence,
+                    rows: uninstallRows, kept: { Uninstall.keptHere(licence: $0) }, hasLicence: hasLicence,
                     recording: SessionsWindowController.shared.isRecording?() ?? false,
                     onCancel: { uninstall = nil },
                     onUninstall: { free, answer in Uninstall.start(plan, freeActivation: free, answer: answer) },
