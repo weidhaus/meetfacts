@@ -8,7 +8,9 @@ import SwiftUI
 /// existed, is still a session worth listing. The window degrades a row rather
 /// than hiding it — a session you cannot find is worse than one with blanks.
 struct Session: Identifiable, Equatable {
-    var id: String { dir.lastPathComponent }
+    /// The folder's name, kept rather than asked of the URL each time: the
+    /// list compares and looks up ids thousands of times per update.
+    let id: String
     let dir: URL
     let started: Date?
     let duration: TimeInterval?
@@ -35,6 +37,29 @@ struct Session: Identifiable, Equatable {
     /// The last line of transcribe.log, read only for a session with no
     /// transcript: it is what tells a failed run from one never tried.
     var logTail: String? = nil
+
+    /// The memberwise initializer, written out only to keep `id`.
+    init(
+        dir: URL, started: Date?, duration: TimeInterval?, meeting: MeetingContext?,
+        hasTranscript: Bool, hasSummary: Bool, hasSpeakers: Bool,
+        name: String? = nil, nothingSaid: Bool = false, logTail: String? = nil
+    ) {
+        // Native: as bridged from the URL, every hash and comparison of it
+        // went character by character through NSString.
+        var id = dir.lastPathComponent
+        id.makeContiguousUTF8()
+        self.id = id
+        self.dir = dir
+        self.started = started
+        self.duration = duration
+        self.meeting = meeting
+        self.hasTranscript = hasTranscript
+        self.hasSummary = hasSummary
+        self.hasSpeakers = hasSpeakers
+        self.name = name
+        self.nothingSaid = nothingSaid
+        self.logTail = logTail
+    }
 
     /// When this was recorded. meta.json is authoritative; the folder name is
     /// itself a timestamp, so a session whose meta is missing or unreadable
@@ -241,19 +266,29 @@ enum SessionSort: String, CaseIterable, Identifiable {
 /// to megabytes, so they are loaded for the selected session and not before.
 enum SessionStore {
     static func list(root: URL = Config.resolveRoot(cliOverride: nil)) -> [Session] {
-        let fm = FileManager.default
+        let dirs = folders(in: root)
+        guard !dirs.isEmpty else { return [] }
+        // Side by side: each folder is a few small reads of its own, and a
+        // thousand of them one after another took a fifth of a second.
+        let loaded = [Session](unsafeUninitializedCapacity: dirs.count) { buffer, count in
+            nonisolated(unsafe) let base = buffer.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: dirs.count) { (base + $0).initialize(to: load(dir: dirs[$0])) }
+            count = dirs.count
+        }
+        // Folder names are zero-padded timestamps, so lexical order is
+        // chronological — and it still sorts sessions whose meta.json is
+        // missing or unreadable.
+        return loaded.sorted { $0.id > $1.id }
+    }
+
+    /// The session folders under `root`, unread: what is there, for a
+    /// re-read that only wants to know what came or went.
+    static func folders(in root: URL) -> [URL] {
         let entries =
-            (try? fm.contentsOfDirectory(
+            (try? FileManager.default.contentsOfDirectory(
                 at: root, includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles])) ?? []
-        return
-            entries
-            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-            .map(load(dir:))
-            // Folder names are zero-padded timestamps, so lexical order is
-            // chronological — and it still sorts sessions whose meta.json is
-            // missing or unreadable.
-            .sorted { $0.dir.lastPathComponent > $1.dir.lastPathComponent }
+        return entries.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
     }
 
     /// Move a session to the Trash.
@@ -279,7 +314,7 @@ enum SessionStore {
             let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         {
             if let s = meta["started"] as? String {
-                started = ISO8601DateFormatter().date(from: s)
+                started = isoDates.date(from: s)
             }
             duration = meta["duration_seconds"] as? TimeInterval
         }
@@ -298,6 +333,16 @@ enum SessionStore {
             logTail: hasTranscript ? nil : NoTranscript.logTail(in: dir)
         )
     }
+
+    /// One of each for every folder, rather than one per read: making a
+    /// formatter or decoder costs more than the small file it reads. Both
+    /// are safe to share between threads.
+    nonisolated(unsafe) private static let isoDates = ISO8601DateFormatter()
+    private static let isoDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
 
     /// True for a transcript.json with no words in it. Listing reads no
     /// transcripts, so only a small file is opened: an empty one is a few
@@ -339,18 +384,14 @@ enum SessionStore {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent("meeting.json")) else {
             return nil
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(MeetingContext.self, from: data)
+        return try? isoDecoder.decode(MeetingContext.self, from: data)
     }
 
     static func summary(in dir: URL) -> MeetingSummary? {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent("summary.json")) else {
             return nil
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(MeetingSummary.self, from: data)
+        return try? isoDecoder.decode(MeetingSummary.self, from: data)
     }
 
     static func transcript(in dir: URL) -> Transcript? {

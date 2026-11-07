@@ -1014,7 +1014,7 @@ extension SelfTest {
 
             // The menu bar the library installs, over a model that never
             // reads the licence; no window is key, as after ⌘M.
-            let library = SessionsWindowController(model: SessionsModel(allowsPro: false))
+            let library = SessionsWindowController(model: SessionsModel(licence: { false }))
             let bar = library.mainMenu()
             func items(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) } }
             let all = items(bar).filter { !$0.keyEquivalent.isEmpty }
@@ -1198,6 +1198,8 @@ extension SelfTest {
     private func roundFive(_ c: Checks) throws {
         print("\nUX · window, round 5")
         searchFolding(c)
+        libraryMemo(c)
+        try folderReloads(c)
     }
 
     /// Item 2: one fold for the counts and the highlights. The cases where
@@ -1244,5 +1246,111 @@ extension SelfTest {
         // A match that ends inside ß's "ss" marks the whole ß.
         let partial = SessionStore.ranges(of: "ras", in: "Straße")
         c.expect(partial.map { String("Straße"[$0]) }, ["raß"], "search fold: half of ß marks all of it")
+    }
+
+    /// Item 4: the sidebar's lists are worked out once per change of what
+    /// they depend on, and again after each such change.
+    private func libraryMemo(_ c: Checks) {
+        let (builds, lists): ([Int], [[String]]) = MainActor.assumeIsolated {
+            let model = SessionsModel(licence: { false })
+            model.activityLookup = { nil }
+            func session(_ id: String, duration: TimeInterval, transcript: Bool = true) -> Session {
+                Session(
+                    dir: URL(fileURLWithPath: "/tmp/\(id)"), started: nil, duration: duration, meeting: nil,
+                    hasTranscript: transcript, hasSummary: false, hasSpeakers: false)
+            }
+            var builds: [Int] = []
+            var lists: [[String]] = []
+            @MainActor func note() {
+                lists.append(model.library.visible.map(\.id))
+                builds.append(model.libraryBuilds)
+            }
+            model.sort = .newest
+            model.sessions = [
+                session("2026.11.03-0900", duration: 600), session("2026.11.05-0900", duration: 60),
+                session("2026.10.01-0900", duration: 3600, transcript: false),
+            ]
+            note()                                  // 0: built
+            note()                                  // 1: read again, not rebuilt
+            model.selection = ["2026.11.03-0900"]
+            note()                                  // 2: a click: not rebuilt
+            model.sort = .longest
+            note()                                  // 3: sort
+            model.query = "budget"
+            note()                                  // 4: searching
+            model.query = "budget plan"
+            note()                                  // 5: still searching: not rebuilt
+            model.hits = ["2026.11.05-0900": 2]
+            note()                                  // 6: results
+            model.query = ""
+            model.attentionOnly = true
+            note()                                  // 7: filter
+            model.attentionOnly = false
+            model.sessions.removeAll { $0.id == "2026.11.05-0900" }
+            note()                                  // 8: sessions
+            return (builds, lists)
+        }
+        c.expect(builds, [1, 1, 1, 2, 3, 3, 4, 5, 6], "library memo: rebuilt for sort, search, results, filter and sessions only")
+        c.expect(lists[0], ["2026.11.05-0900", "2026.11.03-0900", "2026.10.01-0900"], "library memo: newest first")
+        c.expect(lists[3], ["2026.10.01-0900", "2026.11.03-0900", "2026.11.05-0900"], "library memo: longest first after the sort")
+        c.expect(lists[4], [], "library memo: searching with no results yet shows nothing")
+        c.expect(lists[6], ["2026.11.05-0900"], "library memo: then the results")
+        c.expect(lists[7], ["2026.10.01-0900"], "library memo: Needs Attention: the untranscribed one")
+        c.expect(lists[8], ["2026.10.01-0900", "2026.11.03-0900"], "library memo: a session gone is gone from the list")
+    }
+
+    /// Item 3: an edit reads its own folder again, an activity change
+    /// only the folders that came, went or changed; nothing else is read.
+    private func folderReloads(_ c: Checks) throws {
+        let root = try scratchDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent("config.json")
+        try JSONSerialization.data(withJSONObject: ["recordings_dir": root.appendingPathComponent("rec").path])
+            .write(to: config)
+        let previous = ProcessInfo.processInfo.environment["MEETFACTS_CONFIG"]
+        setenv("MEETFACTS_CONFIG", config.path, 1)
+        defer { if let previous { setenv("MEETFACTS_CONFIG", previous, 1) } else { unsetenv("MEETFACTS_CONFIG") } }
+        let rec = root.appendingPathComponent("rec")
+        func make(_ id: String, minutes: Int) throws {
+            let dir = rec.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: ["duration_seconds": minutes * 60])
+                .write(to: dir.appendingPathComponent("meta.json"))
+        }
+        try make("2026.11.01-0900", minutes: 10)
+        try make("2026.11.02-0900", minutes: 20)
+
+        struct Seen: Sendable { var names: [String?] = []; var ids: [[String]] = []; var reloads: [Int] = [] }
+        let seen: Seen = try MainActor.assumeIsolated {
+            var seen = Seen()
+            let model = SessionsModel(licence: { false })
+            model.activityLookup = { nil }
+            model.reload()
+            seen.ids.append(model.sessions.map(\.id))
+            let start = model.reloads
+            // Renamed here: that folder only.
+            try Data("Board".utf8).write(to: rec.appendingPathComponent("2026.11.01-0900/name.txt"))
+            try Data("Unseen".utf8).write(to: rec.appendingPathComponent("2026.11.02-0900/name.txt"))
+            model.reload("2026.11.01-0900")
+            seen.names = model.sessions.map(\.name)
+            seen.reloads.append(model.reloads - start)
+            // A recording started: its folder appears. One went to the Trash.
+            try make("2026.11.03-0900", minutes: 5)
+            try FileManager.default.removeItem(at: rec.appendingPathComponent("2026.11.01-0900"))
+            model.selection = ["2026.11.01-0900"]
+            model.activityChanged()
+            seen.ids.append(model.sessions.map(\.id))
+            seen.names.append(model.sessions.first { $0.id == "2026.11.02-0900" }?.name)
+            seen.reloads.append(model.reloads - start)
+            seen.ids.append(Array(model.selection))
+            return seen
+        }
+        c.expect(seen.ids.first, ["2026.11.02-0900", "2026.11.01-0900"], "reload: every folder, newest first")
+        c.expect(seen.names.prefix(2).map { $0 }, [nil, "Board"], "edit: only the edited folder is read again")
+        c.expect(seen.ids.dropFirst().first, ["2026.11.03-0900", "2026.11.02-0900"],
+            "activity change: a new folder comes in and a trashed one goes")
+        c.expect(seen.names.last ?? nil, nil, "activity change: a folder that did not change is not read again")
+        c.expect(seen.reloads, [1, 2], "each counts as a re-read, so a waiting pane looks again")
+        c.expect(seen.ids.last, [], "activity change: a selection that is gone is let go")
     }
 }
