@@ -91,6 +91,7 @@ enum Trial {
     }
 
     private static func writeFile(_ date: Date) {
+        defer { LicenceCache.shared.invalidate() }
         let url = supportURL
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -119,6 +120,7 @@ enum Trial {
     }
 
     private static func writeKeychain(_ date: Date) {
+        defer { LicenceCache.shared.invalidate() }
         let value = Data(ISO8601DateFormatter().string(from: date).utf8)
         // Update in place, add only if there is nothing there. Same reasoning as
         // `KeychainVault.write`: deleting first means a failed add leaves nothing
@@ -137,6 +139,7 @@ enum Trial {
 
     /// Only for tests and for `meetfacts licence --reset-trial-for-testing`.
     static func erase() {
+        defer { LicenceCache.shared.invalidate() }
         try? FileManager.default.removeItem(at: supportURL)
         SecItemDelete(query() as CFDictionary)
     }

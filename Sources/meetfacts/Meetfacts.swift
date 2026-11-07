@@ -793,6 +793,7 @@ final class AppController {
                 self?.noteTrialEnd()
             }
         }
+        healthTimer?.tolerance = 6
         // Before the first check, so what that finds waits for the window.
         OnboardingWindow.shared.showIfNeeded()
         refreshProblem()
@@ -1249,6 +1250,7 @@ final class AppController {
                     [weak self] _ in
                     MainActor.assumeIsolated { self?.tick() }
                 }
+                self.ticker?.tolerance = 0.1
                 self.beat(clean: false)
                 self.refreshProblem()
                 // Stop pressed while the devices opened, now there is a

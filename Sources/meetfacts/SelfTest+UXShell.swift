@@ -46,6 +46,8 @@ extension SelfTest {
         seams(c)
         print("\nUX · shell, round 5")
         try zeroRateAudio(c)
+        licenceCache(c)
+        meetingWatch(c)
         launchedByAgent(c)
         speakerOverride(c)
         scratchDefaults(c)
@@ -100,6 +102,86 @@ extension SelfTest {
             let before = try Data(contentsOf: files[0])
             c.expect(Transcode.toAAC(files[0]), false, "0 Hz: compression declines it")
             c.expect(try Data(contentsOf: files[0]) == before, true, "0 Hz: and leaves the file as it was")
+        }
+    }
+
+    /// `allowsPro` reads the keychain once, not every 20 s: a write clears
+    /// it, the lifetime ends it, and the clock still ends a trial without a
+    /// read.
+    private func licenceCache(_ c: Checks) {
+        final class Reads: @unchecked Sendable { var count = 0 }
+        let reads = Reads()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let begun = t0.addingTimeInterval(-(Double(Trial.days) * 86_400 - 100))
+        let cache = LicenceCache {
+            reads.count += 1
+            return (nil, begun)
+        }
+        c.expect(cache.entitlement(now: t0), .trial(daysLeft: 1), "licence cache: the first ask reads")
+        c.expect([cache.entitlement(now: t0.addingTimeInterval(60)).allowsPro, reads.count == 1], [true, true],
+                 "licence cache: the next one, a minute later, does not")
+        c.expect([cache.entitlement(now: t0.addingTimeInterval(200)) == .free, reads.count == 1], [true, true],
+                 "licence cache: a trial still ends on the clock, with nothing read")
+        cache.invalidate()
+        _ = cache.entitlement(now: t0.addingTimeInterval(210))
+        c.expect(reads.count, 2, "licence cache: a licence or trial written is read at the next ask")
+        _ = cache.entitlement(now: t0.addingTimeInterval(210 + LicenceCache.lifetime))
+        c.expect(reads.count, 3, "licence cache: and anything changed outside the app within \(Int(LicenceCache.lifetime)) s")
+    }
+
+    /// The look moved off the main thread and after the Pro check, and the
+    /// nudge is the one it was: on the third look in a row, once a call,
+    /// never while recording — a recording begun during the look included.
+    private func meetingWatch(_ c: Checks) {
+        final class Box: @unchecked Sendable {
+            var pro = false, recording = false, looks = 0, asked = 0
+            var signal = true, startRecordingOnLook: Int?
+        }
+        let box = Box()
+        let zoom = MeetingDetector.Look(processes: [], capturing: ["us.zoom.xos"], meeting: nil)
+        let quiet = MeetingDetector.Look(processes: [], capturing: [], meeting: nil)
+        do {
+            try withScratchConfig {
+                try Config.set("meeting_reminders", to: true)
+                let notified: [String?] = MainActor.assumeIsolated {
+                    var notified: [String?] = []
+                    let watcher = MeetingWatcher(interval: 3_600, allowsPro: { box.pro }) { _ in
+                        box.looks += 1
+                        if box.looks == box.startRecordingOnLook { box.recording = true }
+                        return box.signal ? zoom : quiet
+                    }
+                    watcher.isRecording = { box.asked += 1; return box.recording }
+                    watcher.onMeetingDetected = { notified.append($0?.platform) }
+                    // Each start ticks once; the look comes back on the main
+                    // queue, where it asks whether a recording runs.
+                    @MainActor func tick() {
+                        let asked = box.asked
+                        watcher.start()
+                        let deadline = Date().addingTimeInterval(5)
+                        while box.asked == asked, Date() < deadline {
+                            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+                        }
+                    }
+                    for _ in 0..<3 { watcher.start() }
+                    notified.append(box.looks == 0 ? "free: no look" : "free: looked")
+                    box.pro = true
+                    for _ in 0..<2 { tick() }
+                    notified.append("after two: \(box.looks)")
+                    for _ in 0..<3 { tick() }
+                    box.signal = false
+                    tick()
+                    box.signal = true
+                    box.startRecordingOnLook = box.looks + 3
+                    for _ in 0..<3 { tick() }
+                    watcher.stop()
+                    return notified
+                }
+                c.expect(notified, ["free: no look", "after two: 2", "us.zoom.xos"],
+                         "meeting watch: no look without Pro; with it, a nudge on the third look, once a call,"
+                            + " and none for a recording begun during the look")
+            }
+        } catch {
+            c.expect("\(error)", "", "meeting watch: scratch config")
         }
     }
 

@@ -78,34 +78,56 @@ enum MeetingDetector {
         return nil
     }
 
+    /// One look at the machine: the apps playing audio, the apps holding
+    /// the microphone, and the calendar's meeting when `calendar` is on.
+    /// Gathered once, so the signal and the context are read from the same
+    /// moment and the processes are not walked again for the context.
+    struct Look: Sendable {
+        let processes: [AudioProcesses.Process]
+        let capturing: Set<String>
+        let meeting: MeetingContext?
+
+        /// Off the main thread is fine: CoreAudio, NSRunningApplication and
+        /// the shared calendar store (`CalendarLookup`) all take any thread.
+        static func now(calendar: Bool) -> Look {
+            Look(
+                processes: AudioProcesses.all(), capturing: AudioProcesses.capturingBundleIDs(),
+                meeting: calendar ? CalendarLookup.meeting() : nil)
+        }
+
+        var audible: Set<String> { Set(processes.compactMap(\.bundleID)) }
+
+        var signal: Signal? {
+            MeetingDetector.signal(audibleBundleIDs: audible, calendarMeeting: meeting, capturingBundleIDs: capturing)
+        }
+
+        /// Everything meetfacts can say about the meeting happening now.
+        var context: MeetingContext? {
+            var context = meeting
+            // Name the app even when the calendar knows nothing, so a transcript
+            // from an ad-hoc call still records what it was.
+            let audible = audible
+            if let app = callApps.first(where: { capturing.contains($0) })
+                ?? dedicatedMeetingApps.first(where: { audible.contains($0) })
+            {
+                var resolved = context ?? MeetingContext()
+                if resolved.platform == nil {
+                    resolved.platform = processes.first { $0.bundleID == app }?.name ?? app
+                }
+                resolved.sources = (resolved.sources + ["audio"]).sorted()
+                context = resolved
+            }
+            return context.flatMap { $0.isEmpty ? nil : $0 }
+        }
+    }
+
     /// Live check against the current machine state.
     static func currentSignal() -> Signal? {
-        let audible = Set(AudioProcesses.all().compactMap(\.bundleID))
-        let meeting = Config.calendarActive() ? CalendarLookup.meeting() : nil
-        return signal(
-            audibleBundleIDs: audible, calendarMeeting: meeting,
-            capturingBundleIDs: AudioProcesses.capturingBundleIDs())
+        Look.now(calendar: Config.calendarActive()).signal
     }
 
     /// Everything meetfacts can say about the meeting happening now.
     static func currentContext() -> MeetingContext? {
-        let audible = Set(AudioProcesses.all().compactMap(\.bundleID))
-        var context = Config.calendarActive() ? CalendarLookup.meeting() : nil
-
-        // Name the app even when the calendar knows nothing, so a transcript
-        // from an ad-hoc call still records what it was.
-        let capturing = AudioProcesses.capturingBundleIDs()
-        let candidates = dedicatedMeetingApps.union(browsers)
-        if let app = candidates.first(where: { capturing.contains($0) })
-            ?? dedicatedMeetingApps.first(where: { audible.contains($0) })
-        {
-            var resolved = context ?? MeetingContext()
-            if resolved.platform == nil {
-                resolved.platform = AudioProcesses.all().first { $0.bundleID == app }?.name ?? app
-            }
-            resolved.sources = (resolved.sources + ["audio"]).sorted()
-            context = resolved
-        }
-        return context.flatMap { $0.isEmpty ? nil : $0 }
+        Look.now(calendar: Config.calendarActive()).context
     }
 }

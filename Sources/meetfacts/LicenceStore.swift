@@ -153,6 +153,7 @@ struct KeychainVault: LicenceVault {
 
     @discardableResult
     func write(_ record: LicenceRecord) -> Bool {
+        defer { LicenceCache.shared.invalidate() }
         guard let sealed = LicenceEnvelope.seal(record) else { return false }
         // Update in place, and add only when there is nothing to update.
         //
@@ -195,6 +196,7 @@ struct KeychainVault: LicenceVault {
     /// `errSecItemNotFound` is success: there is nothing stored, which is what
     /// was asked for. Removing a licence twice is not an error.
     func clear() -> LicenceRemoval {
+        defer { LicenceCache.shared.invalidate() }
         let status = deleteItem(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             return .failed(status: status)

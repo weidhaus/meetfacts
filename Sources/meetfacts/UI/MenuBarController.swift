@@ -636,6 +636,7 @@ final class MenuBarController: NSObject {
                 view.setLevel(levels?.system, row: 1)
             }
         }
+        timer.tolerance = 0.005
         RunLoop.main.add(timer, forMode: .common)
         soundCheckTimer = timer
         onSoundCheckStart?()
@@ -654,6 +655,7 @@ final class MenuBarController: NSObject {
                 self.liveMeter.setLevel(levels?.system, row: 1)
             }
         }
+        timer.tolerance = 0.005
         RunLoop.main.add(timer, forMode: .common)
         liveMeterTimer = timer
     }
@@ -712,8 +714,8 @@ extension MenuBarController: NSMenuDelegate {
     /// nothing. Read from the cached record on every open, which is exactly
     /// when it can have gone stale. Either opens Settings › Licence.
     private func refreshLicenceHint() {
-        let record = LicenceStore.keychain.read()
-        let trial = Self.trialHint(Entitlement.resolve(record: record, trialStarted: Trial.started(), now: Date()))
+        let (record, trialStarted) = LicenceCache.shared.stored()
+        let trial = Self.trialHint(Entitlement.resolve(record: record, trialStarted: trialStarted, now: Date()))
         guard let text = LicenceStore.offlineWarning(for: record) ?? trial else {
             licenceHint.isHidden = true
             return
