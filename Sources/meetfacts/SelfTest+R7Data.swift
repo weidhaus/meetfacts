@@ -5,6 +5,7 @@ import Foundation
 /// rather than overwritten.
 extension SelfTest {
     func r7Data(_ c: Checks) throws {
+        summaryReply(c)
         try compressionOnAFullDisk(c)
         try transcriptsKept(c)
         try corruptVoices(c)
@@ -389,5 +390,26 @@ private extension CheckStatus {
         case .ok: "ok"
         case .warn(let s), .fail(let s): s
         }
+    }
+}
+
+extension SelfTest {
+    /// A reasoning model that spent its whole reply thinking left no text,
+    /// and the failure read as an unreadable reply. It is named for what it
+    /// is now, and the request caps the reply and turns thinking off.
+    private func summaryReply(_ c: Checks) {
+        func reply(_ json: String) -> String {
+            do { return try OMLXEngine.reply(from: Data(json.utf8)) } catch { return SessionStore.summaryFailure(error) }
+        }
+        c.expect(reply(#"{"choices":[{"message":{"content":"{\"title\":\"x\"}"},"finish_reason":"stop"}]}"#),
+                 #"{"title":"x"}"#, "summary reply: the text is returned")
+        let outOfRoom = reply(#"{"choices":[{"message":{"content":null,"reasoning_content":"…"},"finish_reason":"length"}]}"#)
+        c.expect(outOfRoom.hasPrefix("The model used up its whole reply without writing the summary."), true,
+                 "summary reply: none, stopped at the limit, says the model ran out of room")
+        c.expect(reply(#"{"choices":[{"message":{"content":"  "},"finish_reason":"length"}]}"#) == outOfRoom, true,
+                 "summary reply: blank text at the limit counts as none")
+        c.expect(reply(#"{"choices":[]}"#).hasPrefix("The model’s reply could not be read"), true,
+                 "summary reply: anything else is a reply that could not be read")
+        c.expect(OMLXEngine.replyTokens, 8_192, "summary reply: capped, never unbounded")
     }
 }

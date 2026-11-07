@@ -164,6 +164,8 @@ enum SummaryError: LocalizedError, CustomStringConvertible {
     /// Already a sentence saying why, and what to do (`Summarizer.noEngine`).
     case unavailable(String)
     case badResponse(String)
+    /// The model used its whole reply without writing the summary.
+    case ranOutOfRoom
     /// oMLX answered with an error of its own, in its own words.
     case server(String)
     /// The trial ended and there is no licence. Distinct from `unavailable`,
@@ -177,6 +179,9 @@ enum SummaryError: LocalizedError, CustomStringConvertible {
             return "The model’s answer couldn’t be read as a summary. Try again; if it keeps happening, "
                 + "choose another model under Settings › Summaries."
         case .server(let message): return "oMLX couldn’t write the summary: \(message)"
+        case .ranOutOfRoom:
+            return "The model used up its whole reply without writing the summary. "
+                + "Choose another model under Settings › Summaries, then try again."
         case .needsPro: return "Summaries are part of Meetfacts Pro."
         }
     }
@@ -187,6 +192,7 @@ enum SummaryError: LocalizedError, CustomStringConvertible {
         case .unavailable(let why): return why
         case .badResponse(let why): return "could not read the model's reply: \(why)"
         case .server(let message): return "oMLX error: \(message)"
+        case .ranOutOfRoom: return "the model reached its reply limit without writing the summary"
         case .needsPro: return "summaries are a Pro feature"
         }
     }

@@ -346,6 +346,12 @@ struct OMLXEngine: SummaryEngine {
             "messages": [["role": "user", "content": prompt]],
             "stream": false,
             "temperature": 0.2,
+            // A summary is a page of JSON. Unbounded, a reasoning model once
+            // thought for 32,768 tokens and six minutes and never wrote it;
+            // with thinking off and a ceiling it answers, or fails in under a
+            // minute and says why (`reply(from:)`).
+            "max_tokens": Self.replyTokens,
+            "chat_template_kwargs": ["enable_thinking": false],
         ])
 
         let (data, response) = try await Self.session.data(for: request, delegate: Self.refusal)
@@ -363,12 +369,27 @@ struct OMLXEngine: SummaryEngine {
                 .flatMap { ($0?["error"] as? [String: Any])?["message"] as? String }
             throw SummaryError.server(detail ?? "it answered HTTP \(http.statusCode)")
         }
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let choices = object["choices"] as? [[String: Any]],
-            let message = choices.first?["message"] as? [String: Any],
-            let content = message["content"] as? String
-        else { throw SummaryError.badResponse("oMLX's reply had no message content") }
-        return content
+        return try Self.reply(from: data)
+    }
+
+    /// The most a summary reply may run to.
+    static let replyTokens = 8_192
+
+    /// The summary text in an OpenAI-shaped reply. A reply with no text that
+    /// stopped at its length limit is a model that ran out of room (most often
+    /// still thinking), which another model fixes; anything else is a reply
+    /// that could not be read. Pure.
+    static func reply(from data: Data) throws -> String {
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let choice = (object?["choices"] as? [[String: Any]])?.first
+        let message = choice?["message"] as? [String: Any]
+        if let content = message?["content"] as? String,
+            !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return content
+        }
+        if choice?["finish_reason"] as? String == "length" { throw SummaryError.ranOutOfRoom }
+        throw SummaryError.badResponse("oMLX's reply had no message content")
     }
 
     // MARK: - Transport
