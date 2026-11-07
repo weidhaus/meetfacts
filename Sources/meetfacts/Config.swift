@@ -336,6 +336,10 @@ enum Config {
     /// Parse the config file. A malformed config is reported on stderr rather
     /// than silently ignored — recordings landing in an unexpected place is
     /// worse than a warning.
+    /// config.json exists but does not parse (round 7 contract; stub until
+    /// the data side lands). Consent fails closed while it is true.
+    static func isUnreadable() -> Bool { false }
+
     static func load() -> [String: Any]? {
         guard FileManager.default.fileExists(atPath: path.path) else { return nil }
         guard
