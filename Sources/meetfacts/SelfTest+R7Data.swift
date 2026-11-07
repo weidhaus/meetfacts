@@ -6,7 +6,9 @@ import Foundation
 extension SelfTest {
     func r7Data(_ c: Checks) throws {
         try compressionOnAFullDisk(c)
+        try corruptVoices(c)
         try unreadableSettings(c)
+        try legacyVoicesRetired(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -112,6 +114,35 @@ extension SelfTest {
         }
     }
 
+    /// P2-3: a registry that didn't decode loaded as no voices, and the next
+    /// voice named was saved over all of them.
+    private func corruptVoices(_ c: Checks) throws {
+        print("\nR7 data: voice profiles that can't be read are kept")
+        try r7Scratch("voices") { dir in
+            let url = dir.appendingPathComponent("speakers.json")
+            let restore = Self.setEnv("MEETFACTS_SPEAKERS", url.path)
+            defer { restore() }
+            let damaged = Data("[{\"name\":\"Ada\",\"embedding\":[0.1,".utf8)
+            try damaged.write(to: url)
+            c.expect(DoctorReport.checkVoiceProfiles(url).status.isFail, true, "voices: doctor says they can't be read")
+            var registry = SpeakerRegistry()
+            c.expect(registry.profiles.count, 0, "voices: none of them are used")
+            try registry.learn(name: "Grace", embedding: [1, 0])
+            try registry.learn(name: "Kai", embedding: [0, 1])
+            let kept = SetAside.kept(url, "corrupt")
+            c.expect(kept.count, 1, "voices: naming a voice keeps the damaged file first, once")
+            c.expect(kept.first.flatMap { try? Data(contentsOf: $0) }, damaged, "voices: byte for byte")
+            c.expect(SpeakerRegistry().profiles.map(\.name), ["Grace", "Kai"], "voices: and the new file reads")
+            c.expect(DoctorReport.checkVoiceProfiles(url).status.isWarn, true, "voices: doctor says where the old one is")
+
+            try Data("not json".utf8).write(to: url)
+            var again = SpeakerRegistry()
+            try again.forget("Grace")
+            c.expect([SetAside.kept(url, "corrupt").count, kept.first.flatMap { try? Data(contentsOf: $0) } == damaged ? 1 : 0],
+                     [2, 1], "voices: a second damaged file is kept too, never over the first")
+        }
+    }
+
     /// P2-4: a config that didn't parse read as no settings, and the next
     /// change wrote a file holding only that one key.
     private func unreadableSettings(_ c: Checks) throws {
@@ -150,6 +181,44 @@ extension SelfTest {
             try Config.set("auto_stop", to: false)
             c.expect([Config.isUnreadable(), DoctorReport.checkSettings().status.isFail, Config.theme() == "amber"],
                      [false, false, true], "settings: mended, it reads and saves again, keeping what was in it")
+        }
+    }
+
+    /// P2-9: the old registry was copied, never removed, so a forgotten
+    /// voice came back the moment the new one went.
+    private func legacyVoicesRetired(_ c: Checks) throws {
+        print("\nR7 data: the old copy of the voice profiles")
+        c.expect(SpeakerRegistry.migrationSource() == nil, true,
+                 "legacy: this run's registry is its own, so the real old copy is never read or removed")
+        try r7Scratch("home") { home in
+            let fm = FileManager.default
+            let legacy = home.appendingPathComponent(".config/meetfacts/speakers.json")
+            let current = home.appendingPathComponent("Library/Application Support/Meetfacts/speakers.json")
+            try fm.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+            func voices(_ names: [String]) -> Data {
+                try! JSONEncoder().encode(names.map { SpeakerRegistry.Profile(name: $0, embedding: [0.5, 0.5]) })
+            }
+            func retired(legacy old: Data, current new: Data?) throws -> Bool {
+                try old.write(to: legacy)
+                if let new {
+                    try fm.createDirectory(at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try new.write(to: current)
+                } else {
+                    try? fm.removeItem(at: current)
+                }
+                SpeakerRegistry.migrate(from: legacy, to: current)
+                SpeakerRegistry.retireLegacy(legacy, current: current)
+                return !fm.fileExists(atPath: legacy.path)
+            }
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: nil), true,
+                     "legacy: copied forward, and removed once the copy reads with every voice")
+            c.expect(SpeakerRegistry.profiles(at: current)?.count, 2, "legacy: the voices are in the new file")
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"])), false,
+                     "legacy: kept while the new file has fewer voices")
+            c.expect(try retired(legacy: voices(["Ada"]), current: Data("[{".utf8)), false,
+                     "legacy: kept while the new file can't be read")
+            c.expect(try retired(legacy: Data("[{".utf8), current: voices(["Ada"])), false,
+                     "legacy: kept when it can't be read itself")
         }
     }
 

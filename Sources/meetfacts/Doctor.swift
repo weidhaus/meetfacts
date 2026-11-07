@@ -25,6 +25,7 @@ enum DoctorReport {
             checkSystemAudio(),
             checkRecordingsRoot(recordingsRoot),
             checkSettings(),
+            checkVoiceProfiles(),
             checkTranscription(),
             checkDiarization(),
         ]
@@ -42,6 +43,26 @@ enum DoctorReport {
             status: .fail("Meetfacts can’t read \(file), so it is using its defaults and won’t save any change."),
             remediation: "fix the file, or move it away to start again from the defaults.\(copy)",
             settingsURL: Config.path.deletingLastPathComponent().absoluteString)
+    }
+
+    /// Voice profiles that can't be read: nobody is recognised. The next
+    /// voice named starts the file again and keeps this one beside it.
+    static func checkVoiceProfiles(_ url: URL = SpeakerRegistry.url) -> Check {
+        let name = "voice profile file"
+        let file = (url.path as NSString).abbreviatingWithTildeInPath
+        if SpeakerRegistry.unreadable(url) {
+            return Check(
+                name: name,
+                status: .fail("Meetfacts can’t read the voices it knows, in \(file), so it recognises nobody."),
+                remediation: "fix the file, or name a voice again: that keeps this file beside the new one.",
+                settingsURL: url.deletingLastPathComponent().absoluteString)
+        }
+        if let kept = SetAside.kept(url, "corrupt").last {
+            return Check(
+                name: name, status: .warn("voices that couldn’t be read are kept in \(kept.lastPathComponent)"),
+                remediation: "delete it once you no longer need it")
+        }
+        return Check(name: name, status: .ok, remediation: nil)
     }
 
     static func checkMicrophone() -> Check {
