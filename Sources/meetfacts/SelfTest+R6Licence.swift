@@ -451,14 +451,33 @@ extension SelfTest {
     }
 
     private func proForThisRun(_ c: Checks) {
-        print("\nRunPro outside the menu-bar app")
-        let before = UserDefaults.standard.object(forKey: ProEnded.ranWithPro) as? Bool
-        RunPro.turnOn(true)
-        RunPro.forget()
+        print("\nRunPro outside the menu-bar app, and in a run")
+        // Defaults of the check's own: a regression here must never write
+        // the person's `ran_with_pro`.
+        let defaults = SelfTest.scratchDefaults()
+        RunPro.turnOn(true, defaults)
+        RunPro.forget(defaults)
         c.expect([RunPro.isRun, RunPro.latched], [false, false],
                  "selftest and the CLI have no run: Pro is the licence as it stands, as before")
-        c.expect(UserDefaults.standard.object(forKey: ProEnded.ranWithPro) as? Bool, before,
+        c.expect(defaults.object(forKey: ProEnded.ranWithPro) as? Bool, nil,
                  "and turning Pro on or forgetting it there writes nothing to the defaults")
+
+        RunPro.start(false)
+        defer { RunPro.start(nil) }
+        var remembered: [Bool?] = []
+        func note() { remembered.append(defaults.object(forKey: ProEnded.ranWithPro) as? Bool) }
+        RunPro.turnOn(false, defaults)
+        note()
+        RunPro.turnOn(true, defaults)
+        note()
+        RunPro.forget(defaults)
+        note()
+        RunPro.turnOn(true, defaults)
+        note()
+        c.expect(remembered, [nil, true, false, true],
+                 "a run: nothing granted, nothing written; a key activated, remembered; Remove, forgotten; "
+                    + "a key activated again in the same run, remembered again")
+        c.expect(RunPro.latched, true, "and Pro stays on for the run throughout")
     }
 
     private func noUpdateCutoff(_ c: Checks) {

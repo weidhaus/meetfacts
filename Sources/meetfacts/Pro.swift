@@ -166,13 +166,17 @@ enum RunPro {
 
     /// Pro granted mid-run — a key activated, a re-check that found the
     /// licence good again: on from now, with no restart. Remembered as a run
-    /// with Pro, so a licence gone by the next launch is announced there.
-    static func turnOn(_ granted: Bool) {
+    /// with Pro, so a licence gone by the next launch is announced there —
+    /// every time, not only when Pro was off: Remove remembers no Pro
+    /// (`forget`) while the run keeps it, and a key activated after that
+    /// must be remembered again.
+    static func turnOn(_ granted: Bool, _ defaults: UserDefaults = .standard) {
         guard granted, state.withLock({ was in
-            defer { if was == false { was = true } }
-            return was == false
+            guard was != nil else { return false }
+            was = true
+            return true
         }) else { return }
-        UserDefaults.standard.set(true, forKey: ProEnded.ranWithPro)
+        defaults.set(true, forKey: ProEnded.ranWithPro)
     }
 
     /// The licence was removed on purpose: the next launch without Pro has
