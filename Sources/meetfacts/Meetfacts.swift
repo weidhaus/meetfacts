@@ -86,7 +86,7 @@ struct Run: ParsableCommand {
         // Sparkle relaunches the app through Launch Services after an update,
         // and Finder opens it the same way; neither copy is the one launchd
         // supervises. Give way to the LaunchAgent when there is one.
-        if Updater.shouldHandOff(
+        if !Updater.launchedByAgent(ProcessInfo.processInfo.environment), Updater.shouldHandOff(
             agent: Updater.agentDescription(), pid: getpid(), executable: Bundle.main.executablePath) {
             FileHandle.standardError.write(Data("handing over to the LaunchAgent \(LoginItem.label)\n".utf8))
             Updater.handOffToAgent()
@@ -639,6 +639,11 @@ final class AppController {
     }
     /// The self-check and heartbeat, once a minute whether or not recording.
     private var healthTimer: Timer?
+    /// When `refreshProblem` last ran the startup checks.
+    private var checkedAt = Date.distantPast
+    /// The recordings volume's free space as last read, for which folder,
+    /// and when (`capacityDue`).
+    private var freeSpace: (bytes: Int?, root: URL, at: Date)?
     /// Said once per recording: a forgotten one ran 71 hours over a weekend.
     private var longRecordingNoted = false
     /// The Transcribe drop folder, while `voice_notes.enabled` is on.
@@ -693,7 +698,7 @@ final class AppController {
             return Self.activity(
                 of: dir, recording: self.session?.dir, jobs: self.jobs, handingOver: self.handingOver)
         }
-        menuBar.onMenuOpen = { [weak self] in self?.refreshProblem() }
+        menuBar.onMenuOpen = { [weak self] in self?.refreshProblemIfStale() }
         // An install in Settings › Models transcribes what was waiting for
         // it now, rather than at the next launch.
         ModelInstaller.shared.onInstalled = { [weak self] in
@@ -793,6 +798,7 @@ final class AppController {
                 self?.noteTrialEnd()
             }
         }
+        healthTimer?.tolerance = 6
         // Before the first check, so what that finds waits for the window.
         OnboardingWindow.shared.showIfNeeded()
         refreshProblem()
@@ -960,15 +966,29 @@ final class AppController {
         }
     }
 
+    /// `refreshProblem` as the menu opens, unless it ran within the last
+    /// `checksFreshFor`: the checks cost 12 ms of the main thread, and the
+    /// minute's own run keeps them current between opens. A permission
+    /// granted in System Settings is still seen at the next open, since
+    /// getting there and back takes longer than that.
+    private func refreshProblemIfStale() {
+        guard Date().timeIntervalSince(checkedAt) >= Self.checksFreshFor else { return }
+        refreshProblem()
+    }
+
+    nonisolated static let checksFreshFor: TimeInterval = 10
+
     /// Put the first failing startup check in the menu, or clear it once it
-    /// passes. Re-run whenever the menu opens: a permission granted in System
-    /// Settings while meetfacts runs should not need a restart to take effect.
+    /// passes. Re-run as the menu opens (`refreshProblemIfStale`): a
+    /// permission granted in System Settings while meetfacts runs should not
+    /// need a restart to take effect.
     ///
     /// Also once a minute and on wake: a permission switched off in System
     /// Settings, a speech model deleted or a full disk is reported when it
     /// happens, not when the menu is next opened or the next meeting fails.
     /// Run inside the agent, so it checks the agent's own permissions.
     private func refreshProblem() {
+        checkedAt = Date()
         for check in DoctorReport.run(recordingsRoot: root) {
             let id = "doctor.\(check.name)"
             switch check.status {
@@ -989,9 +1009,20 @@ final class AppController {
             }
         }
         // About 1 GB per recorded hour before compression.
-        let free = (try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
-            .volumeAvailableCapacityForImportantUsage
-        if let free, free < 2_000_000_000 {
+        let root = root, now = Date()
+        if freeSpace?.root != root
+            || Self.capacityDue(lastBytes: freeSpace?.bytes, age: now.timeIntervalSince(freeSpace?.at ?? .distantPast))
+        {
+            // Important usage counts purgeable space as free, which the plain
+            // capacity key does not: that one would warn of a full disk that
+            // is not. But each ask is a CacheDelete round trip that logs about
+            // 190 lines, so it is asked only as often as `capacityDue` says.
+            let bytes = (try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+                .volumeAvailableCapacityForImportantUsage
+            freeSpace = (bytes.map { Int($0) }, root, now)
+        }
+        let free = freeSpace?.bytes
+        if let free, free < Self.lowDiskBytes {
             let gb = String(format: "%.1f", Double(free) / 1e9)
             health.report(
                 "disk.space", "Only \(gb) GB of disk space left", detail: "A long recording may not fit.",
@@ -999,6 +1030,18 @@ final class AppController {
         } else {
             health.clear("disk.space", resolved: "There’s enough disk space again")
         }
+    }
+
+    /// Under this much free space, the menu says a long recording may not fit.
+    nonisolated static let lowDiskBytes = 2_000_000_000
+
+    /// Whether to ask the volume for its free space again: every five
+    /// minutes, but at every check (30 s) once within twice `lowDiskBytes`
+    /// of the warning, where a recording can cross it between two looks;
+    /// always when the last ask had no answer.
+    nonisolated static func capacityDue(lastBytes: Int?, age: TimeInterval) -> Bool {
+        guard let lastBytes else { return true }
+        return age >= (lastBytes < 2 * lowDiskBytes ? 30 : 300)
     }
 
     /// The speech model is downloading, from Settings › Models or the welcome window.
@@ -1249,6 +1292,7 @@ final class AppController {
                     [weak self] _ in
                     MainActor.assumeIsolated { self?.tick() }
                 }
+                self.ticker?.tolerance = 0.1
                 self.beat(clean: false)
                 self.refreshProblem()
                 // Stop pressed while the devices opened, now there is a

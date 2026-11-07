@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// What Pro adds to Meetfacts.
 ///
@@ -59,7 +60,64 @@ extension LicenceStore {
     /// Every feature shares one gate on purpose. A per-feature entitlement is
     /// a licence format change and a support burden, for a distinction nobody
     /// buying a $39 app is asking for.
-    static var allowsPro: Bool { entitlement().allowsPro }
+    static var allowsPro: Bool { LicenceCache.shared.entitlement().allowsPro }
+}
+
+/// The stored licence and trial start behind `allowsPro`, kept between asks.
+///
+/// The meeting watch asks every 20 s and the menu on every open, and each ask
+/// was two keychain reads and a file read. This process is what writes the
+/// licence and the trial, and every write clears the cache (`KeychainVault`,
+/// `Trial`), so a licence entered or a trial started applies at the next ask.
+/// The entitlement is still resolved against the clock at every ask: a trial
+/// or a grace window running out is not a change anything writes. Read again
+/// after `lifetime` all the same, for an item changed outside the app.
+final class LicenceCache: Sendable {
+    typealias Stored = (record: LicenceRecord?, trialStarted: Date?)
+
+    static let shared = LicenceCache { (LicenceStore.keychain.read(), Trial.started()) }
+    static let lifetime: TimeInterval = 300
+
+    private struct State {
+        var stored: Stored?
+        var readAt = Date.distantPast
+        /// Moves at every `invalidate`, so a read that overlapped a write is
+        /// not kept as if it were current.
+        var generation = 0
+    }
+
+    private let read: @Sendable () -> Stored
+    private let state = Mutex(State())
+
+    init(read: @escaping @Sendable () -> Stored) {
+        self.read = read
+    }
+
+    func stored(now: Date = Date()) -> Stored {
+        let (cached, generation) = state.withLock { state in
+            (now.timeIntervalSince(state.readAt) < Self.lifetime ? state.stored : nil, state.generation)
+        }
+        if let cached { return cached }
+        let fresh = read()
+        state.withLock { state in
+            guard state.generation == generation else { return }
+            state.stored = fresh
+            state.readAt = now
+        }
+        return fresh
+    }
+
+    func entitlement(now: Date = Date()) -> Entitlement {
+        let stored = stored(now: now)
+        return Entitlement.resolve(record: stored.record, trialStarted: stored.trialStarted, now: now)
+    }
+
+    func invalidate() {
+        state.withLock { state in
+            state.stored = nil
+            state.generation += 1
+        }
+    }
 }
 
 extension ProFeature {

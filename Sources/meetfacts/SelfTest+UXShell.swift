@@ -44,6 +44,252 @@ extension SelfTest {
         print("\nUX · shell, round 4")
         spokenAloud(c)
         seams(c)
+        print("\nUX · shell, round 5")
+        try zeroRateAudio(c)
+        licenceCache(c)
+        meetingWatch(c)
+        launchedByAgent(c)
+        menuSections(c)
+        freeSpace(c)
+        speakerOverride(c)
+        scratchDefaults(c)
+    }
+
+    /// A voice note whose header says 0 Hz trapped FluidAudio on
+    /// `Int(length * 16000 / 0)`, at every launch while it sat in the Inbox.
+    /// It, a NaN rate and no frames are unreadable audio now, to the engine
+    /// and to compression. (The diarizer asks the same probe once its models
+    /// are loaded, which a check without models cannot reach.)
+    private func zeroRateAudio(_ c: Checks) throws {
+        func le<T: FixedWidthInteger>(_ v: T) -> [UInt8] { withUnsafeBytes(of: v.littleEndian, Array.init) }
+        func be<T: FixedWidthInteger>(_ v: T) -> [UInt8] { withUnsafeBytes(of: v.bigEndian, Array.init) }
+        func wav(rate: UInt32, frames: Int) -> Data {
+            var b: [UInt8] = Array("RIFF".utf8) + le(UInt32(36 + frames * 2)) + Array("WAVE".utf8)
+            b += Array("fmt ".utf8) + le(UInt32(16)) + le(UInt16(1)) + le(UInt16(1)) + le(rate)
+            b += le(rate &* 2) + le(UInt16(2)) + le(UInt16(16))
+            b += Array("data".utf8) + le(UInt32(frames * 2)) + [UInt8](repeating: 1, count: frames * 2)
+            return Data(b)
+        }
+        func caf(rate: Double, frames: Int) -> Data {
+            var b: [UInt8] = Array("caff".utf8) + be(UInt16(1)) + be(UInt16(0))
+            b += Array("desc".utf8) + be(Int64(32))
+            b += be(rate.bitPattern) + Array("lpcm".utf8) + be(UInt32(2))
+            b += be(UInt32(2)) + be(UInt32(1)) + be(UInt32(1)) + be(UInt32(16))
+            b += Array("data".utf8) + be(Int64(4 + frames * 2)) + be(UInt32(0))
+            return Data(b + [UInt8](repeating: 1, count: frames * 2))
+        }
+        func unreadable(_ work: @escaping @Sendable () async throws -> Void) -> String {
+            do {
+                try runBlocking(work)
+                return "read"
+            } catch ParakeetEngine.EngineError.unreadableAudio {
+                return "unreadable"
+            } catch {
+                return "\(error)"
+            }
+        }
+        try scratch("rate0") { dir in
+            let files = [
+                ("rate0.wav", wav(rate: 0, frames: 48_000)), ("rate0-empty.wav", wav(rate: 0, frames: 0)),
+                ("rateNaN.caf", caf(rate: .nan, frames: 4_800)), ("rate0.caf", caf(rate: 0, frames: 4_800)),
+                ("ok.wav", wav(rate: 48_000, frames: 48_000)),
+            ].map { name, bytes in
+                let url = dir.appendingPathComponent(name)
+                try? bytes.write(to: url)
+                return url
+            }
+            c.expect(files.map { url in unreadable { try ParakeetEngine.probe(url) } },
+                     ["unreadable", "unreadable", "unreadable", "unreadable", "read"],
+                     "0 Hz: a 0 Hz, empty or NaN-rate header is unreadable audio to the engine, a 48 kHz one is read")
+            let before = try Data(contentsOf: files[0])
+            c.expect(Transcode.toAAC(files[0]), false, "0 Hz: compression declines it")
+            c.expect(try Data(contentsOf: files[0]) == before, true, "0 Hz: and leaves the file as it was")
+        }
+    }
+
+    /// `allowsPro` reads the keychain once, not every 20 s: a write clears
+    /// it, the lifetime ends it, and the clock still ends a trial without a
+    /// read.
+    private func licenceCache(_ c: Checks) {
+        final class Reads: @unchecked Sendable { var count = 0 }
+        let reads = Reads()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let begun = t0.addingTimeInterval(-(Double(Trial.days) * 86_400 - 100))
+        let cache = LicenceCache {
+            reads.count += 1
+            return (nil, begun)
+        }
+        c.expect(cache.entitlement(now: t0), .trial(daysLeft: 1), "licence cache: the first ask reads")
+        c.expect([cache.entitlement(now: t0.addingTimeInterval(60)).allowsPro, reads.count == 1], [true, true],
+                 "licence cache: the next one, a minute later, does not")
+        c.expect([cache.entitlement(now: t0.addingTimeInterval(200)) == .free, reads.count == 1], [true, true],
+                 "licence cache: a trial still ends on the clock, with nothing read")
+        cache.invalidate()
+        _ = cache.entitlement(now: t0.addingTimeInterval(210))
+        c.expect(reads.count, 2, "licence cache: a licence or trial written is read at the next ask")
+        _ = cache.entitlement(now: t0.addingTimeInterval(210 + LicenceCache.lifetime))
+        c.expect(reads.count, 3, "licence cache: and anything changed outside the app within \(Int(LicenceCache.lifetime)) s")
+    }
+
+    /// The look moved off the main thread and after the Pro check, and the
+    /// nudge is the one it was: on the third look in a row, once a call,
+    /// never while recording — a recording begun during the look included.
+    private func meetingWatch(_ c: Checks) {
+        final class Box: @unchecked Sendable {
+            var pro = false, recording = false, looks = 0, asked = 0
+            var signal = true, startRecordingOnLook: Int?
+        }
+        let box = Box()
+        let zoom = MeetingDetector.Look(processes: [], capturing: ["us.zoom.xos"], meeting: nil)
+        let quiet = MeetingDetector.Look(processes: [], capturing: [], meeting: nil)
+        do {
+            try withScratchConfig {
+                try Config.set("meeting_reminders", to: true)
+                let notified: [String?] = MainActor.assumeIsolated {
+                    var notified: [String?] = []
+                    let watcher = MeetingWatcher(interval: 3_600, allowsPro: { box.pro }) { _ in
+                        box.looks += 1
+                        if box.looks == box.startRecordingOnLook { box.recording = true }
+                        return box.signal ? zoom : quiet
+                    }
+                    watcher.isRecording = { box.asked += 1; return box.recording }
+                    watcher.onMeetingDetected = { notified.append($0?.platform) }
+                    // Each start ticks once; the look comes back on the main
+                    // queue, where it asks whether a recording runs.
+                    @MainActor func tick() {
+                        let asked = box.asked
+                        watcher.start()
+                        let deadline = Date().addingTimeInterval(5)
+                        while box.asked == asked, Date() < deadline {
+                            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+                        }
+                    }
+                    for _ in 0..<3 { watcher.start() }
+                    notified.append(box.looks == 0 ? "free: no look" : "free: looked")
+                    box.pro = true
+                    for _ in 0..<2 { tick() }
+                    notified.append("after two: \(box.looks)")
+                    for _ in 0..<3 { tick() }
+                    box.signal = false
+                    tick()
+                    box.signal = true
+                    box.startRecordingOnLook = box.looks + 3
+                    for _ in 0..<3 { tick() }
+                    watcher.stop()
+                    return notified
+                }
+                c.expect(notified, ["free: no look", "after two: 2", "us.zoom.xos"],
+                         "meeting watch: no look without Pro; with it, a nudge on the third look, once a call,"
+                            + " and none for a recording begun during the look")
+            }
+        } catch {
+            c.expect("\(error)", "", "meeting watch: scratch config")
+        }
+    }
+
+    /// Launched by launchd as the agent, there is nothing to hand off to, so
+    /// the 75 ms `launchctl print` is skipped; any other launch still asks.
+    private func launchedByAgent(_ c: Checks) {
+        let cases: [[String: String]] = [
+            ["XPC_SERVICE_NAME": LoginItem.label], ["XPC_SERVICE_NAME": "application.\(LoginItem.label).1234.5678"],
+            ["XPC_SERVICE_NAME": "\(LoginItem.label).relaunch"], ["XPC_SERVICE_NAME": "0"], [:],
+        ]
+        c.expect(cases.map(Updater.launchedByAgent), [true, false, false, false, false],
+                 "launch: only the agent's own job skips asking launchctl; Finder, Sparkle's relaunch and a terminal ask")
+    }
+
+    /// No section of the menu mixes rows with and without an image, in any
+    /// state: macOS 26 indents a whole section's titles once one row has
+    /// one, which left the state line and its neighbours over an empty
+    /// column whenever a problem showed.
+    private func menuSections(_ c: Checks) {
+        let mixed: [String] = MainActor.assumeIsolated {
+            let bar = MenuBarController(statusBar: nil)
+            let now = Date()
+            let problems = [
+                Health.Problem(
+                    id: "doctor.microphone", text: "Meetfacts can’t use the microphone", detail: "Allow it.",
+                    settingsURL: AppLink.microphone, raisedAt: now),
+                Health.Problem(id: "disk.space", text: "Only 1.2 GB of disk space left", raisedAt: now),
+            ]
+            var found: [String] = []
+            for recording in [false, true] {
+                bar.update(recording: recording, elapsed: recording ? "12:00" : nil, title: "Standup")
+                for countdown in [nil, 30] {
+                    bar.setAutoStop(countdown)
+                    for transcription in [nil, "Transcribing Standup…", "Transcription failed"] {
+                        bar.updateTranscription(
+                            transcription, transcribing: transcription?.hasPrefix("Transcribing") == true,
+                            canRetry: transcription == "Transcription failed")
+                        for shown in [[], Array(problems.prefix(1)), problems] {
+                            bar.setProblems(shown)
+                            for off in [false, true] {
+                                bar.showNotificationsOff(off, neverAnswered: false)
+                                for hint in [nil, "Trial ends in 2 days", "Offline for 25 days"] {
+                                    bar.showLicenceHint(hint, trial: hint?.hasPrefix("Trial") == true)
+                                    found += MenuBarController.mixedSections(in: bar.menu).map {
+                                        "recording \(recording), \(shown.count) problems: \($0)"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            bar.setUpdateAvailable("9.9")
+            found += MenuBarController.mixedSections(in: bar.menu).map { "update: \($0)" }
+            let mics = NSMenu()
+            bar.fillMicMenu(mics, mics: [], configured: "unplugged")
+            found += MenuBarController.mixedSections(in: mics).map { "microphones: \($0)" }
+            return found
+        }
+        c.expect(mixed, [], "menu: every section's rows all have an image or none does, in every state")
+        let walked: [[String]] = MainActor.assumeIsolated {
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Idle", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "Microphone denied", action: nil, keyEquivalent: "").image =
+                MenuBarController.warningImage(.critical)
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Start Recording", action: nil, keyEquivalent: "")
+            return MenuBarController.mixedSections(in: menu)
+        }
+        c.expect(walked, [["Idle", "⚠ Microphone denied"]], "menu: and the walk finds the mix it looks for")
+    }
+
+    /// Free space is asked of the volume every five minutes, or at every
+    /// check once near the warning: each ask logs about 190 lines.
+    private func freeSpace(_ c: Checks) {
+        let far = 10 * AppController.lowDiskBytes, near = 3 * AppController.lowDiskBytes / 2
+        c.expect([AppController.capacityDue(lastBytes: nil, age: 0),
+                  AppController.capacityDue(lastBytes: far, age: 299), AppController.capacityDue(lastBytes: far, age: 300),
+                  AppController.capacityDue(lastBytes: near, age: 29), AppController.capacityDue(lastBytes: near, age: 30),
+                  AppController.capacityDue(lastBytes: AppController.lowDiskBytes / 2, age: 30)],
+                 [true, false, true, false, true, true],
+                 "free space: asked again after five minutes, after 30 s near the warning, and always after no answer")
+    }
+
+    /// MEETFACTS_SPEAKERS points the registry somewhere disposable, and
+    /// nothing is migrated into it from the real voice prints.
+    private func speakerOverride(_ c: Checks) {
+        c.expect([SpeakerRegistry.migrationSource(["MEETFACTS_SPEAKERS": "/tmp/voices.json"]),
+                  SpeakerRegistry.migrationSource(["MEETFACTS_SPEAKERS": ""]), SpeakerRegistry.migrationSource([:])],
+                 [nil, SpeakerRegistry.legacyURL, SpeakerRegistry.legacyURL],
+                 "speakers: an override migrates nothing; an empty or absent one migrates as before")
+    }
+
+    /// The run's defaults suites live in a folder of the run's own, never in
+    /// ~/Library/Preferences, which is what `defaults domains` lists.
+    private func scratchDefaults(_ c: Checks) {
+        let fm = FileManager.default
+        let defaults = SelfTest.scratchDefaults()
+        let suite = URL(fileURLWithPath: SelfTest.scratchSuites.last ?? "")
+        defaults.set(19, forKey: "probe")
+        CFPreferencesAppSynchronize(suite.path as CFString)
+        let kept = [defaults.integer(forKey: "probe"), fm.fileExists(atPath: suite.path + ".plist") ? 1 : 0]
+        SelfTest.removeScratchDefaults()
+        let listed = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite.lastPathComponent).plist")
+        c.expect(kept + [fm.fileExists(atPath: SelfTest.scratchPreferences.path) ? 1 : 0, fm.fileExists(atPath: listed.path) ? 1 : 0],
+                 [19, 1, 0, 0], "defaults: a check's suite is a file in the run's folder, gone with it, and never a domain")
     }
 
     /// VoiceOver hears a recording start and stop, the countdown and a new
@@ -824,9 +1070,7 @@ extension SelfTest {
     /// made in before are still scanned at launch, and a notification finds
     /// its session by path, wherever the folder is now.
     private func oldRoots(_ c: Checks) throws {
-        let suite = "meetfacts.selftest.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else { return }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = SelfTest.scratchDefaults()
         try scratch("roots") { base in
             let old = base.appendingPathComponent("Old", isDirectory: true)
             let new = base.appendingPathComponent("New", isDirectory: true)

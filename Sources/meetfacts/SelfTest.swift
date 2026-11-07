@@ -58,6 +58,41 @@ struct SelfTest: ParsableCommand {
         return false
     }
 
+    /// Set `name` for one check; the closure returned puts back what the run
+    /// was started with. A bare `unsetenv` sent every later section to the
+    /// real config, voice registry and recordings folder.
+    static func setEnv(_ name: String, _ value: String) -> () -> Void {
+        let previous = getenv(name).map { String(cString: $0) }
+        setenv(name, value, 1)
+        return { if let previous { setenv(name, previous, 1) } else { unsetenv(name) } }
+    }
+
+    /// The defaults suites this run made, and the folder they are kept in.
+    nonisolated(unsafe) private(set) static var scratchSuites: [String] = []
+    static let scratchPreferences = FileManager.default.temporaryDirectory
+        .appendingPathComponent("meetfacts-selftest-defaults-\(UUID().uuidString)", isDirectory: true)
+
+    /// A defaults suite of its own for one check, kept in a folder of the
+    /// run's own that goes when the run ends, failed or not (`run()`).
+    ///
+    /// Every run used to leave a domain in `defaults domains`. A suite named
+    /// like a domain lives in ~/Library/Preferences, and cfprefsd writes an
+    /// emptied domain back there some seconds after `removePersistentDomain`,
+    /// whether or not the file was deleted meanwhile. A suite named by a path
+    /// lives at that path, so removing the folder removes it for good.
+    static func scratchDefaults() -> UserDefaults {
+        try? FileManager.default.createDirectory(at: scratchPreferences, withIntermediateDirectories: true)
+        let suite = scratchPreferences.appendingPathComponent("meetfacts.selftest.\(UUID().uuidString)").path
+        scratchSuites.append(suite)
+        return UserDefaults(suiteName: suite)!
+    }
+
+    static func removeScratchDefaults() {
+        for suite in scratchSuites { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        scratchSuites = []
+        try? FileManager.default.removeItem(at: scratchPreferences)
+    }
+
     private var sections: [(String, (Checks) throws -> Void)] {
         [
             ("cosine", cosine),
@@ -113,6 +148,7 @@ struct SelfTest: ParsableCommand {
     }
 
     func run() throws {
+        defer { Self.removeScratchDefaults() }
         let c = Checks()
         var ran = 0
         for (name, body) in sections {
@@ -531,11 +567,11 @@ struct SelfTest: ParsableCommand {
         // service name of this check's own, so nothing below can read — or
         // write — what the person running it actually has. oMLX's real
         // settings file is never written to in any case.
-        setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
-        setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
+        let restoreSettings = Self.setEnv("MEETFACTS_OMLX_SETTINGS", settings.path)
+        let restoreService = Self.setEnv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest")
         defer {
-            unsetenv("MEETFACTS_OMLX_SETTINGS")
-            unsetenv("MEETFACTS_OMLX_SERVICE")
+            restoreSettings()
+            restoreService()
         }
 
         // `OMLXKey.lookups` is what "reached for nothing" is asserted with
@@ -643,8 +679,8 @@ struct SelfTest: ParsableCommand {
             .appendingPathComponent("meetfacts-omlx-config-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        setenv("MEETFACTS_CONFIG", dir.appendingPathComponent("config.json").path, 1)
-        defer { unsetenv("MEETFACTS_CONFIG") }
+        let restoreConfig = Self.setEnv("MEETFACTS_CONFIG", dir.appendingPathComponent("config.json").path)
+        defer { restoreConfig() }
 
         try Config.set("omlx_host", to: "http://box.example:8000")
         try Config.set("omlx_insecure_ok", to: "http://box.example:8000")
@@ -2491,12 +2527,12 @@ struct SelfTest: ParsableCommand {
 
         print("\nTrial")
         let trialFile = dir.appendingPathComponent("trial")
-        setenv("MEETFACTS_TRIAL", trialFile.path, 1)
-        setenv("MEETFACTS_TRIAL_SERVICE", "com.meetfacts.Meetfacts.selftest", 1)
+        let restoreTrial = Self.setEnv("MEETFACTS_TRIAL", trialFile.path)
+        let restoreService = Self.setEnv("MEETFACTS_TRIAL_SERVICE", "com.meetfacts.Meetfacts.selftest")
         defer {
             if keychain { Trial.erase() }
-            unsetenv("MEETFACTS_TRIAL")
-            unsetenv("MEETFACTS_TRIAL_SERVICE")
+            restoreTrial()
+            restoreService()
         }
         // Everything in here goes through the keychain: `Trial` writes the start
         // date to a keychain item as well as a file, which is the point of it.
@@ -2573,16 +2609,16 @@ struct SelfTest: ParsableCommand {
             try FileManager.default.createDirectory(at: omlxDir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: omlxDir) }
             let settings = omlxDir.appendingPathComponent("settings.json")
-            setenv("MEETFACTS_OMLX_SETTINGS", settings.path, 1)
-            setenv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest", 1)
+            let restoreSettings = Self.setEnv("MEETFACTS_OMLX_SETTINGS", settings.path)
+            let restoreService = Self.setEnv("MEETFACTS_OMLX_SERVICE", "com.meetfacts.Meetfacts.omlx.selftest")
             // No config file, so the host is the loopback default whatever
             // omlx_host the person running this has set.
-            setenv("MEETFACTS_CONFIG", omlxDir.appendingPathComponent("config.json").path, 1)
+            let restoreConfig = Self.setEnv("MEETFACTS_CONFIG", omlxDir.appendingPathComponent("config.json").path)
             defer {
                 OMLXKey.store(nil)
-                unsetenv("MEETFACTS_OMLX_SETTINGS")
-                unsetenv("MEETFACTS_OMLX_SERVICE")
-                unsetenv("MEETFACTS_CONFIG")
+                restoreSettings()
+                restoreService()
+                restoreConfig()
             }
             OMLXKey.store(nil)
 
@@ -2747,24 +2783,24 @@ struct SelfTest: ParsableCommand {
     /// without the original audio.
     private func speakerRegistryEditing(_ c: Checks) throws {
         print("\nSpeakerRegistry.rename / forget")
-        // Both paths, read before the override is in place. The real profiles
-        // may still be sitting at the legacy path — `init()` migrates them on
-        // first use, and the first use on a given Mac could well be a test.
+        // Read before the override is in place. The legacy copy is not read
+        // at all: under an override nothing migrates from it (below), so
+        // there is nothing a check needs from somebody's old voice prints.
         let live = SpeakerRegistry.url
-        let legacy = SpeakerRegistry.legacyURL
-        let before = (try? Data(contentsOf: live), try? Data(contentsOf: legacy))
+        let before = try? Data(contentsOf: live)
 
         let path = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("meetfacts-registry-\(UUID().uuidString).json")
-        setenv("MEETFACTS_SPEAKERS", path.path, 1)
+        let restoreSpeakers = Self.setEnv("MEETFACTS_SPEAKERS", path.path)
         defer {
-            unsetenv("MEETFACTS_SPEAKERS")
+            restoreSpeakers()
             try? FileManager.default.removeItem(at: path)
         }
-        // An empty registry, written before the first read: `init()` migrates
-        // ~/.config/meetfacts/speakers.json into whatever path is current, so
-        // pointing somewhere disposable is not on its own enough to start
-        // from nothing.
+        c.expect(SpeakerRegistry.migrationSource(), nil,
+                 "a registry pointed elsewhere never copies the real voice prints into it")
+        // An empty registry, written before the first read, as a second guard:
+        // should `init()` ever migrate under an override again, it finds a
+        // registry here and copies nothing.
         try Data("[]".utf8).write(to: path)
 
         var registry = SpeakerRegistry()
@@ -2792,10 +2828,7 @@ struct SelfTest: ParsableCommand {
         try registry.forget("nobody")
         c.expect(SpeakerRegistry().profiles.isEmpty, true, "forgetting an unknown name is a no-op")
 
-        c.expect((try? Data(contentsOf: live)) == before.0, true, "the real registry is untouched")
-        c.expect(
-            (try? Data(contentsOf: legacy)) == before.1, true,
-            "and so is the copy it may not have migrated from yet")
+        c.expect((try? Data(contentsOf: live)) == before, true, "the real registry is untouched")
     }
 
     /// Sorting and search counting. Both are pure, and both are wrong in ways
@@ -3386,9 +3419,9 @@ struct SelfTest: ParsableCommand {
         let sandbox = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("meetfacts-selftest-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
-        setenv("MEETFACTS_CONFIG", sandbox.appendingPathComponent("config.json").path, 1)
+        let restoreConfig = Self.setEnv("MEETFACTS_CONFIG", sandbox.appendingPathComponent("config.json").path)
         defer {
-            unsetenv("MEETFACTS_CONFIG")
+            restoreConfig()
             try? FileManager.default.removeItem(at: sandbox)
         }
         func write(_ section: Any?) throws {

@@ -19,13 +19,21 @@ struct SpeakerRegistry {
     /// disposable. Without it, tests blend into the real registry — which has
     /// happened, and silently corrupts voice matching in later meetings.
     static var url: URL {
-        if let override = ProcessInfo.processInfo.environment["MEETFACTS_SPEAKERS"],
-            !override.isEmpty
-        {
-            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
+        override() ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Meetfacts/speakers.json")
+    }
+
+    /// The registry MEETFACTS_SPEAKERS points at, or nil when it is unset.
+    static func override(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        guard let path = environment["MEETFACTS_SPEAKERS"], !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+    }
+
+    /// Where `init()` copies an old registry from: the legacy path, or
+    /// nowhere while MEETFACTS_SPEAKERS points elsewhere. A disposable
+    /// registry used to start as a copy of the real voice prints.
+    static func migrationSource(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        override(environment) == nil ? legacyURL : nil
     }
 
     /// Where the registry lived before. Read once, on first use, when the new
@@ -69,7 +77,7 @@ struct SpeakerRegistry {
     }
 
     init() {
-        if Self.migrate(from: Self.legacyURL, to: Self.url) {
+        if let legacy = Self.migrationSource(), Self.migrate(from: legacy, to: Self.url) {
             FileHandle.standardError.write(Data(
                 "moved voice profiles to \(Self.url.path) (the old copy is untouched)\n".utf8))
         }

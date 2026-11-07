@@ -69,6 +69,11 @@ final class SpeakerDiarizer: @unchecked Sendable {
             self.manager = manager
         }
 
+        // FluidAudio resamples the file as the engine's does, and falls over
+        // the same way on no frames or a 0 Hz header (`ParakeetEngine.probe`).
+        // The system track is diarized before it is transcribed, so the
+        // engine's own check came too late for it.
+        try ParakeetEngine.probe(audio)
         let result = try await manager.process(audio)
         let turns = result.segments.map {
             SpeakerTurn(
