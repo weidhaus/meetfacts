@@ -15,7 +15,7 @@ import Sparkle
 /// Relaunch" did nothing at all while launchd ran the app. The selftest checks
 /// the method stays unimplemented.
 @MainActor
-final class Updater: NSObject, SPUUpdaterDelegate {
+final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUserDriverDelegate {
     static let shared = Updater()
 
     private var controller: SPUStandardUpdaterController?
@@ -29,7 +29,7 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         guard controller == nil else { return }
         DispatchQueue.main.async { [self] in
             controller = SPUStandardUpdaterController(
-                startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+                startingUpdater: true, updaterDelegate: self, userDriverDelegate: self)
         }
     }
 
@@ -45,6 +45,18 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     }
 
     var canCheck: Bool { controller != nil }
+
+    /// Sparkle's own two switches, which it keeps in Meetfacts' defaults.
+    /// Off, and changing nothing, while the updater is not running.
+    var automaticallyChecks: Bool {
+        get { controller?.updater.automaticallyChecksForUpdates ?? false }
+        set { controller?.updater.automaticallyChecksForUpdates = newValue }
+    }
+
+    var automaticallyInstalls: Bool {
+        get { controller?.updater.automaticallyDownloadsUpdates ?? false }
+        set { controller?.updater.automaticallyDownloadsUpdates = newValue }
+    }
 
     /// Called with the new version when a check finds one. The daily check was
     /// already running; nothing told anyone about it. Sparkle's own prompt is
@@ -66,16 +78,21 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// Whether a recording is running; set by `AppController`.
     var isRecording: () -> Bool = { false }
 
+    /// Told the version an update holds back for the recording, and nil
+    /// once it goes ahead, so the menu can say so.
+    var onPostponed: ((String?) -> Void)?
+
     /// The relaunch an update is waiting to do, held back for a recording.
     private var postponed: (() -> Void)?
 
     /// Hold back `install` — Sparkle's quit and relaunch — while a recording
     /// runs, and say whether it was held. Quitting mid-meeting to update
     /// would end the recording there.
-    func postpone(_ install: @escaping () -> Void) -> Bool {
+    func postpone(_ install: @escaping () -> Void, version: String = "") -> Bool {
         guard isRecording() else { return false }
         FileHandle.standardError.write(Data("update ready — relaunching once the recording stops\n".utf8))
         postponed = install
+        onPostponed?(version)
         return true
     }
 
@@ -89,7 +106,31 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     func recordingStopped() {
         guard !isRecording(), let install = postponed else { return }
         postponed = nil
+        onPostponed?(nil)
         install()
+    }
+
+    /// An update downloaded by itself and staged to install when Meetfacts
+    /// quits (`willInstallUpdateOnQuit`).
+    private var stagedForQuit: UpdateAttempt?
+
+    /// Meetfacts is quitting: an update staged for the quit is about to be
+    /// installed by Sparkle's installer, after this process has gone, and
+    /// nothing else would write it down (`willInstallUpdate` is not called
+    /// for it). Called from willTerminate.
+    func quitting(now: Date = Date()) {
+        Self.attemptOnQuit(stagedForQuit, now: now)?.write()
+    }
+
+    /// What `quitting` writes down: the staged update, stamped now — the
+    /// install happens in the next seconds, whenever it was downloaded.
+    /// Nothing when none is staged, or Uninstall has run. Pure.
+    nonisolated static func attemptOnQuit(
+        _ staged: UpdateAttempt?, now: Date, uninstalled: Bool = Uninstall.done
+    ) -> UpdateAttempt? {
+        guard var attempt = staged, !uninstalled else { return nil }
+        attempt.at = now
+        return attempt
     }
 
 
@@ -100,13 +141,65 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         Task { @MainActor in Updater.shared.announce(version) }
     }
 
+    /// Sparkle quits Meetfacts before its installer runs, so an installer
+    /// that fails (seen: an endpoint-security tool refused moving the
+    /// bundle) tells nobody, and the same update is offered again as if new.
+    /// What was about to be installed is written down here for the copy that
+    /// starts next to compare itself with (`UpdateAttempt.verdict`).
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        UpdateAttempt(item, at: Date()).write()
+    }
+
+    /// An update downloaded by itself, staged for the next quit. False: the
+    /// install stays Sparkle's, on quit as it would be. Kept, so the quit can
+    /// write it down (`quitting`).
+    func updater(
+        _ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+        immediateInstallationBlock immediateInstallHandler: @escaping () -> Void
+    ) -> Bool {
+        stagedForQuit = UpdateAttempt(item, at: Date())
+        return false
+    }
+
     /// Held while a recording runs (`postpone`).
     func updater(
         _ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
         untilInvokingBlock installHandler: @escaping () -> Void
     ) -> Bool {
-        postpone(installHandler)
+        postpone(installHandler, version: item.displayVersionString)
     }
+
+    // MARK: - SPUStandardUserDriverDelegate
+
+    /// Gentle reminders: a scheduled check that finds an update while
+    /// someone is busy elsewhere does not open Sparkle's window behind their
+    /// windows, where a menu-bar app's window lands. The notification and
+    /// the menu row say it instead (`announce`), and clicking either brings
+    /// Sparkle's window up in front.
+    nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    /// Sparkle shows it itself only when it would be in front anyway: just
+    /// after launch, or after the Mac sat idle. Pure.
+    nonisolated func standardUserDriverShouldHandleShowingScheduledUpdate(
+        _ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool
+    ) -> Bool {
+        immediateFocus
+    }
+
+    func standardUserDriverWillHandleShowingUpdate(
+        _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState
+    ) {
+        guard !handleShowingUpdate else { return }
+        announce(update.displayVersionString)
+    }
+
+    /// Seen: the notification has done its job.
+    func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+        withdrawNotification(Self.availableNotification)
+    }
+
+    /// The id "Meetfacts X is available" is posted under.
+    nonisolated static let availableNotification = "meetfacts.update-available"
 
     /// Sparkle's installer quits the app with a quit Apple event, and AppKit
     /// refuses that while any window has a sheet up ("App termination blocked
@@ -114,16 +207,20 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// sheet, so Install and Relaunch waited there until the window was
     /// closed. Sparkle calls this just before it asks for the quit.
     ///
-    /// It also books the LaunchAgent to start in a minute. When the install
+    /// It also books Meetfacts to come back in a minute. When the install
     /// fails (seen: the installer refused moving the old app, "Permission
     /// denied"), Sparkle relaunches nothing and launchd does not restart a
-    /// clean exit, so the app was simply gone. After a good install the
-    /// relaunched copy's own hand-off replaces this job (same label) first.
+    /// clean exit, so the app was simply gone. With the LaunchAgent the job
+    /// kickstarts it, and after a good install the relaunched copy's own
+    /// hand-off replaces this job (same label) first. Without one — every
+    /// install dragged from the disk image, and a login item written but not
+    /// loaded yet — the job opens the bundle again, and the relaunched copy
+    /// removes it as it starts (`cancelComeback`).
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
         for window in NSApp.windows {
             if let sheet = window.attachedSheet { window.endSheet(sheet) }
         }
-        if Self.agentDescription() != nil { Self.handOffToAgent(after: 60) }
+        Self.scheduleComeback(agent: Self.agentDescription() != nil, after: 60)
     }
 
     // MARK: - Handing over to launchd
@@ -170,23 +267,86 @@ final class Updater: NSObject, SPUUpdaterDelegate {
             && value(of: "program", in: agent) == executable
     }
 
-    /// Start the LaunchAgent in this process's place. The caller exits next.
+    /// Start the LaunchAgent in this process's place. The caller exits next —
+    /// only if this returns true, because false means nothing will start it.
     ///
     /// The kickstart runs from a launchd job of its own, two seconds later:
     /// started at once, the agent's copy could still find this one in
     /// `otherRunningInstance` and quit, leaving nothing running; and a plain
     /// child would not outlive us. The job removes itself once the kickstart
     /// has gone out (submitted jobs are kept alive until removed).
-    static func handOffToAgent(after seconds: Int = 2) {
-        let job = "\(LoginItem.label).relaunch"
-        let start = "sleep \(seconds); /bin/launchctl kickstart gui/\(getuid())/\(LoginItem.label); /bin/launchctl remove \(job)"
+    @discardableResult
+    static func handOffToAgent(after seconds: Int = 2) -> Bool {
+        scheduleComeback(agent: true, after: seconds)
+    }
+
+    /// The launchd job that brings Meetfacts back once this process is gone.
+    nonisolated static let comebackJob = "\(LoginItem.label).relaunch"
+
+    /// How long the comeback waits for this process to go before giving up:
+    /// a quit that never finishes must not leave a job that opens Meetfacts
+    /// whenever it finally does — after a quit someone meant.
+    nonisolated static let comebackPatience = 30
+
+    /// What that job runs, `seconds` from now: a kickstart of the LaunchAgent
+    /// when there is one; otherwise, once process `pid` has exited — within
+    /// `comebackPatience` seconds, or never — `open -g` of `bundle`, Launch
+    /// Services' own start, as Finder's would be, kept in the background.
+    /// Then it removes itself. The pid and the path are the script's
+    /// arguments, so neither is ever parsed as shell. Pure.
+    nonisolated static func comeback(
+        agent: Bool, after seconds: Int, uid: uid_t, pid: Int32, bundle: String
+    ) -> [String] {
+        let start = agent
+            ? "/bin/launchctl kickstart gui/\(uid)/\(LoginItem.label)"
+            : #"i=0; while /bin/kill -0 "$1" 2>/dev/null && [ "$i" -lt \#(comebackPatience) ]; do /bin/sleep 1; i=$((i+1)); done; "#
+                + #"/bin/kill -0 "$1" 2>/dev/null || /usr/bin/open -g "$2""#
+        let script = "/bin/sleep \(seconds); \(start); /bin/launchctl remove \(comebackJob)"
+        return ["/bin/sh", "-c", script, "sh", String(pid), bundle]
+    }
+
+    /// Book the comeback. False when it could not be: no LaunchAgent and no
+    /// app bundle to open (a bare binary), or launchctl refused.
+    @discardableResult
+    static func scheduleComeback(agent: Bool, after seconds: Int) -> Bool {
+        let bundle = Bundle.main.bundlePath
+        guard agent || bundle.hasSuffix(".app") else { return false }
+        _ = launchctl(["remove", comebackJob])
+        let status = launchctl(
+            ["submit", "-l", comebackJob, "--"]
+                + comeback(agent: agent, after: seconds, uid: getuid(), pid: getpid(), bundle: bundle))
+        guard status == 0 else {
+            FileHandle.standardError.write(Data(
+                "could not book Meetfacts' comeback: launchctl submit exited \(status)\n".utf8))
+            return false
+        }
+        return true
+    }
+
+    /// This copy is the comeback, or Sparkle's relaunch got here first: the
+    /// job that would open Meetfacts again is not needed. Only without the
+    /// LaunchAgent; with it, the hand-off's job is the one that started us
+    /// and removes itself.
+    static func cancelComeback() {
+        _ = launchctl(["remove", comebackJob])
+    }
+
+    /// launchctl with `arguments`, waited for; its exit status, or -1 when it
+    /// could not be started.
+    @discardableResult
+    nonisolated static func launchctl(_ arguments: [String]) -> Int32 {
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/sh")
-        task.arguments = [
-            "-c",
-            "/bin/launchctl remove \(job) 2>/dev/null; /bin/launchctl submit -l \(job) -- /bin/sh -c '\(start)'",
-        ]
-        guard (try? task.run()) != nil else { return }
+        task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        task.arguments = arguments
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+        } catch {
+            FileHandle.standardError.write(Data("launchctl \(arguments.first ?? "") failed: \(error)\n".utf8))
+            return -1
+        }
         task.waitUntilExit()
+        return task.terminationStatus
     }
 }

@@ -64,8 +64,12 @@ enum LoginItem {
     /// Switch it on or off. One implementation, because the menu bar and the
     /// settings window both offer this and a toggle that disagrees with
     /// itself is worse than one that does not exist.
+    ///
+    /// Never for a copy running from its disk image (`AppLocation`): the
+    /// path written would be gone by the next login.
     static func set(enabled: Bool) throws {
         if enabled {
+            guard !AppLocation.isTemporary else { throw MoveFirst() }
             guard let executable = Bundle.main.executablePath else {
                 throw CocoaError(.fileNoSuchFile)
             }
@@ -73,6 +77,10 @@ enum LoginItem {
         } else {
             try remove()
         }
+    }
+
+    struct MoveFirst: LocalizedError {
+        var errorDescription: String? { "Move Meetfacts to Applications first, then turn this on." }
     }
 
     static func remove() throws {

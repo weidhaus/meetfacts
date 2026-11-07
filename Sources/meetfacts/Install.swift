@@ -46,7 +46,14 @@ struct Install: ParsableCommand {
     private static let label = "com.meetfacts.Meetfacts"
     /// Earlier installs used this label. Boot it out so the old job cannot
     /// keep a stale binary alive next to the new one.
-    private static let formerLabels = ["com.digimata.quill", "com.patronum.quill"]
+    static let formerLabels = ["com.digimata.quill", "com.patronum.quill"]
+
+    /// Whether the bundle at `url` is ours to delete: this app's identifier,
+    /// or one it had before. The guard every removal of a bundle goes through.
+    static func owns(bundleAt url: URL) -> Bool {
+        let id = Bundle(url: url)?.bundleIdentifier
+        return id == label || formerLabels.contains(id ?? "")
+    }
 
     private var plistURL: URL { agentPlist(for: Self.label) }
 
@@ -143,8 +150,7 @@ struct Install: ParsableCommand {
         // no menu item to notice. Same ownership guard as holdfn: only ever
         // delete a bundle this installer made.
         if FileManager.default.fileExists(atPath: appBundleURL.path) {
-            let id = Bundle(url: appBundleURL)?.bundleIdentifier
-            if id == Self.label || Self.formerLabels.contains(id ?? "") {
+            if Self.owns(bundleAt: appBundleURL) {
                 try FileManager.default.removeItem(at: appBundleURL)
                 print("✓ removed \(appBundleURL.path)")
             } else {

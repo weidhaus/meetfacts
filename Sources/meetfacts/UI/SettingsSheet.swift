@@ -215,13 +215,19 @@ private struct GeneralSettings: View {
     /// A folder chosen here: the next recording goes there.
     @State private var folderChanged = false
     @State private var failure: SettingFailure?
+    /// Uninstall Meetfacts…'s confirmation, while it is up.
+    @State private var uninstall: Uninstall.Plan?
+    @State private var uninstallRows: [(title: String, bytes: Int64)] = []
+    @State private var hasLicence = false
 
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
             SettingsSection(
                 title: "Startup",
-                note: "Meetfacts lives in the menu bar. Without this it only runs when you open it.",
+                note: AppLocation.isTemporary
+                    ? "Meetfacts is running from its disk image. Move it to Applications first, then turn this on."
+                    : "Meetfacts lives in the menu bar. Without this it only runs when you open it.",
                 failure: failure
             ) {
                 Toggle(
@@ -229,6 +235,7 @@ private struct GeneralSettings: View {
                     isOn: $launchAtLogin.saving(in: "Startup", $failure) {
                         try LoginItem.set(enabled: $0)
                     })
+                    .disabled(AppLocation.isTemporary && !launchAtLogin)
             }
 
             SettingsSection(
@@ -315,10 +322,55 @@ private struct GeneralSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+
+            SettingsSection(
+                title: "Uninstall",
+                note: "Removes Meetfacts, its speech models, caches and logs from this Mac. Your recordings, settings, licence and trial stay."
+            ) {
+                Button("Uninstall Meetfacts…") {
+                    let plan = Uninstall.live()
+                    uninstallRows = Uninstall.present(plan, fileManager: .default)
+                    hasLicence = LicenceStore.record() != nil
+                    uninstall = plan
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // macOS is the record for the login item, not this switch.
         .onReturn { launchAtLogin = LoginItem.isEnabled }
+        .sheet(isPresented: Binding(get: { uninstall != nil }, set: { if !$0 { uninstall = nil } })) {
+            if let plan = uninstall {
+                UninstallSheet(
+                    rows: uninstallRows, kept: Uninstall.keptHere(licence: hasLicence), hasLicence: hasLicence,
+                    recording: SessionsWindowController.shared.isRecording?() ?? false,
+                    onCancel: { uninstall = nil },
+                    onUninstall: { free, answer in Self.uninstall(plan, freeActivation: free, answer: answer) },
+                    onQuit: {
+                        // The sheet down first: AppKit will not quit under one.
+                        uninstall = nil
+                        DispatchQueue.main.async { Uninstall.quit(plan) }
+                    })
+            }
+        }
+    }
+
+    /// Free the activation first when asked — stopping there, with nothing
+    /// removed, if Polar cannot be reached — then everything else.
+    private static func uninstall(
+        _ plan: Uninstall.Plan, freeActivation: Bool, answer: @escaping @MainActor (Uninstall.Outcome) -> Void
+    ) {
+        Task { @MainActor in
+            if freeActivation, let record = LicenceStore.record() {
+                switch await LicenceStore.deactivate(record) {
+                case .deactivated:
+                    _ = LicenceStore.remove()
+                case .unreachable(let why):
+                    return answer(.notFreed(
+                        "Meetfacts couldn’t free this Mac’s activation (\(why)). Nothing was removed. Try again, or untick it to uninstall anyway."))
+                }
+            }
+            Uninstall.perform(plan) { answer($0 ? .gone : .stuck) }
+        }
     }
 
     static let folderNote = "The next recording goes to this folder. One already running finishes "
@@ -728,7 +780,9 @@ private struct SummarySettings: View {
 // MARK: - About
 
 private struct AboutPane: View {
-    @State private var checking = false
+    /// Sparkle's switches, as it keeps them (`Updater.automaticallyChecks`).
+    @State private var checks = Updater.shared.automaticallyChecks
+    @State private var installs = Updater.shared.automaticallyInstalls
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -757,15 +811,23 @@ private struct AboutPane: View {
                 }
 
                 SettingsSection(title: "Updates") {
+                    Toggle("Check for updates automatically", isOn: $checks)
+                        .onChange(of: checks) {
+                            Updater.shared.automaticallyChecks = checks
+                            installs = Updater.shared.automaticallyInstalls
+                        }
+                    note("Once a day, from updates.meetfacts.com.")
+                    Toggle("Download and install updates automatically", isOn: $installs)
+                        .onChange(of: installs) { Updater.shared.automaticallyInstalls = installs }
+                        .disabled(!checks)
+                    note("An update installs when Meetfacts next quits. Off, Meetfacts asks first.")
                     Button {
-                        checking = true
                         Updater.shared.checkForUpdates()
-                        checking = false
                     } label: {
                         Label("Check for Updates…", systemImage: "arrow.down.circle")
                     }
-                    .disabled(checking)
                 }
+                .disabled(!Updater.shared.canCheck)
 
                 SettingsSection(
                     title: "Acknowledgements",

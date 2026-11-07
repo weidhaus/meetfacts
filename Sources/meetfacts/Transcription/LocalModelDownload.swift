@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Settings › Models' Download button, and `meetfacts models download`:
 /// fetch the files of one model at its pinned revision from Hugging Face,
@@ -6,7 +7,9 @@ import Foundation
 /// and the same copy as `meetfacts models import`.
 ///
 /// Only ever started by the person. Nothing calls this on its own: not a
-/// missing model, not a failed load, not a damaged copy. FluidAudio's own
+/// missing model, not a failed load, not a damaged copy — the one exception
+/// is the welcome window's download, cut off by the network, which goes
+/// again once when the Mac is back online (`DownloadRetry`). FluidAudio's own
 /// downloader stays switched off (ModelFetch). Each file is asked for by
 /// path at one revision, and the import hashes every one against the list
 /// compiled into this build, so what gets installed is that revision or
@@ -49,7 +52,8 @@ struct LocalModelDownload: Sendable {
             try fm.createDirectory(
                 at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         } catch {
-            throw LocalModelProblem.downloadFailed(model, error.localizedDescription)
+            throw DownloadTrouble.of(error).map { LocalModelProblem.cannotDownload(model, $0) }
+                ?? LocalModelProblem.downloadFailed(model, error.localizedDescription)
         }
 
         let total = Self.size(of: model)
@@ -63,6 +67,7 @@ struct LocalModelDownload: Sendable {
                 ) { progress(before + $0, total) }
             } catch {
                 if Task.isCancelled { throw CancellationError() }
+                if let trouble = DownloadTrouble.of(error) { throw LocalModelProblem.cannotDownload(model, trouble) }
                 throw LocalModelProblem.downloadFailed(
                     model, "\(file.path): \((error as? Refused)?.description ?? error.localizedDescription)")
             }
@@ -186,5 +191,107 @@ struct LocalModelDownload: Sendable {
                 done?.resume()
             }
         }
+    }
+}
+
+/// Why a download stopped, when it is one of the three that happen to people
+/// and that they can do something about. The transfer's own words reached
+/// the welcome window as they were: "…Hugging Face: Preprocessor.mlmodelc/
+/// coremldata.bin: The Internet connection appears to be offline.. Nothing
+/// was installed".
+enum DownloadTrouble: Equatable, Sendable {
+    case offline, diskFull, notAllowed
+
+    /// Read off the error and the errors under it; nil for anything else,
+    /// which keeps its own words. Pure.
+    static func of(_ error: Error) -> DownloadTrouble? {
+        for cause in causes(error) {
+            switch (cause.domain, cause.code) {
+            case (NSURLErrorDomain, NSURLErrorNotConnectedToInternet), (NSURLErrorDomain, NSURLErrorNetworkConnectionLost),
+                (NSURLErrorDomain, NSURLErrorTimedOut), (NSURLErrorDomain, NSURLErrorCannotFindHost),
+                (NSURLErrorDomain, NSURLErrorCannotConnectToHost), (NSURLErrorDomain, NSURLErrorDNSLookupFailed),
+                (NSURLErrorDomain, NSURLErrorDataNotAllowed), (NSURLErrorDomain, NSURLErrorInternationalRoamingOff),
+                (NSPOSIXErrorDomain, Int(ENETDOWN)), (NSPOSIXErrorDomain, Int(ENETUNREACH)),
+                (NSPOSIXErrorDomain, Int(EHOSTUNREACH)):
+                return .offline
+            case (NSCocoaErrorDomain, NSFileWriteOutOfSpaceError), (NSPOSIXErrorDomain, Int(ENOSPC)),
+                (NSPOSIXErrorDomain, Int(EDQUOT)):
+                return .diskFull
+            case (NSCocoaErrorDomain, NSFileWriteNoPermissionError), (NSCocoaErrorDomain, NSFileWriteVolumeReadOnlyError),
+                (NSPOSIXErrorDomain, Int(EACCES)), (NSPOSIXErrorDomain, Int(EPERM)), (NSPOSIXErrorDomain, Int(EROFS)):
+                return .notAllowed
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
+    /// `error` and the errors under it, a few levels down.
+    private static func causes(_ error: Error, depth: Int = 0) -> [NSError] {
+        guard depth < 4 else { return [] }
+        let ns = error as NSError
+        return [ns] + ns.underlyingErrors.flatMap { causes($0, depth: depth + 1) }
+    }
+
+    /// The room a download of `model` takes while it installs: its files,
+    /// then the import's copy of them beside the download, and a tenth more.
+    static func room(for model: LocalModel) -> Int64 {
+        LocalModelDownload.size(of: model) * 22 / 10
+    }
+
+    /// Whether that fits in `available` bytes. Pure.
+    static func fits(_ model: LocalModel, available: Int64) -> Bool {
+        available >= room(for: model)
+    }
+}
+
+/// Back online: a return to a usable route from none. `NWPathMonitor`
+/// reports every change of route — Wi-Fi roaming, a VPN coming up — and
+/// only that one is news. Pure.
+struct NetworkReturn {
+    private var online: Bool?
+
+    /// True when this update is the Mac coming back online.
+    mutating func update(online now: Bool) -> Bool {
+        defer { online = now }
+        return online == false && now
+    }
+}
+
+/// Calls `retry` when the Mac comes back online (`NetworkReturn`), once the
+/// route has held for `settle` seconds. Lives as long as the process.
+@MainActor
+final class DownloadRetry {
+    static let settle: TimeInterval = 3
+    private let monitor = NWPathMonitor()
+    private var network = NetworkReturn()
+    private var pending: DispatchWorkItem?
+    private var started = false
+
+    func start(_ retry: @escaping @MainActor () -> Void) {
+        guard !started else { return }
+        started = true
+        monitor.pathUpdateHandler = { path in
+            let online = path.status == .satisfied
+            MainActor.assumeIsolated { self.update(online, retry) }
+        }
+        monitor.start(queue: .main)
+    }
+
+    private func update(_ online: Bool, _ retry: @escaping @MainActor () -> Void) {
+        guard network.update(online: online) else {
+            if !online { pending?.cancel() }
+            return
+        }
+        pending?.cancel()
+        let work = DispatchWorkItem { [self] in
+            MainActor.assumeIsolated {
+                guard monitor.currentPath.status == .satisfied else { return }
+                retry()
+            }
+        }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settle, execute: work)
     }
 }
