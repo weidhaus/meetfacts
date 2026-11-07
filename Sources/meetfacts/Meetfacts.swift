@@ -86,11 +86,16 @@ struct Run: ParsableCommand {
         // Sparkle relaunches the app through Launch Services after an update,
         // and Finder opens it the same way; neither copy is the one launchd
         // supervises. Give way to the LaunchAgent when there is one.
-        if !Updater.launchedByAgent(ProcessInfo.processInfo.environment), Updater.shouldHandOff(
-            agent: Updater.agentDescription(), pid: getpid(), executable: Bundle.main.executablePath) {
-            FileHandle.standardError.write(Data("handing over to the LaunchAgent \(LoginItem.label)\n".utf8))
-            Updater.handOffToAgent()
-            throw ExitCode(0)
+        if !Updater.launchedByAgent(ProcessInfo.processInfo.environment) {
+            let agent = Updater.agentDescription()
+            if Updater.shouldHandOff(agent: agent, pid: getpid(), executable: Bundle.main.executablePath) {
+                FileHandle.standardError.write(Data("handing over to the LaunchAgent \(LoginItem.label)\n".utf8))
+                // Not booked, this copy carries on rather than leave nothing running.
+                if Updater.handOffToAgent() { throw ExitCode(0) }
+            }
+            // No LaunchAgent: an update's relaunch, or the comeback itself,
+            // got here, and the job booked to open Meetfacts again is not needed.
+            if agent == nil { Updater.cancelComeback() }
         }
 
         // Report and carry on — this comment used to say "not fatal" directly

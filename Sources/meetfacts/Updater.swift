@@ -114,16 +114,20 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// sheet, so Install and Relaunch waited there until the window was
     /// closed. Sparkle calls this just before it asks for the quit.
     ///
-    /// It also books the LaunchAgent to start in a minute. When the install
+    /// It also books Meetfacts to come back in a minute. When the install
     /// fails (seen: the installer refused moving the old app, "Permission
     /// denied"), Sparkle relaunches nothing and launchd does not restart a
-    /// clean exit, so the app was simply gone. After a good install the
-    /// relaunched copy's own hand-off replaces this job (same label) first.
+    /// clean exit, so the app was simply gone. With the LaunchAgent the job
+    /// kickstarts it, and after a good install the relaunched copy's own
+    /// hand-off replaces this job (same label) first. Without one — every
+    /// install dragged from the disk image, and a login item written but not
+    /// loaded yet — the job opens the bundle again, and the relaunched copy
+    /// removes it as it starts (`cancelComeback`).
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
         for window in NSApp.windows {
             if let sheet = window.attachedSheet { window.endSheet(sheet) }
         }
-        if Self.agentDescription() != nil { Self.handOffToAgent(after: 60) }
+        Self.scheduleComeback(agent: Self.agentDescription() != nil, after: 60)
     }
 
     // MARK: - Handing over to launchd
@@ -170,23 +174,86 @@ final class Updater: NSObject, SPUUpdaterDelegate {
             && value(of: "program", in: agent) == executable
     }
 
-    /// Start the LaunchAgent in this process's place. The caller exits next.
+    /// Start the LaunchAgent in this process's place. The caller exits next —
+    /// only if this returns true, because false means nothing will start it.
     ///
     /// The kickstart runs from a launchd job of its own, two seconds later:
     /// started at once, the agent's copy could still find this one in
     /// `otherRunningInstance` and quit, leaving nothing running; and a plain
     /// child would not outlive us. The job removes itself once the kickstart
     /// has gone out (submitted jobs are kept alive until removed).
-    static func handOffToAgent(after seconds: Int = 2) {
-        let job = "\(LoginItem.label).relaunch"
-        let start = "sleep \(seconds); /bin/launchctl kickstart gui/\(getuid())/\(LoginItem.label); /bin/launchctl remove \(job)"
+    @discardableResult
+    static func handOffToAgent(after seconds: Int = 2) -> Bool {
+        scheduleComeback(agent: true, after: seconds)
+    }
+
+    /// The launchd job that brings Meetfacts back once this process is gone.
+    nonisolated static let comebackJob = "\(LoginItem.label).relaunch"
+
+    /// How long the comeback waits for this process to go before giving up:
+    /// a quit that never finishes must not leave a job that opens Meetfacts
+    /// whenever it finally does — after a quit someone meant.
+    nonisolated static let comebackPatience = 30
+
+    /// What that job runs, `seconds` from now: a kickstart of the LaunchAgent
+    /// when there is one; otherwise, once process `pid` has exited — within
+    /// `comebackPatience` seconds, or never — `open -g` of `bundle`, Launch
+    /// Services' own start, as Finder's would be, kept in the background.
+    /// Then it removes itself. The pid and the path are the script's
+    /// arguments, so neither is ever parsed as shell. Pure.
+    nonisolated static func comeback(
+        agent: Bool, after seconds: Int, uid: uid_t, pid: Int32, bundle: String
+    ) -> [String] {
+        let start = agent
+            ? "/bin/launchctl kickstart gui/\(uid)/\(LoginItem.label)"
+            : #"i=0; while /bin/kill -0 "$1" 2>/dev/null && [ "$i" -lt \#(comebackPatience) ]; do /bin/sleep 1; i=$((i+1)); done; "#
+                + #"/bin/kill -0 "$1" 2>/dev/null || /usr/bin/open -g "$2""#
+        let script = "/bin/sleep \(seconds); \(start); /bin/launchctl remove \(comebackJob)"
+        return ["/bin/sh", "-c", script, "sh", String(pid), bundle]
+    }
+
+    /// Book the comeback. False when it could not be: no LaunchAgent and no
+    /// app bundle to open (a bare binary), or launchctl refused.
+    @discardableResult
+    static func scheduleComeback(agent: Bool, after seconds: Int) -> Bool {
+        let bundle = Bundle.main.bundlePath
+        guard agent || bundle.hasSuffix(".app") else { return false }
+        _ = launchctl(["remove", comebackJob])
+        let status = launchctl(
+            ["submit", "-l", comebackJob, "--"]
+                + comeback(agent: agent, after: seconds, uid: getuid(), pid: getpid(), bundle: bundle))
+        guard status == 0 else {
+            FileHandle.standardError.write(Data(
+                "could not book Meetfacts' comeback: launchctl submit exited \(status)\n".utf8))
+            return false
+        }
+        return true
+    }
+
+    /// This copy is the comeback, or Sparkle's relaunch got here first: the
+    /// job that would open Meetfacts again is not needed. Only without the
+    /// LaunchAgent; with it, the hand-off's job is the one that started us
+    /// and removes itself.
+    static func cancelComeback() {
+        _ = launchctl(["remove", comebackJob])
+    }
+
+    /// launchctl with `arguments`, waited for; its exit status, or -1 when it
+    /// could not be started.
+    @discardableResult
+    nonisolated static func launchctl(_ arguments: [String]) -> Int32 {
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/sh")
-        task.arguments = [
-            "-c",
-            "/bin/launchctl remove \(job) 2>/dev/null; /bin/launchctl submit -l \(job) -- /bin/sh -c '\(start)'",
-        ]
-        guard (try? task.run()) != nil else { return }
+        task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        task.arguments = arguments
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+        } catch {
+            FileHandle.standardError.write(Data("launchctl \(arguments.first ?? "") failed: \(error)\n".utf8))
+            return -1
+        }
         task.waitUntilExit()
+        return task.terminationStatus
     }
 }
