@@ -14,6 +14,7 @@ extension SelfTest {
         try legacyVoicesRetired(c)
         try compressionPerTrack(c)
         try unreadableOrUnavailable(c)
+        writeFailuresOnce(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -367,6 +368,17 @@ extension SelfTest {
         }
     }
 
+    /// P3: a full disk logged a line per buffer, about a hundred a second.
+    private func writeFailuresOnce(_ c: Checks) {
+        print("\nR7 data: failed writes are logged once a run")
+        var writes = WriteFailures()
+        let full = CocoaError(.fileWriteOutOfSpace)
+        let lines = [writes.note(full, track: "test"), writes.note(full, track: "test"), writes.note(nil, track: "test"),
+                     writes.note(nil, track: "test"), writes.note(full, track: "test")]
+        c.expect(lines.map { $0 != nil }, [true, false, true, false, true],
+                 "writes: the first failure of a run, and the success that ends it; nothing in between")
+        c.expect(lines[2]?.contains("after 2 failed"), true, "writes: saying how many failed")
+    }
 }
 
 private extension CheckStatus {
