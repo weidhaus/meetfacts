@@ -8,6 +8,7 @@ extension SelfTest {
         try compressionOnAFullDisk(c)
         try corruptVoices(c)
         try unreadableSettings(c)
+        try unreadableMeta(c)
         try legacyVoicesRetired(c)
     }
 
@@ -181,6 +182,29 @@ extension SelfTest {
             try Config.set("auto_stop", to: false)
             c.expect([Config.isUnreadable(), DoctorReport.checkSettings().status.isFail, Config.theme() == "amber"],
                      [false, false, true], "settings: mended, it reads and saves again, keeping what was in it")
+        }
+    }
+
+    /// P2-5: a meta.json cut short stranded its session: "failed" at every
+    /// launch, and Retry could not help.
+    private func unreadableMeta(_ c: Checks) throws {
+        print("\nR7 data: a session whose meta.json can't be read")
+        try r7Scratch("meta") { root in
+            let dir = root.appendingPathComponent("2026.11.07-1000", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try r7Track(dir.appendingPathComponent("mic.caf"), seconds: 0.5)
+            let cut = Data("{\"files\": {\"mic\": \"mic.c".utf8)
+            try cut.write(to: dir.appendingPathComponent("meta.json"))
+            let midRun = TranscriptionCoordinator.pending(in: root, recover: false, skipping: [])
+            c.expect([midRun.transcribe.count, (try? Data(contentsOf: dir.appendingPathComponent("meta.json"))) == cut ? 1 : 0],
+                     [0, 1], "meta: mid-run it is neither queued to fail nor touched")
+            let later = Date().addingTimeInterval(2 * TranscriptionCoordinator.liveWindow)
+            let launch = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [], now: later)
+            c.expect(launch.transcribe.map(\.lastPathComponent), ["2026.11.07-1000"],
+                     "meta: at launch it is rebuilt from the tracks, as after a crash, and queued")
+            c.expect(r7MetaRead(dir)?["recovered"] as? Bool, true, "meta: the rebuilt one reads")
+            c.expect(SetAside.kept(dir.appendingPathComponent("meta.json"), "corrupt").first.flatMap { try? Data(contentsOf: $0) },
+                     cut, "meta: and the one cut short is kept beside it")
         }
     }
 

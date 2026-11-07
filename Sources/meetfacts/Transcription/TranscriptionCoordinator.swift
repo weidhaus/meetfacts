@@ -197,10 +197,11 @@ actor TranscriptionCoordinator {
     static let summaryPending = ".summary-pending"
 
     /// What `resumePending` queues, oldest first (folder names sort
-    /// chronologically): sessions with a meta.json and no transcript, unless
-    /// marked `untranscribable`, and transcripts carrying `summaryPending`
-    /// with no summary. Never a folder in `skipping`. With `recover`, rebuilds
-    /// missing meta.json first, except in the folders it returns as `live`.
+    /// chronologically): sessions with a meta.json that reads and no
+    /// transcript, unless marked `untranscribable`, and transcripts carrying
+    /// `summaryPending` with no summary. Never a folder in `skipping`. With
+    /// `recover`, rebuilds a missing or unreadable meta.json first, except in
+    /// the folders it returns as `live`.
     static func pending(in root: URL, recover: Bool, skipping: [URL], now: Date = Date())
         -> (transcribe: [URL], summarize: [URL], live: [URL])
     {
@@ -216,14 +217,17 @@ actor TranscriptionCoordinator {
         // readable, so rebuild the missing meta rather than stranding the
         // recording — an interrupted meeting is exactly when you still want
         // the transcript.
+        // So is one whose meta.json a full disk or a power cut left unreadable:
+        // it failed at every launch, and Retry could not help.
+        func metaReads(_ dir: URL) -> Bool { (try? SessionMeta.read(from: dir)) != nil }
         var live: [URL] = []
         if recover {
-            for dir in candidates where !has(dir, "meta.json") {
+            for dir in candidates where !has(dir, "meta.json") || (!has(dir, "transcript.json") && !metaReads(dir)) {
                 if isLive(dir, now: now) { live.append(dir) } else { recoverMeta(in: dir) }
             }
         }
         return (
-            candidates.filter { has($0, "meta.json") && !has($0, "transcript.json") && !has($0, untranscribable) },
+            candidates.filter { !has($0, "transcript.json") && !has($0, untranscribable) && metaReads($0) },
             candidates.filter(summaryCutShort), live)
     }
 
@@ -333,7 +337,12 @@ actor TranscriptionCoordinator {
             let data = try? JSONSerialization.data(
                 withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         else { return }
-        try? data.write(to: dir.appendingPathComponent("meta.json"))
+        // One that can't be read is kept beside it, never written over.
+        let url = dir.appendingPathComponent("meta.json")
+        if fm.fileExists(atPath: url.path) {
+            guard (try? SetAside.keep(url, "corrupt")) != nil else { return }
+        }
+        try? data.write(to: url, options: .atomic)
         FileHandle.standardError.write(Data(
             "recovered interrupted session \(dir.lastPathComponent) — track offsets unknown\n"
                 .utf8))

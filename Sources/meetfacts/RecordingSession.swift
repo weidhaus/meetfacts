@@ -297,7 +297,9 @@ final class RecordingSession: @unchecked Sendable {
             withJSONObject: meta,
             options: [.prettyPrinted, .sortedKeys]
         ) {
-            try? data.write(to: dir.appendingPathComponent("meta.json"))
+            // Whole or not at all: a meta.json cut short by a full disk or a
+            // power cut read as a session that failed at every launch.
+            try? data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
         }
         // After meta.json: a scan sees the lock, or a stopped session.
         unlockLive()
