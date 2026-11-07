@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.17 — 2026-11-07
+
+### Changed
+
+- Clearer wording in Settings, the library window, the welcome window, the menu's alerts, the Shortcuts actions and the command-line help.
+
 ## 1.2.16 — 2026-11-07
 
 ### New
@@ -10,7 +16,7 @@
 
 - Meetfacts no longer suggests recording when WhatsApp plays sound or uses the microphone: its voice messages looked like calls. A WhatsApp call you record yourself is still named after it and still stops when the call ends.
 - After Meetfacts stops unexpectedly mid-recording, the notification's button says Start New Recording: it never carried on the old one.
-- Controls › Play in the library window no longer has ⌥⌘P, which sat beside ⇧⌘P, Pause Recording: replaying an old recording could pause the one being made. Space still plays.
+- Controls › Play in the library window no longer has ⌥⌘P. That shortcut sat beside ⇧⌘P, Pause Recording, so replaying an old recording could pause the one being made. Space still plays.
 - Removed: pushing alerts to an ntfy server. Alerts stay on the Mac.
 
 ## 1.2.15 — 2026-11-07
@@ -19,7 +25,7 @@
 
 - Compressing a recording on a nearly full disk can no longer replace it with an unreadable file: the compressed copy is checked before it replaces the original, and the original stays otherwise.
 - An old "Retry" no longer transcribes a session again over a transcript you have since edited.
-- A settings file or voice-profile file that can't be read is set aside and reported in the menu instead of being overwritten; while the settings can't be read, the consent step is asked rather than skipped.
+- A settings file or voice-profile file that can't be read is set aside and reported in the menu instead of being overwritten. While the settings can't be read, the consent question is asked rather than skipped.
 - A track that crashes transcription no longer crashes Meetfacts at every launch: that session is marked failed, with Retry.
 - A recording on a disconnected NAS or an iCloud folder is retried later instead of being marked as untranscribable.
 - A meeting that stops unexpectedly offers Resume Recording.
