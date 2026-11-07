@@ -41,9 +41,10 @@ extension SelfTest {
         /// Resume `at` seconds in, as the app does (`AppController.resume`),
         /// with the microphone given rather than read from the settings.
         func resume(_ session: RecordingSession, at t: TimeInterval) {
-            let gap = session.endPause(now: t0 + t, date: d0.addingTimeInterval(t), micUID: nil)
+            let now = session.startedUptime + t
+            let gap = session.endPause(now: now, date: session.startedAt.addingTimeInterval(t), micUID: nil)
             session.reopen(afterPause: gap)
-            session.resumed(now: t0 + t)
+            session.resumed(now: now)
         }
 
         session.pause(now: t0 + 60, date: d0.addingTimeInterval(60))
@@ -72,6 +73,23 @@ extension SelfTest {
                  "meta.json: pauses, each at_ms and wall_seconds; the one it stopped in is the end, not a pause")
         c.expect(try SessionMeta.read(from: session.dir).pauses, [Transcript.Pause(at_ms: 60_250, wall_seconds: 240)],
                  "meta.json: and read back for the transcript")
+
+        // Killed after a pause: the pauses are kept beside the tracks as it
+        // records, and a rebuilt meta.json has them, its length without them.
+        let crashed = try RecordingSession(root: root, consent: nil)
+        crashed.pause(now: crashed.startedUptime + 60, date: crashed.startedAt.addingTimeInterval(60))
+        resume(crashed, at: 300)
+        let track = crashed.dir.appendingPathComponent("mic.caf")
+        try Data(repeating: 7, count: 4096).write(to: track)
+        try FileManager.default.setAttributes([.modificationDate: crashed.startedAt.addingTimeInterval(600)],
+                                              ofItemAtPath: track.path)
+        try FileManager.default.setAttributes([.creationDate: crashed.startedAt], ofItemAtPath: crashed.dir.path)
+        TranscriptionCoordinator.recoverMeta(in: crashed.dir)
+        let recovered = (try? Data(contentsOf: crashed.dir.appendingPathComponent("meta.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        c.expect(try SessionMeta.read(from: crashed.dir).pauses, [Transcript.Pause(at_ms: 60_250, wall_seconds: 240)],
+                 "crash: a rebuilt meta.json keeps the pauses, from pauses.json")
+        c.expect(recovered?["duration_seconds"] as? Int, 360, "crash: and its length leaves them out")
 
         // Quit while a resume opens the devices: meta.json at once, without them.
         let quit = try RecordingSession(root: root, consent: nil)

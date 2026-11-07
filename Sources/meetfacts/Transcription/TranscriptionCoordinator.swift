@@ -425,11 +425,15 @@ actor TranscriptionCoordinator {
             .compactMap { $0 }
             .max() ?? started
 
+        // Its pauses, kept beside the tracks as it recorded.
+        let pauses = (try? Data(contentsOf: dir.appendingPathComponent(RecordingSession.pausesFile)))
+            .flatMap { try? JSONDecoder().decode([Transcript.Pause].self, from: $0) } ?? []
+
         let iso = ISO8601DateFormatter()
         var meta: [String: Any] = [
             "started": iso.string(from: started),
             "ended": iso.string(from: ended),
-            "duration_seconds": Int(ended.timeIntervalSince(started)),
+            "duration_seconds": max(0, Int(ended.timeIntervalSince(started)) - pauses.reduce(0) { $0 + $1.wall_seconds }),
             "files": files,
             "start_offset_ms": ["mic": 0, "system": 0],
             "recovered": true,
@@ -437,6 +441,7 @@ actor TranscriptionCoordinator {
             // here and now, so a crashed hour is not left at a gigabyte.
             "compressed": false,
         ]
+        if !pauses.isEmpty { meta["pauses"] = pauses.map { ["at_ms": $0.at_ms, "wall_seconds": $0.wall_seconds] } }
         meta["consent"] = Consent.stored(in: dir)
         guard
             let data = try? JSONSerialization.data(

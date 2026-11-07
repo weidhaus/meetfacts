@@ -46,6 +46,7 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 | `mic.caf` | your side (LPCM while recording, AAC once stopped) |
 | `system.caf` | everything the Mac played — the other side of the call (same) |
 | `meta.json` | start/end timestamps, duration, per-track start offsets, pauses |
+| `pauses.json` | where a paused recording was paused, kept while it records so a crash keeps them |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
 | `meeting.json` | title, platform, organiser and attendees, when known |

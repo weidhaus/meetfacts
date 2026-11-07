@@ -97,9 +97,18 @@ final class RecordingSession: @unchecked Sendable {
         pausedSeconds += wall
         pauses.append(Transcript.Pause(
             at_ms: Int(((since.at + Self.resumeSilence / 2) * 1000).rounded()), wall_seconds: Int(wall.rounded())))
+        if let data = try? JSONEncoder().encode(pauses) {
+            try? data.write(to: dir.appendingPathComponent(Self.pausesFile), options: .atomic)
+        }
         mic.preferredDeviceUID = micUID
         return gap
     }
+
+    /// The pauses so far, beside the tracks, rewritten whole at each resume:
+    /// meta.json has them only from a stop, and a crash would lose them
+    /// (`TranscriptionCoordinator.recoverMeta` reads this). A pause still
+    /// running at a crash is where the recording ended, as at a stop.
+    static let pausesFile = "pauses.json"
 
     /// Silence in both tracks at each resume, before the devices' start-up:
     /// speech recognition gets a break there, rather than the last words
