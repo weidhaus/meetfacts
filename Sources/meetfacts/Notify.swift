@@ -33,10 +33,13 @@ enum Notifications {
     }
 
     /// "Stopped unexpectedly" mid-recording, with the button that starts a
-    /// new one — through the normal start, consent step included. Never by itself.
+    /// new one — through the normal start, consent step included. Never by
+    /// itself. Not "Resume Recording", which carries on a paused one.
     enum StoppedUnexpectedly {
         static let category = "meetfacts.stopped-unexpectedly"
+        /// The identifier from when the button said Resume Recording.
         static let resumeRecording = "meetfacts.resume-recording"
+        static let title = "Start New Recording"
     }
 
     /// userInfo keys: the session folder a notification is about (its full
@@ -261,7 +264,7 @@ enum Notifications {
                 identifier: StoppedUnexpectedly.category,
                 actions: [
                     UNNotificationAction(
-                        identifier: StoppedUnexpectedly.resumeRecording, title: "Resume Recording",
+                        identifier: StoppedUnexpectedly.resumeRecording, title: StoppedUnexpectedly.title,
                         options: Consent.isEnabled ? [.foreground] : [])
                 ],
                 intentIdentifiers: [], options: []),

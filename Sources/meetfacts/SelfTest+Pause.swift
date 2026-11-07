@@ -399,7 +399,9 @@ extension SelfTest {
         let when = Date(timeIntervalSince1970: 1_790_000_000)
         let beat = Heartbeat.Beat(at: when, clean: false, recording: "Standup", paused: true)
         c.expect(Heartbeat.uncleanExit(beat)?.contains("with Standup paused"), true,
-                 "heartbeat: a crash while paused says so, and Resume Recording still starts a new one")
+                 "heartbeat: a crash while paused says so")
+        c.expect(Notifications.StoppedUnexpectedly.title, "Start New Recording",
+                 "crash notification: its button starts a new recording, so it isn't called Resume Recording")
         let old = try? JSONDecoder.iso.decode(Heartbeat.Beat.self, from: Data(
             #"{"at":"2026-11-07T10:00:00Z","clean":false,"recording":"Standup"}"#.utf8))
         c.expect(old?.paused == nil && old?.recording == "Standup", true, "heartbeat: one from before reads as not paused")

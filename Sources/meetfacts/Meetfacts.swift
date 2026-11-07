@@ -779,8 +779,8 @@ final class AppController {
         let lastBeat = Heartbeat.read()
         if let gone = Heartbeat.uncleanExit(lastBeat) {
             FileHandle.standardError.write(Data("\(Health.stamp()) previous run ended unexpectedly\n".utf8))
-            // A recording it cut short gets Resume Recording: a new one, through
-            // the normal start and its consent step. Never started by itself.
+            // A recording it cut short gets Start New Recording, through the
+            // normal start and its consent step. Never started by itself.
             let category = lastBeat?.recording == nil ? nil : Notifications.StoppedUnexpectedly.category
             // After Notifications.prepare has put its delegate in place, or
             // the banner is never shown.
