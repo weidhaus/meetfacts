@@ -46,6 +46,7 @@ extension SelfTest {
         seams(c)
         print("\nUX · shell, round 5")
         try zeroRateAudio(c)
+        launchedByAgent(c)
         speakerOverride(c)
         scratchDefaults(c)
     }
@@ -100,6 +101,17 @@ extension SelfTest {
             c.expect(Transcode.toAAC(files[0]), false, "0 Hz: compression declines it")
             c.expect(try Data(contentsOf: files[0]) == before, true, "0 Hz: and leaves the file as it was")
         }
+    }
+
+    /// Launched by launchd as the agent, there is nothing to hand off to, so
+    /// the 75 ms `launchctl print` is skipped; any other launch still asks.
+    private func launchedByAgent(_ c: Checks) {
+        let cases: [[String: String]] = [
+            ["XPC_SERVICE_NAME": LoginItem.label], ["XPC_SERVICE_NAME": "application.\(LoginItem.label).1234.5678"],
+            ["XPC_SERVICE_NAME": "\(LoginItem.label).relaunch"], ["XPC_SERVICE_NAME": "0"], [:],
+        ]
+        c.expect(cases.map(Updater.launchedByAgent), [true, false, false, false, false],
+                 "launch: only the agent's own job skips asking launchctl; Finder, Sparkle's relaunch and a terminal ask")
     }
 
     /// MEETFACTS_SPEAKERS points the registry somewhere disposable, and

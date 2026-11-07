@@ -86,7 +86,7 @@ struct Run: ParsableCommand {
         // Sparkle relaunches the app through Launch Services after an update,
         // and Finder opens it the same way; neither copy is the one launchd
         // supervises. Give way to the LaunchAgent when there is one.
-        if Updater.shouldHandOff(
+        if !Updater.launchedByAgent(ProcessInfo.processInfo.environment), Updater.shouldHandOff(
             agent: Updater.agentDescription(), pid: getpid(), executable: Bundle.main.executablePath) {
             FileHandle.standardError.write(Data("handing over to the LaunchAgent \(LoginItem.label)\n".utf8))
             Updater.handOffToAgent()
