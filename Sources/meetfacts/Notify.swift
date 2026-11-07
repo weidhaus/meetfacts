@@ -357,7 +357,8 @@ func notifyUser(
     // switched Meetfacts' notifications off. The menu, and the phone push
     // when one is set, still carry every problem.
     guard Notifications.isAuthorized else {
-        FileHandle.standardError.write(Data("notification not shown (not allowed): \(title)\n".utf8))
+        // Not the title: it can be a meeting's, and the log is no place for one.
+        FileHandle.standardError.write(Data("notification not shown (not allowed)\n".utf8))
         return
     }
     let content = UNMutableNotificationContent()
