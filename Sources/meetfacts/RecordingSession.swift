@@ -87,18 +87,25 @@ final class RecordingSession: @unchecked Sendable {
     // (`reopen`), and capture is watched again back on it (`resumed`).
 
     /// End the pause, and say by how much the tracks' timelines move on for
-    /// it, for `reopen`. The microphone is chosen as at a start: `micUID`,
-    /// nil for the system default.
+    /// it, for `reopen`: the pause, less `resumeSilence`. The microphone is
+    /// chosen as at a start: `micUID`, nil for the system default.
     func endPause(now: TimeInterval = MicRecorder.uptime, date: Date = Date(), micUID: String?) -> TimeInterval {
         guard let since = pausedSince else { return 0 }
         pausedSince = nil
-        let gap = max(0, now - since.uptime), wall = max(0, date.timeIntervalSince(since.date))
+        let gap = max(0, now - since.uptime) - Self.resumeSilence, wall = max(0, date.timeIntervalSince(since.date))
         pausedUptime += gap
         pausedSeconds += wall
-        pauses.append(Transcript.Pause(at_ms: Int(since.at * 1000), wall_seconds: Int(wall.rounded())))
+        pauses.append(Transcript.Pause(
+            at_ms: Int(((since.at + Self.resumeSilence / 2) * 1000).rounded()), wall_seconds: Int(wall.rounded())))
         mic.preferredDeviceUID = micUID
         return gap
     }
+
+    /// Silence in both tracks at each resume, before the devices' start-up:
+    /// speech recognition gets a break there, rather than the last words
+    /// before the pause running into the first after it, and the pause's
+    /// marker goes in its middle, clear of both.
+    static let resumeSilence: TimeInterval = 0.5
 
     /// Capture again, into the same tracks: the microphone first, then the
     /// tap (`start`), each with the pause left out, so the two line up after

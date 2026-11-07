@@ -53,22 +53,24 @@ extension SelfTest {
         c.expect(session.captured(at: d0.addingTimeInterval(200)), 60, "session: the time recorded stands still while paused")
         resume(session, at: 300)
         resume(session, at: 310)
-        c.expect(session.pauses, [Transcript.Pause(at_ms: 60_000, wall_seconds: 240)],
-                 "session: resumed, the pause is kept where it fell and how long it lasted; a second resume adds none")
+        c.expect(session.pauses, [Transcript.Pause(at_ms: 60_250, wall_seconds: 240)],
+                 "session: resumed, the pause is kept where it fell, in the middle of the half second of silence after "
+                    + "it, and how long it lasted; a second resume adds none")
         c.expect(session.captured(at: d0.addingTimeInterval(330)), 90, "session: and the time recorded runs on")
 
         // Paused again, then stopped: it ended where that pause began.
         session.pause(now: t0 + 330, date: d0.addingTimeInterval(330))
-        c.expect(session.pausedSince?.at, 90, "session: a later pause falls after the time recorded, not the clock")
+        c.expect(session.pausedSince?.at, 90.5,
+                 "session: a later pause falls after the time recorded, the silence at the resume included, not the clock")
         session.stop()
         let meta = (try? Data(contentsOf: session.dir.appendingPathComponent("meta.json")))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         c.expect(meta?["duration_seconds"] as? Int, 90, "meta.json: the length recorded, no pause in it")
         c.expect(meta?["ended"] as? String, ISO8601DateFormatter().string(from: d0.addingTimeInterval(330)),
                  "meta.json: stopped while paused, it ended where the pause began")
-        c.expect((meta?["pauses"] as? [[String: Int]])?.map { [$0["at_ms"], $0["wall_seconds"]] }, [[60_000, 240]],
+        c.expect((meta?["pauses"] as? [[String: Int]])?.map { [$0["at_ms"], $0["wall_seconds"]] }, [[60_250, 240]],
                  "meta.json: pauses, each at_ms and wall_seconds; the one it stopped in is the end, not a pause")
-        c.expect(try SessionMeta.read(from: session.dir).pauses, [Transcript.Pause(at_ms: 60_000, wall_seconds: 240)],
+        c.expect(try SessionMeta.read(from: session.dir).pauses, [Transcript.Pause(at_ms: 60_250, wall_seconds: 240)],
                  "meta.json: and read back for the transcript")
 
         // Quit while a resume opens the devices: meta.json at once, without them.
@@ -76,7 +78,7 @@ extension SelfTest {
         quit.pause(now: quit.startedUptime + 10, date: quit.startedAt.addingTimeInterval(10))
         _ = quit.endPause(now: quit.startedUptime + 40, date: quit.startedAt.addingTimeInterval(40), micUID: nil)
         quit.writeMeta()
-        c.expect(try SessionMeta.read(from: quit.dir).pauses, [Transcript.Pause(at_ms: 10_000, wall_seconds: 30)],
+        c.expect(try SessionMeta.read(from: quit.dir).pauses, [Transcript.Pause(at_ms: 10_250, wall_seconds: 30)],
                  "quit while resuming: meta.json is written with the pause just ended")
         c.expect(TranscriptionCoordinator.isLive(quit.dir), true,
                  "quit while resuming: and the folder stays locked until the process goes")
@@ -151,9 +153,9 @@ extension SelfTest {
     /// buffers, 4800 and 512 frames, a mono microphone and a stereo system
     /// track with a synthetic 80 ms between their first buffers, and three
     /// pauses. At each resume a track is padded up to the uptime since its
-    /// first buffer, moved on by the pauses, counted against the frames it
-    /// was handed (`MicRecorder.padSilence`, as `padIfPending` and
-    /// `SystemAudioRecorder.open` pad). Counted against `AVAudioFile.length`,
+    /// first buffer, moved on by the pauses less `resumeSilence`, counted
+    /// against the frames it was handed (`MicRecorder.padSilence`, as
+    /// `padIfPending` and `SystemAudioRecorder.open` pad). Counted against `AVAudioFile.length`,
     /// 4800-frame buffers came out 59 ms late after the first pause, and a
     /// stereo track later by 16 ms every few. The recorders' own callbacks
     /// need devices; this is their timeline with synthetic buffers.
@@ -172,8 +174,9 @@ extension SelfTest {
         let end = 712.0
         let clapTimes = [105.0, 412, 418.5, 503, 705, 711]
         /// What the pauses before uptime `t` took out of the tracks.
+        let silence = RecordingSession.resumeSilence
         func shift(before t: TimeInterval) -> TimeInterval {
-            pauses.filter { $0.resumed <= t }.reduce(0) { $0 + ($1.resumed - $1.at) }
+            pauses.filter { $0.resumed <= t }.reduce(0) { $0 + ($1.resumed - $1.at - silence) }
         }
         /// Where each clap belongs in the transcript's time.
         let expected = clapTimes.map { $0 - min(micFirst, systemFirst) - shift(before: $0) }
@@ -210,8 +213,11 @@ extension SelfTest {
                 }
             }
         }
-        /// The claps in track `name`, in the transcript's time; and its length there.
-        func heard(_ name: String, offset: TimeInterval) throws -> (claps: [Double], length: Double) {
+        /// Where each pause falls in the transcript's time.
+        let marks = pauses.map { $0.at - min(micFirst, systemFirst) - shift(before: $0.at) }
+        /// The claps in track `name`, in the transcript's time; its length
+        /// there; and whether every channel is silent for `silence` after each pause.
+        func heard(_ name: String, offset: TimeInterval) throws -> (claps: [Double], length: Double, quiet: Bool) {
             let file = try AVAudioFile(forReading: dir.appendingPathComponent(name))
             let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
             try file.read(into: buffer)
@@ -224,7 +230,14 @@ extension SelfTest {
                     i += 1
                 }
             }
-            return (found, Double(file.length) / rate + offset)
+            let quiet = marks.allSatisfy { mark in
+                let from = Int(((mark - offset) * rate).rounded())
+                return (0..<Int(buffer.format.channelCount)).allSatisfy { ch in
+                    // To a millisecond short: a pad's end is cut to the frame.
+                    (from..<from + Int((silence - 0.001) * rate)).allSatisfy { buffer.floatChannelData![ch][$0] == 0 }
+                }
+            }
+            return (found, Double(file.length) / rate + offset, quiet)
         }
 
         let offsets = (mic: micFirst - min(micFirst, systemFirst), system: systemFirst - min(micFirst, systemFirst))
@@ -247,9 +260,12 @@ extension SelfTest {
             let captured = end - min(micFirst, systemFirst) - shift(before: end)
             c.expect([mic.length, system.length].allSatisfy { $0 <= captured && captured - $0 < Double(frames) / rate }, true,
                      "alignment, \(frames)-frame buffers: no pause is in either track")
+            c.expect([mic.quiet, system.quiet], [true, true],
+                     "alignment, \(frames)-frame buffers: both tracks are silent for half a second where each pause falls")
         }
         let at = RecordingSession.position(of: pauses[0].at, trackStarts: [micFirst, systemFirst], fallback: 0)
-        c.expect(at, 10, "alignment: the first pause falls at 10 s, between the first clap and the second")
+        c.expect([at, marks[1]], [10, 20.5],
+                 "alignment: the first pause falls at 10 s, and the second after the silence at the first resume")
     }
 
     /// The watches start over at a resume: half an hour paused is neither
