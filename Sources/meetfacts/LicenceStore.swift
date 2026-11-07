@@ -439,7 +439,8 @@ enum LicenceStore {
         // The anchor moves whether or not a check happens, so a Mac simply
         // switched off for a month still spends that month of grace.
         stored.observe(now)
-        if force || stored.isDueForCheck(now: now) {
+        let checks = force || stored.isDueForCheck(now: now)
+        if checks {
             let client = PolarClient(transport: transport)
             let result = await client.validate(key: stored.key, activationID: stored.activationID)
             stored.apply(result, now: now)
@@ -457,7 +458,10 @@ enum LicenceStore {
         }
         // Only write when something actually moved: a keychain write that does
         // not need to happen is a failure mode that does not need to exist.
-        if stored != before { vault.write(stored) }
+        // The anchor moves on every call, so on its own it is kept only once
+        // it has moved a day — a clock wound back then buys a day at most.
+        let anchorMoved = stored.clockAnchor.timeIntervalSince(before.clockAnchor) > 86_400
+        if stored != before, checks || anchorMoved { vault.write(stored) }
         return Entitlement.resolve(record: stored, trialStarted: trialStarted, now: now)
     }
 

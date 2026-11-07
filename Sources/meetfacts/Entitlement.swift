@@ -231,8 +231,15 @@ extension LicenceRecord {
     /// no longer granting Pro — somebody who has just reconnected after a
     /// month offline, or who has re-bought after a refund, should not have to
     /// wait out the rest of the week to get their app back.
+    ///
+    /// Not every time for a licence that can only come back by Polar changing
+    /// its mind — a refusal confirmed, a key this build does not take: once a
+    /// day is enough, and Activate Again and Check Now ask at once anyway.
     func isDueForCheck(now: Date, every days: Int = PolarConfig.revalidateEveryDays) -> Bool {
-        if !grantsPro(now: now) { return true }
+        if !grantsPro(now: now) {
+            guard !offOnlyForACheck(now: now), let lastCheck else { return true }
+            return Elapsed.days(from: lastCheck, to: max(now, clockAnchor)) >= 1
+        }
         // An unconfirmed refusal still grants Pro, so the rule above would let
         // it sit for a week. The whole point of the confirmation window is that
         // the next launch settles it.

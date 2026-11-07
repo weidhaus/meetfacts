@@ -137,7 +137,37 @@ extension SelfTest {
         backFromCheckout(c)
         theOtherAppsKey(c)
         deactivation(c)
+        quietRefresh(c)
         noUpdateCutoff(c)
+    }
+
+    private func quietRefresh(_ c: Checks) {
+        print("\nrefreshIfDue: no keychain write, and no request, that is not needed")
+        let t0 = SelfTest.r6t0, hour: TimeInterval = 3_600
+        func refresh(_ record: LicenceRecord, at now: Date) -> (writes: Int, asked: [String]) {
+            let vault = StubVault(record)
+            let sent = SentBodies()
+            _ = try? runBlocking {
+                await LicenceStore.refreshIfDue(
+                    transport: LicenceStub(answers: [:], sent: sent), vault: vault, now: now, trialStarted: nil)
+            }
+            return (vault.writes, sent.endpoints)
+        }
+        let good = SelfTest.r6record()
+        c.expect(refresh(good, at: t0 + hour).writes, 0, "a working licence an hour on: the clock alone is not written")
+        c.expect(refresh(good, at: t0 + 2 * SelfTest.r6day).writes, 1, "two days on, the anchor is kept")
+        var revoked = good
+        revoked.apply(.refused(.notFound), now: t0)
+        revoked.apply(.refused(.notFound), now: t0 + 3 * SelfTest.r6day)
+        let refusedAt = t0 + 3 * SelfTest.r6day
+        c.expect(refresh(revoked, at: refusedAt + hour).asked, [],
+                 "a confirmed revocation an hour after its last check: Polar is not asked again")
+        c.expect(refresh(revoked, at: refusedAt + 25 * hour).asked, ["validate"], "a day on, it is")
+        let holdfns = SelfTest.r6state("HoldFn's key").record!
+        c.expect(refresh(holdfns, at: t0 + hour).asked, [], "nor, within the day, for a key this build does not take")
+        let outOfGrace = SelfTest.r6state("offline too long")
+        c.expect(refresh(outOfGrace.record!, at: outOfGrace.now).asked, ["validate"],
+                 "out of grace, every chance is taken, so reconnecting fixes it")
     }
 
     private func keyInTheField(_ c: Checks) {

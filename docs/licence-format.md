@@ -109,10 +109,13 @@ later revocation. The window is measured against this Mac's own clock instead.
    `LicenceMessage.offline` so the cliff is visible before it arrives.
 3. **Re-check at most once every 7 days** (`PolarConfig.revalidateEveryDays`),
    on launch, on a detached task. Never per feature use. The exception is a
-   licence that is already not granting Pro — revoked, or out of grace — which
-   is re-checked at the next opportunity so that reconnecting fixes it. An
-   outstanding refusal is also re-checked every launch, which is what makes the
-   confirmation window cost nothing.
+   licence that is out of grace, which is re-checked at the next opportunity so
+   that reconnecting fixes it. An outstanding refusal is also re-checked every
+   launch, which is what makes the confirmation window cost nothing. A licence
+   that only Polar changing its mind can bring back — a confirmed refusal, a
+   benefit this build does not take — is re-checked at most daily; Activate
+   Again and Check Now ask at once. The keychain is written only when a check
+   ran, or when the clock anchor has moved more than a day.
 4. **Never block the UI.** 10-second timeout, background task, the pane
    renders the cached entitlement immediately.
 5. **No update year.** There is no `lapsed` state and no `mayInstall`: a
