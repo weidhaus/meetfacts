@@ -62,14 +62,16 @@ enum PolarConfig {
 
     // MARK: - Endpoints
 
-    /// Both endpoints are unauthenticated and documented by Polar as safe for
-    /// a public desktop client. No API secret ships in this binary, and none
+    /// All three endpoints are unauthenticated and documented by Polar as safe
+    /// for a public desktop client. No API secret ships in this binary, and none
     /// should ever be added here — anything in this file is readable with
     /// `strings` by anyone who downloads the free build.
     static let activateURL = URL(
         string: "https://api.polar.sh/v1/customer-portal/license-keys/activate")!
     static let validateURL = URL(
         string: "https://api.polar.sh/v1/customer-portal/license-keys/validate")!
+    static let deactivateURL = URL(
+        string: "https://api.polar.sh/v1/customer-portal/license-keys/deactivate")!
 
     // MARK: - Numbers
 
@@ -99,10 +101,6 @@ enum PolarConfig {
     /// every launch while a refusal is outstanding, so this is a ceiling, not a
     /// delay.
     static let refusalConfirmationHours = 48
-
-    /// Updates are included for a year from the licence key's `created_at`,
-    /// computed on this Mac. Not Polar's `expires_at` — see `LicenceRecord`.
-    static let updateYearDays = 365
 
     /// Long enough for a slow hotel network, short enough that nothing waits
     /// on it. Validation never runs on the path to the UI anyway.

@@ -134,6 +134,8 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
     case setAside(LocalModel, String, String)
     case loadFailed(LocalModel, String)
     case downloadFailed(LocalModel, String)
+    /// A download stopped for something the person can fix (`DownloadTrouble`).
+    case cannotDownload(LocalModel, DownloadTrouble)
 
     /// Where the person goes next, in the app or in Terminal.
     static let guide = "Download them in Meetfacts under Settings › Models, or run `meetfacts models guide` for the steps."
@@ -189,6 +191,17 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
         case .downloadFailed(let model, let why):
             return "could not download the \(model.title) from Hugging Face: \(why). "
                 + "Nothing was installed or replaced."
+        case .cannotDownload(_, .offline):
+            return "this Mac is offline. Connect it to the internet, then try again."
+        case .cannotDownload(_, .noAnswer):
+            return "Hugging Face didn’t answer. Try again in a moment."
+        case .cannotDownload(let model, .diskFull):
+            return "there is not enough free space on this Mac for the \(model.title): they need about "
+                + "\(ByteCountFormatter.string(fromByteCount: DownloadTrouble.room(for: model), countStyle: .file)) "
+                + "while they install. Free some up, then try again."
+        case .cannotDownload(let model, .notAllowed):
+            return "Meetfacts isn’t allowed to save the \(model.title) in "
+                + "~/Library/Application Support/Meetfacts. Check that you can write to that folder, then try again."
         }
     }
 }

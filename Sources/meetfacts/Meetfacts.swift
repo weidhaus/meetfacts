@@ -63,13 +63,13 @@ struct Run: ParsableCommand {
         let root = Config.resolveRoot(cliOverride: out)
 
         // Ask Polar whether the stored licence is still good, if it has been
-        // a week. Detached and unawaited: the answer lands in the keychain
-        // and is read on the next launch or the next time the licence pane
-        // opens, so nothing on the way to a working recorder waits on a
-        // network that may not be there. A revocation that arrives mid-run
-        // therefore applies from the next launch, which is deliberate —
-        // taking a recording apart underneath somebody would be worse than
-        // the day's grace inside the thirty we already give.
+        // a week. Detached and unawaited: nothing on the way to a working
+        // recorder waits on a network that may not be there. A check that finds
+        // the licence good again turns Pro on for this run when it lands; one
+        // that finds it refused or out of grace changes nothing until the next
+        // launch, because Pro is held per run (`RunPro`) — taking summaries and
+        // meeting alerts away under a meeting would be worse. That launch says
+        // so once (`LicenceStore.noteProEndedIfNeeded`).
         LicenceStore.refreshInBackground()
 
         // One menu bar, one recorder. Double-clicking the app while the
@@ -86,11 +86,16 @@ struct Run: ParsableCommand {
         // Sparkle relaunches the app through Launch Services after an update,
         // and Finder opens it the same way; neither copy is the one launchd
         // supervises. Give way to the LaunchAgent when there is one.
-        if !Updater.launchedByAgent(ProcessInfo.processInfo.environment), Updater.shouldHandOff(
-            agent: Updater.agentDescription(), pid: getpid(), executable: Bundle.main.executablePath) {
-            FileHandle.standardError.write(Data("handing over to the LaunchAgent \(LoginItem.label)\n".utf8))
-            Updater.handOffToAgent()
-            throw ExitCode(0)
+        if !Updater.launchedByAgent(ProcessInfo.processInfo.environment) {
+            let agent = Updater.agentDescription()
+            if Updater.shouldHandOff(agent: agent, pid: getpid(), executable: Bundle.main.executablePath) {
+                FileHandle.standardError.write(Data("handing over to the LaunchAgent \(LoginItem.label)\n".utf8))
+                // Not booked, this copy carries on rather than leave nothing running.
+                if Updater.handOffToAgent() { throw ExitCode(0) }
+            }
+            // No LaunchAgent: an update's relaunch, or the comeback itself,
+            // got here, and the job booked to open Meetfacts again is not needed.
+            if agent == nil { Updater.cancelComeback() }
         }
 
         // Report and carry on — this comment used to say "not fatal" directly
@@ -114,11 +119,16 @@ struct Run: ParsableCommand {
         // in System Settings › Notifications. Not while the welcome window is
         // still to come: it asks at its own step, where the question makes sense.
         Notifications.prepare(ask: !AppController.onboardingPending())
-        // Checks the feed on its own schedule; Sparkle asks permission before
-        // the first one, so nothing reaches the network unannounced.
+        // Checks the feed once a day without asking first (SUEnableAutomaticChecks):
+        // Sparkle's own question came at the second launch, out of nowhere.
+        // Settings › About turns it off.
         Updater.shared.start()
 
+        RunPro.start(LicenceStore.allowsPro)
         let controller = AppController(rootOverride: out)
+        // Once the notification delegate is in place and macOS has had a
+        // moment to answer: a notice posted before then is dropped.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { LicenceStore.noteProEndedIfNeeded() }
 
         // ^C from a terminal, and SIGTERM from launchd — a logout, a
         // `launchctl kickstart -k` — quit the way the menu does, so a
@@ -606,8 +616,6 @@ final class AppController {
     private var speechDownloading = false
     /// The call apps holding the microphone, as `watchCall` last saw them.
     private var callAppsOnMic: Set<String> = []
-    /// When the trial ends, while that is still to be said (`noteTrialEnd`).
-    private var trialEndsAt: Date?
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
     private var session: RecordingSession? { didSet { libraryRecording() } }
@@ -683,7 +691,6 @@ final class AppController {
         let isRecording = { [weak self] in self?.session != nil || self?.starting == true }
         Updater.shared.isRecording = isRecording
         SessionsWindowController.shared.isRecording = isRecording
-        trialEndsAt = Trial.started()?.addingTimeInterval(Double(Trial.days) * 86_400)
         menuBar.onToggle = { [weak self] in self?.toggle() }
         // The window's Controls › Start/Stop Recording (⌘R): the menu's own
         // path, consent step included.
@@ -728,8 +735,12 @@ final class AppController {
             notifyUser(
                 title: "Meetfacts \(version) is available",
                 body: "Click to install it, or choose “Update to Meetfacts \(version)…” in the Meetfacts menu.",
-                userInfo: [Notifications.linkKey: AppLink.update])
+                id: Updater.availableNotification, userInfo: [Notifications.linkKey: AppLink.update])
         }
+        // Held for a recording: the menu says so, rather than offering an
+        // install that only opens Sparkle's window again.
+        Updater.shared.onPostponed = { [weak self] version in self?.menuBar.setUpdatePostponed(version) }
+        noteLastInstall()
         menuBar.update(recording: false, elapsed: nil)
         health.onChange = { [weak self] in self?.showHealth() }
         // Picking a mic used to wait for the next recording, silently.
@@ -753,9 +764,16 @@ final class AppController {
         // Every orderly quit — the menu, Sparkle, logout — goes through
         // terminate; a crash or a kill does not, which is what the next
         // launch reads.
+        // An update staged for the quit is written down as it goes, for the
+        // next launch to see whether it installed (`UpdateAttempt`).
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.beat(clean: true) } }
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.beat(clean: true)
+                Updater.shared.quitting()
+            }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -795,12 +813,21 @@ final class AppController {
                 Notifications.refresh()
                 self?.health.releaseDeferred()
                 self?.beat(clean: false)
-                self?.noteTrialEnd()
             }
         }
         healthTimer?.tolerance = 6
         // Before the first check, so what that finds waits for the window.
-        OnboardingWindow.shared.showIfNeeded()
+        // Opened from the disk image, it says so before anything else —
+        // before any permission, which would be granted to a copy about to
+        // be thrown away — and sets nothing up to open at login.
+        if AppLocation.isTemporary {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { if AppLocation.warn() { OnboardingWindow.shared.showIfNeeded() } }
+            }
+        } else {
+            OnboardingWindow.shared.showIfNeeded()
+        }
+        menuBar.onFinishSetup = { OnboardingWindow.shared.show() }
         refreshProblem()
         watchSpeechDownload()
 
@@ -905,9 +932,44 @@ final class AppController {
 
     /// The welcome window will open at this launch, and ask about
     /// notifications itself, in context (`Notifications.ask`). The same test
-    /// `OnboardingWindow.showIfNeeded` makes, read before it marks itself seen.
+    /// `OnboardingWindow.showIfNeeded` makes.
     static func onboardingPending() -> Bool {
-        !Config.onboarded() && (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) == nil
+        OnboardingWindow.isNeeded
+    }
+
+    /// An update the last copy began installing (`UpdateAttempt`): said once
+    /// if it did not happen, and kept in the menu with its download until
+    /// clicked, within the day; its notes shown once it did, then forgotten.
+    private func noteLastInstall() {
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        guard var attempt = UpdateAttempt.read() else { return }
+        switch UpdateAttempt.verdict(attempt, runningBuild: build, now: Date()) {
+        case .none:
+            return
+        case .clear:
+            UpdateAttempt.clear()
+        case .whatsNew:
+            UpdateAttempt.clear()
+            // Once the launch has settled.
+            let shown = attempt
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                MainActor.assumeIsolated { WhatsNewWindow.shared.show(shown) }
+            }
+        case .announce:
+            attempt.announced = true
+            attempt.write()
+            menuBar.setUpdateFailed(attempt)
+            FileHandle.standardError.write(Data(
+                "\(Health.stamp()) update: \(attempt.version) did not install — this is still \(build)\n".utf8))
+            // After the notification delegate is in place, as at a crash.
+            let said = attempt
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                notifyUser(
+                    title: said.title, body: said.detail, userInfo: [Notifications.linkKey: UpdateAttempt.link])
+            }
+        case .show:
+            menuBar.setUpdateFailed(attempt)
+        }
     }
 
     /// The welcome window is open. Onboarding.swift keeps its window private,
@@ -1651,50 +1713,6 @@ final class AppController {
         let minutes = max(1, Int((slept / 60).rounded()))
         if slept >= longSleep { return .stopped(minutes: minutes) }
         return slept >= 60 ? .paused(minutes: minutes) : .carryOn
-    }
-
-    /// Once, when the trial has ended with no licence: what stopped, in a
-    /// notification, instead of features going quiet with nothing said. On
-    /// the minute timer, and only once a notification can actually be shown
-    /// — at launch macOS has not said yet, and a dropped one would count as said.
-    private func noteTrialEnd() {
-        guard let end = trialEndsAt, Date() >= end, !Notifications.isBundled || Notifications.isAuthorized
-        else { return }
-        trialEndsAt = nil
-        let said = UserDefaults.standard.bool(forKey: Self.trialEndSaidKey)
-        guard Self.saysTrialEnded(endsAt: end, licensed: LicenceStore.record() != nil, alreadySaid: said, now: Date())
-        else { return }
-        UserDefaults.standard.set(true, forKey: Self.trialEndSaidKey)
-        notifyUser(
-            title: "Meetfacts — Your Pro trial has ended",
-            body: Self.trialEndedBody(ProFeature.allCases.filter { $0.isActive(allowsPro: true) }),
-            userInfo: [Notifications.linkKey: AppLink.licence])
-    }
-
-    nonisolated static let trialEndSaidKey = "trial_end_said"
-
-    /// Whether to say the trial ended: it has, nobody licensed Meetfacts,
-    /// it was not said before — and within a week of it, so a trial that ran
-    /// out long before this version arrived is not announced as news.
-    nonisolated static func saysTrialEnded(endsAt: Date, licensed: Bool, alreadySaid: Bool, now: Date) -> Bool {
-        !licensed && !alreadySaid && now >= endsAt && now.timeIntervalSince(endsAt) < 7 * 86_400
-    }
-
-    /// "Summaries, calendar titles and meeting alerts have stopped." — the
-    /// features that were switched on, by what you would notice missing.
-    nonisolated static func trialEndedBody(_ on: [ProFeature]) -> String {
-        let names = on.compactMap { feature -> String? in
-            switch feature {
-            case .summaries: "summaries"
-            case .calendar: "calendar titles"
-            case .meetingAlerts: "meeting alerts"
-            // Both stop with summaries, which already says so.
-            case .autoSummary, .autoName: nil
-            }
-        }
-        let list = names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last!
-        return list.prefix(1).uppercased() + list.dropFirst()
-            + " have stopped. Recording and transcripts carry on, free; Pro turns the rest back on."
     }
 
     private static func format(_ interval: TimeInterval) -> String {

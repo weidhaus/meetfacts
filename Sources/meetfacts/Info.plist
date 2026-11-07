@@ -9,9 +9,9 @@
 	<key>CFBundleName</key>
 	<string>Meetfacts</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.2.13</string>
+	<string>1.2.14</string>
 	<key>CFBundleVersion</key>
-	<string>23</string>
+	<string>24</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>NSAudioCaptureUsageDescription</key>
@@ -24,6 +24,8 @@
 	<string>Meetfacts records your microphone during meetings so you can transcribe them later. Audio never leaves this Mac.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Meetfacts adds a meeting's action items to your Reminders, if you switch that on. It only writes the items it created and never reads the rest of your reminders.</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
 	<key>SUFeedURL</key>
 	<string>https://updates.meetfacts.com/appcast.xml</string>
 	<key>SUPublicEDKey</key>

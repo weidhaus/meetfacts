@@ -251,7 +251,10 @@ enum Heartbeat {
     static let url = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/meetfacts/heartbeat.json")
 
+    /// Not once Uninstall has removed it: every caller — the minute's beat,
+    /// a quit — would put it back.
     static func write(_ beat: Beat, to url: URL = url) {
+        guard !Uninstall.done else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         do {

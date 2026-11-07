@@ -60,7 +60,10 @@ extension LicenceStore {
     /// Every feature shares one gate on purpose. A per-feature entitlement is
     /// a licence format change and a support burden, for a distinction nobody
     /// buying a $39 app is asking for.
-    static var allowsPro: Bool { LicenceCache.shared.entitlement().allowsPro }
+    ///
+    /// Pro this run holds, or Pro the licence grants now: a trial or licence
+    /// that ends mid-run leaves Pro on until the next launch (`RunPro`).
+    static var allowsPro: Bool { RunPro.latched || LicenceCache.shared.entitlement().allowsPro }
 }
 
 /// The stored licence and trial start behind `allowsPro`, kept between asks.
@@ -139,5 +142,47 @@ extension ProFeature {
         case .meetingAlerts: Config.meetingRemindersEnabled()
         }
         return on && allowsPro()
+    }
+}
+
+/// Pro as this run holds it: set at launch and whenever a licence turns Pro
+/// on, never off mid-run. A trial that ends or a licence refunded while
+/// Meetfacts runs does not take summaries and meeting alerts away under a
+/// meeting; the next launch does, and says so (`LicenceStore.noteProEndedIfNeeded`).
+///
+/// Only the menu-bar app starts a run. Every other process — the CLI,
+/// `selftest` — reads the licence as it stands, and writes nothing here.
+enum RunPro {
+    /// Nil until `start`: no run in this process.
+    private static let state = Mutex<Bool?>(nil)
+
+    /// Nil ends the run again: a check's, which starts one of its own.
+    static func start(_ pro: Bool?) { state.withLock { $0 = pro } }
+
+    static var latched: Bool { state.withLock { $0 ?? false } }
+
+    /// Whether this process is the menu-bar app's run.
+    static var isRun: Bool { state.withLock { $0 != nil } }
+
+    /// Pro granted mid-run — a key activated, a re-check that found the
+    /// licence good again: on from now, with no restart. Remembered as a run
+    /// with Pro, so a licence gone by the next launch is announced there —
+    /// every time, not only when Pro was off: Remove remembers no Pro
+    /// (`forget`) while the run keeps it, and a key activated after that
+    /// must be remembered again.
+    static func turnOn(_ granted: Bool, _ defaults: UserDefaults = .standard) {
+        guard granted, state.withLock({ was in
+            guard was != nil else { return false }
+            was = true
+            return true
+        }) else { return }
+        defaults.set(true, forKey: ProEnded.ranWithPro)
+    }
+
+    /// The licence was removed on purpose: the next launch without Pro has
+    /// nothing to announce.
+    static func forget(_ defaults: UserDefaults = .standard) {
+        guard isRun else { return }
+        defaults.set(false, forKey: ProEnded.ranWithPro)
     }
 }

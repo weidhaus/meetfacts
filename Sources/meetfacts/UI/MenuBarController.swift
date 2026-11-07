@@ -41,7 +41,23 @@ final class MenuBarController: NSObject {
     /// symptom is silence — which is indistinguishable from meetfacts not having
     /// anything to say.
     private let notificationsItem: NSMenuItem
+    /// Check for Updates…, the update a check found, or the one held back
+    /// for the recording (`showUpdateItem`). Always there: an update is news,
+    /// and checking is what people look for in this menu.
     private let updateItem: NSMenuItem
+    private var availableVersion: String?
+    private var postponedVersion: String?
+    /// The welcome window was closed before its end (`OnboardingWindow.isNeeded`).
+    private let setupItem = NSMenuItem(
+        title: "Finish Setting Up Meetfacts…", action: #selector(MenuBarController.setupClicked), keyEquivalent: "")
+    /// Finish Setting Up Meetfacts…: the welcome window again, where it was
+    /// left. Set by the app; nil keeps the item hidden.
+    var onFinishSetup: (() -> Void)?
+    /// An update the last copy began installing and this one is not
+    /// (`UpdateAttempt`): a row with its download, until it is clicked.
+    private let failedUpdateItem = NSMenuItem(
+        title: "", action: #selector(MenuBarController.takeFailedUpdate), keyEquivalent: "")
+    private var failedUpdate: UpdateAttempt?
     /// Every active problem, one row each, straight under the state line:
     /// what is wrong as the title, what to do as the subtitle, and clicking
     /// it opens the fix (`open(link:)`). A failing startup check used to exit
@@ -148,6 +164,10 @@ final class MenuBarController: NSObject {
         alertsSeparator.isHidden = true
         menu.addItem(alertsSeparator)
 
+        setupItem.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
+        setupItem.isHidden = true
+        menu.addItem(setupItem)
+
         notificationsItem = NSMenuItem(
             title: "Notifications are off",
             action: #selector(openNotificationSettings),
@@ -161,6 +181,10 @@ final class MenuBarController: NSObject {
         licenceHint = NSMenuItem(title: "", action: #selector(licenceHintClicked), keyEquivalent: "")
         licenceHint.isHidden = true
         menu.addItem(licenceHint)
+
+        failedUpdateItem.image = Self.warningImage(.warning)
+        failedUpdateItem.isHidden = true
+        menu.addItem(failedUpdateItem)
 
         menu.addItem(.separator())
 
@@ -177,11 +201,10 @@ final class MenuBarController: NSObject {
         )
 
         updateItem = NSMenuItem(
-            title: "",
+            title: "Check for Updates…",
             action: #selector(checkForUpdatesClicked),
             keyEquivalent: ""
         )
-        updateItem.isHidden = true
 
         // Every stored property is set; the items below take `self` as their
         // target and delegate, which is only legal after super.init.
@@ -260,7 +283,8 @@ final class MenuBarController: NSObject {
 
         for item in [
             toggleItem, calendarItem, notificationsItem, retryItem, keepRecordingItem, updateItem, sessions, settings,
-            quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove, licenceHint,
+            quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove, licenceHint, setupItem,
+            failedUpdateItem,
         ] {
             item.target = self
         }
@@ -544,6 +568,7 @@ final class MenuBarController: NSObject {
         case AppLink.models?: SessionsWindowController.shared.show(settings: true, tab: .models)
         case AppLink.licence?: SessionsWindowController.shared.show(settings: true, tab: .licence)
         case AppLink.update?: Updater.shared.checkForUpdates()
+        case UpdateAttempt.link?: takeFailedUpdate()
         case AppLink.menu?, AppLink.microphone?, AppLink.soundCheck?: statusItem?.button?.performClick(nil)
         case let string?: if let url = URL(string: string) { NSWorkspace.shared.open(url) }
         }
@@ -552,6 +577,7 @@ final class MenuBarController: NSObject {
     /// The alerts' section shows while any of its rows does.
     private func showAlertsSection() {
         alertsSeparator.isHidden = problemItems.isEmpty && notificationsItem.isHidden && licenceHint.isHidden
+            && setupItem.isHidden && failedUpdateItem.isHidden
     }
 
     /// Visible titles of every section, in `menu` or any submenu, whose
@@ -607,8 +633,64 @@ final class MenuBarController: NSObject {
     /// Show that an update is waiting. The menu is where it stays visible —
     /// a notification is a moment, this is a state.
     func setUpdateAvailable(_ version: String) {
-        updateItem.title = "Update to Meetfacts \(version)…"
-        updateItem.isHidden = false
+        availableVersion = version
+        showUpdateItem()
+    }
+
+    /// An update ready to install, held back while this recording runs; nil
+    /// once it goes ahead (`Updater.postpone`).
+    func setUpdatePostponed(_ version: String?) {
+        postponedVersion = version
+        showUpdateItem()
+    }
+
+    /// A statement while it waits, not a button: clicking it could only open
+    /// Sparkle's window on an install that is already decided.
+    private func showUpdateItem() {
+        if let postponedVersion {
+            updateItem.title = Self.postponedTitle(postponedVersion)
+            updateItem.isEnabled = false
+        } else {
+            updateItem.title = availableVersion.map { "Update to Meetfacts \($0)…" } ?? "Check for Updates…"
+            updateItem.isEnabled = true
+        }
+    }
+
+    nonisolated static func postponedTitle(_ version: String) -> String {
+        version.isEmpty
+            ? "The update installs when this recording stops" : "Meetfacts \(version) installs when this recording stops"
+    }
+
+    /// The last copy began installing an update that this one is not
+    /// (`UpdateAttempt.verdict`). The row stays until it is clicked.
+    func setUpdateFailed(_ attempt: UpdateAttempt?) {
+        failedUpdate = attempt
+        failedUpdateItem.isHidden = attempt == nil
+        failedUpdateItem.title = attempt?.title ?? ""
+        failedUpdateItem.subtitle = attempt?.detail
+        showAlertsSection()
+    }
+
+    /// The failed update's download, from its row or its notification: only
+    /// an https file from the appcast, else Sparkle's own check. Gone once
+    /// taken: the download is in hand, and the next check offers the update
+    /// again in any case.
+    @objc func takeFailedUpdate() {
+        if let url = (failedUpdate ?? UpdateAttempt.read())?.safeDownload {
+            NSWorkspace.shared.open(url)
+        } else {
+            Updater.shared.checkForUpdates()
+        }
+        UpdateAttempt.clear()
+        setUpdateFailed(nil)
+    }
+
+    @objc private func setupClicked() { onFinishSetup?() }
+
+    /// Shown while the welcome window is unfinished and not on screen.
+    private func refreshSetupItem() {
+        setupItem.isHidden = onFinishSetup == nil || OnboardingWindow.shared.isOpen || !OnboardingWindow.isNeeded
+        showAlertsSection()
     }
 
     @objc private func enableCalendarClicked() {
@@ -719,6 +801,7 @@ extension MenuBarController: NSMenuDelegate {
         }
         guard menu === self.menu else { return }
         onMenuOpen?()
+        refreshSetupItem()
         startLiveMeter()
         rebuildAudioMenus()
         refreshVoiceNotes()
@@ -760,12 +843,13 @@ extension MenuBarController: NSMenuDelegate {
     /// when it can have gone stale. Either opens Settings › Licence.
     private func refreshLicenceHint() {
         let (record, trialStarted) = LicenceCache.shared.stored()
-        let trial = Self.trialHint(Entitlement.resolve(record: record, trialStarted: trialStarted, now: Date()))
-        if let offline = LicenceStore.offlineWarning(for: record) {
-            showLicenceHint(offline, trial: false)
-        } else {
-            showLicenceHint(trial, trial: true)
-        }
+        show(LicenceStore.menuRow(record: record, trialStarted: trialStarted))
+    }
+
+    /// The licence row, or none for nil.
+    func show(_ row: LicenceMenuRow?) {
+        showLicenceHint(row?.title, trial: row?.trial ?? false)
+        licenceHint.subtitle = row?.detail
     }
 
     /// The licence hint's row, or none for nil. A trial running out is
@@ -777,15 +861,7 @@ extension MenuBarController: NSMenuDelegate {
         licenceHint.image = trial
             ? NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Trial")
             : Self.warningImage(.warning)
-        licenceHint.subtitle = trial ? "Then summaries, meeting alerts and calendar titles stop. Recording and transcripts stay free." : nil
         showAlertsSection()
-    }
-
-    /// The menu's line in the trial's last three days, nil before them; a
-    /// trial that has ended, or a licence, says nothing here.
-    nonisolated static func trialHint(_ entitlement: Entitlement) -> String? {
-        guard case .trial(let left) = entitlement, left <= 3 else { return nil }
-        return left == 1 ? "Trial ends within a day" : "Trial ends in \(left) days"
     }
 
     func rebuildAudioMenus() {
