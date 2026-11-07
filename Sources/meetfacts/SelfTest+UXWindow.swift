@@ -1198,6 +1198,7 @@ extension SelfTest {
         libraryMemo(c)
         try folderReloads(c)
         openingSelection(c)
+        scanLanding(c)
         try durationGuards(c)
         inviteNames(c)
     }
@@ -1350,6 +1351,7 @@ extension SelfTest {
             let model = SessionsModel(licence: { licence.pro })
             model.activityLookup = { nil }
             model.reload()
+            settle(model)
             seen.ids.append(model.sessions.map(\.id))
             let start = model.reloads
             // Renamed here: that folder only.
@@ -1389,6 +1391,13 @@ extension SelfTest {
             "activity change: transcription switched off, and a licence activated, are read with it")
     }
 
+    /// Wait for the full read under way: it reads off the main thread, and
+    /// lands on it.
+    @MainActor private func settle(_ model: SessionsModel) {
+        let deadline = Date().addingTimeInterval(10)
+        while model.scanning, Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    }
+
     /// Two sessions as the library lists them: the older one never
     /// transcribed, so it needs attention.
     private func twoSessions() -> (older: Session, newer: Session) {
@@ -1423,6 +1432,43 @@ extension SelfTest {
         }
         c.expect(selected, [["2026.11.01-0900"], ["2026.11.01-0900"]],
             "selection on opening: the first match of a search, the first that needs attention — not the newest")
+    }
+
+    /// Review of round 5: full reads land in order, never over a change
+    /// made here.
+    private func scanLanding(_ c: Checks) {
+        let (older, newer) = twoSessions()
+        struct Seen: Sendable { var ids: [[String]] = []; var flags: [Bool] = [] }
+        let seen: Seen = MainActor.assumeIsolated {
+            var seen = Seen()
+            let model = SessionsModel(licence: { false })
+            model.activityLookup = { nil }
+            seen.flags.append(model.listed)
+            // Refresh twice: the first read finishes last.
+            let first = model.startScan(), second = model.startScan()
+            model.land([older, newer], from: second)
+            seen.ids.append(model.sessions.map(\.id))
+            model.land([older], from: first)
+            seen.ids.append(model.sessions.map(\.id))
+            seen.flags += [model.listed, model.scanning]
+            // A session trashed here while a read was under way: that read
+            // is not shown, and another begins.
+            let third = model.startScan()
+            model.sessions.removeAll { $0.id == older.id }
+            model.land([older, newer], from: third)
+            seen.ids.append(model.sessions.map(\.id))
+            seen.flags.append(model.scanning)
+            // That read: of the run's own, empty, recordings folder.
+            settle(model)
+            return seen
+        }
+        c.expect(seen.flags.first, false, "scan: before the first read lands the library is not called empty")
+        c.expect(seen.ids.first, ["2026.11.01-0900", "2026.11.02-0900"], "scan: the latest read lands")
+        c.expect(seen.ids.dropFirst().first, ["2026.11.01-0900", "2026.11.02-0900"],
+            "scan: an earlier read finishing after it is dropped")
+        c.expect(Array(seen.flags[1...2]), [true, false], "scan: then the list is read, and nothing is under way")
+        c.expect(seen.ids.last, ["2026.11.02-0900"], "scan: a read begun before a trash here does not bring it back")
+        c.expect(seen.flags.last, true, "scan: and the folder is read again")
     }
 
     /// Items 8 and 9: a length no recording has never reaches `Int()`.

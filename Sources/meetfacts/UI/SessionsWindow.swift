@@ -111,8 +111,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// Open the window on one session, by its folder name — a notification's
     /// default action lands here.
     func show(session: String) {
-        show()
-        model.reveal(session)
+        open { $0.reveal(session) }
     }
 
     /// Open the window, or with `settings` the Settings window at `tab`.
@@ -122,10 +121,18 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
             self.settings.show(tab)
             return
         }
-        // Sessions are written by the daemon while this window sits closed,
-        // and a stale list is worse than none.
-        model.reload()
-        model.selectFirstIfNone()
+        open()
+    }
+
+    /// Sessions are written by the daemon while this window sits closed,
+    /// and a stale list is worse than none: read again, then `select` and,
+    /// failing that, the top of the list. The window opens at once, on the
+    /// list it last showed.
+    private func open(select: @escaping @MainActor (SessionsModel) -> Void = { _ in }) {
+        model.reload { [model] in
+            select(model)
+            model.selectFirstIfNone()
+        }
         present(window ?? makeWindow())
     }
 
@@ -619,7 +626,12 @@ final class LineEditingKeys: NSObject, NSMenuDelegate {
 @MainActor
 @Observable
 final class SessionsModel {
-    var sessions: [Session] = [] { didSet { libraryInputs &+= 1 } }
+    var sessions: [Session] = [] {
+        didSet {
+            libraryInputs &+= 1
+            edits &+= 1
+        }
+    }
     /// A set, not one id: the list supports shift- and command-click so a
     /// run of old sessions can be cleared in one go.
     var selection: Set<Session.ID> = []
@@ -678,6 +690,10 @@ final class SessionsModel {
     private(set) var activities: [Session.ID: SessionActivity] = [:] { didSet { libraryInputs &+= 1 } }
     /// Counts re-reads, so a pane showing "no transcript yet" can look again.
     private(set) var reloads = 0
+    /// The sessions have been read at least once. Until then an empty list
+    /// is not an empty library, and the window says nothing rather than
+    /// offer to start the first recording.
+    private(set) var listed = false
     /// Read with the sessions, for the rows' marks: whether the speech
     /// model is installed, and whether transcription is on at all.
     private(set) var modelsReady = true
@@ -711,6 +727,13 @@ final class SessionsModel {
     /// doing with a session change: the other inputs of `library` are
     /// compared directly.
     @ObservationIgnored private var libraryInputs = 0
+    /// Full reads started, the last one shown, and the changes to the list
+    /// made here or held back for a read under way (`land`).
+    @ObservationIgnored private var scans = 0
+    @ObservationIgnored private var landed = 0
+    @ObservationIgnored private var edits = 0
+    /// What waits for the read under way: the selection, when the window opens.
+    @ObservationIgnored private var afterScan: [@MainActor () -> Void] = []
     @ObservationIgnored private var memo: (key: LibraryKey, value: Library)?
     /// How many times `library` has been worked out, for the selftest.
     @ObservationIgnored private(set) var libraryBuilds = 0
@@ -736,6 +759,12 @@ final class SessionsModel {
         let message: String
     }
 
+    /// One full read: which, and the list's edits when it began.
+    struct Scan {
+        let number: Int
+        let edits: Int
+    }
+
     /// `licence` given only by the selftest, which must not read the keychain.
     init(licence: @escaping @MainActor () -> Bool = { LicenceStore.allowsPro }) {
         self.licence = licence
@@ -757,13 +786,20 @@ final class SessionsModel {
     /// Every session folder read again: opening the window, Refresh, and
     /// a change of recordings folder. Other processes add and remove
     /// folders, and only a full read sees that.
-    func reload() {
-        reloads += 1
+    ///
+    /// Off the main thread: a thousand folders on a NAS took seconds, and
+    /// the window — opening, coming back from the Dock — waited for them.
+    /// The list on screen stays until the new one lands; `then` runs once
+    /// it has, so a selection made on opening is made against it.
+    func reload(then: (@MainActor () -> Void)? = nil) {
         refreshFlags()
-        let read = SessionStore.list()
-        if read != sessions { sessions = read }
-        forgetGone()
-        refreshActivities()
+        if let then { afterScan.append(then) }
+        let scan = startScan()
+        let root = Config.resolveRoot(cliOverride: nil)
+        Task { [weak self] in
+            let read = await Task.detached(priority: .userInitiated) { SessionStore.list(root: root) }.value
+            self?.land(read, from: scan)
+        }
     }
 
     /// What the rows' marks, the Needs Attention count and the summary read
@@ -781,6 +817,32 @@ final class SessionsModel {
         if on != transcriptionOn { transcriptionOn = on }
         let pro = licence()
         if pro != allowsPro { allowsPro = pro }
+    }
+
+    /// A full read is under way, and its list not shown yet.
+    var scanning: Bool { landed != scans }
+
+    /// Number a full read before it starts; only the latest one lands.
+    func startScan() -> Scan {
+        scans += 1
+        return Scan(number: scans, edits: edits)
+    }
+
+    /// A full read finished. Dropped when a later one has begun. Read again
+    /// when the list was changed here meanwhile — a rename, a trash, an
+    /// activity change — since this read may predate it and would undo it.
+    func land(_ read: [Session], from scan: Scan) {
+        guard scan.number == scans else { return }
+        guard scan.edits == edits else { return reload() }
+        landed = scan.number
+        if read != sessions { sessions = read }
+        if !listed { listed = true }
+        reloads += 1
+        forgetGone()
+        refreshActivities()
+        let waiting = afterScan
+        afterScan = []
+        for then in waiting { then() }
     }
 
     /// One session read again, after an edit made here: a rename, a
@@ -804,6 +866,14 @@ final class SessionsModel {
         // An engine, a model or a licence changed in Settings changes the
         // marks too.
         refreshFlags()
+        // A full read under way may have read the folders before this
+        // change: it reads again when it lands (`land`), rather than every
+        // folder being read here, on the main thread, against a list that
+        // is not there yet.
+        guard !scanning else {
+            edits &+= 1
+            return refreshActivities()
+        }
         let before = activities
         refreshActivities()
         var changed = Set(before.keys).union(activities.keys).filter { before[$0] != activities[$0] }
@@ -1148,8 +1218,8 @@ struct SessionsView: View {
                 model.pane = .summary
             }
         }
-        // The controller selects before the window opens; this is for a
-        // window opened any other way.
+        // The controller selects once the list it opened on is read; this
+        // is for a window opened any other way.
         .onAppear { model.selectFirstIfNone() }
         // Filtered down: a selection the list no longer shows gives way to
         // the first one it does, as a search does.
@@ -1251,6 +1321,12 @@ private struct DetailColumn: View {
                     model.requestTrash(model.library.ordered.filter { model.selection.contains($0.id) })
                 }
             }
+        } else if model.sessions.isEmpty && !model.listed {
+            // The first read, still under way: quiet, never "No Recordings".
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel("Reading the recordings")
         } else if model.sessions.isEmpty {
             emptyLibrary
         } else {
