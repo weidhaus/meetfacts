@@ -18,6 +18,7 @@ extension SelfTest {
         roundTwo(c)
         try roundThree(c)
         roundFour(c)
+        try roundFive(c)
     }
 
     /// UX round 2, window half: the pure parts of each item.
@@ -1189,5 +1190,59 @@ extension SelfTest {
         c.expect(during, true, "download done: installed while still downloading, so no Needs speech model between")
         c.expect(after, false, "and then not downloading")
         c.expect(failed, nil, "a cancelled one tells nobody it is in")
+    }
+
+    // MARK: - Round 5
+
+    /// UX round 5 (speed, and regressions), window half: the pure parts.
+    private func roundFive(_ c: Checks) throws {
+        print("\nUX · window, round 5")
+        searchFolding(c)
+    }
+
+    /// Item 2: one fold for the counts and the highlights. The cases where
+    /// `lowercased()` and Foundation's case-insensitive search disagree — ß
+    /// and İ — plus Umlauts and accents, composed and not.
+    private func searchFolding(_ c: Checks) {
+        /// The count the window used to give, by Foundation's own search.
+        func foundation(_ needle: String, _ text: String) -> Int {
+            var found = 0
+            var index = text.startIndex
+            while let match = text.range(of: needle, options: .caseInsensitive, range: index..<text.endIndex) {
+                found += 1
+                index = match.upperBound
+            }
+            return found
+        }
+        let decomposed = "Cafe\u{301} am Eck"
+        let cases: [(text: String, needle: String, count: Int, marked: [String], what: String)] = [
+            ("Die Straße, die STRASSE", "strasse", 2, ["Straße", "STRASSE"], "ß is ss, as Foundation folds it"),
+            ("Die Straße", "STRASSE", 1, ["Straße"], "and capitals find it"),
+            ("STRASSE", "straße", 1, ["STRASSE"], "ß in the search finds SS"),
+            ("İstanbul", "İSTANBUL", 1, ["İstanbul"], "İ finds itself"),
+            ("İstanbul", "istanbul", 0, [], "İ is i and a dot, so plain i does not, as before"),
+            ("MÜLLER und Müller", "müller", 2, ["MÜLLER", "Müller"], "Umlauts fold with case"),
+            ("Müller", "muller", 0, [], "but an Umlaut is not its bare letter"),
+            ("CAFÉ", "café", 1, ["CAFÉ"], "accented capitals"),
+            (decomposed, "café", 1, ["Cafe\u{301}"], "e and an accent is the é typed"),
+            ("café", "cafe\u{301}", 1, ["café"], "and the other way round"),
+            ("ΣΟΦΟΣ σοφός", "σοφοσ", 1, ["ΣΟΦΟΣ"], "final sigma is sigma"),
+            ("budget Budget BUDGET", "budget", 3, ["budget", "Budget", "BUDGET"], "plain ASCII"),
+            ("aaaa", "aa", 2, ["aa", "aa"], "matches do not overlap"),
+        ]
+        for item in cases {
+            let ranges = SessionStore.ranges(of: item.needle, in: item.text)
+            let counted = SessionStore.occurrences(of: item.needle, in: item.text)
+            let bytes = SessionStore.count(
+                folded: Array(SessionStore.searchFolded(item.needle).utf8),
+                in: Array(SessionStore.searchFolded(item.text).utf8))
+            c.expect(counted, item.count, "search fold: \(item.what)")
+            c.expect([ranges.count, bytes], [counted, counted], "search fold: highlights and the sidebar count agree (\(item.what))")
+            c.expect(ranges.map { String(item.text[$0]) }, item.marked, "search fold: marks the characters matched (\(item.what))")
+            c.expect(counted, foundation(item.needle, item.text), "search fold: the same answer Foundation's search gave (\(item.what))")
+        }
+        // A match that ends inside ß's "ss" marks the whole ß.
+        let partial = SessionStore.ranges(of: "ras", in: "Straße")
+        c.expect(partial.map { String("Straße"[$0]) }, ["raß"], "search fold: half of ß marks all of it")
     }
 }

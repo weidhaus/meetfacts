@@ -635,25 +635,84 @@ enum SessionStore {
         }
     }
 
+    /// Text as search compares it: case folded as Foundation's
+    /// case-insensitive search folds (ß is ss, ﬁ is fi, ς is σ, İ is i and a
+    /// dot), then composed, so an é written as e and an accent is the é
+    /// typed. Accents still count: Müller is not Muller.
+    ///
+    /// The one fold for the sidebar's counts, the transcript's matches and
+    /// the highlights. `lowercased()` and `.caseInsensitive` disagree about
+    /// ß and İ, and two folds would count matches nobody can see.
+    nonisolated static func searchFolded(_ text: some StringProtocol) -> String {
+        text.folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping
+    }
+
+    /// Non-overlapping occurrences of `needle` in `haystack`, both already
+    /// `searchFolded`, as UTF-8 bytes: a byte search, which over a thousand
+    /// transcripts is a hundred times faster than comparing as strings.
+    nonisolated static func count(folded needle: [UInt8], in haystack: [UInt8]) -> Int {
+        var found = 0
+        eachMatch(of: needle, in: haystack) { _ in found += 1 }
+        return found
+    }
+
+    /// Where each of those matches starts, in bytes. One loop for counting
+    /// and marking, so the two cannot find different things.
+    nonisolated static func eachMatch(of needle: [UInt8], in haystack: [UInt8], _ body: (Int) -> Void) {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return }
+        haystack.withUnsafeBytes { hay in
+            needle.withUnsafeBytes { pin in
+                var offset = 0
+                while let hit = memmem(hay.baseAddress! + offset, hay.count - offset, pin.baseAddress!, pin.count) {
+                    let start = hay.baseAddress!.distance(to: hit)
+                    body(start)
+                    offset = start + pin.count
+                }
+            }
+        }
+    }
+
     /// Every case-insensitive match, in order. Non-overlapping: the search
     /// after a hit resumes past it, so "aa" in "aaaa" is two matches rather
     /// than three, which is what a reader counting them would say.
+    ///
+    /// Folded a character at a time, remembering where each folded byte
+    /// came from, so a match is marked on the characters it covers: one
+    /// that ends halfway through ß's "ss" marks the whole ß.
     static func ranges(of needle: String, in haystack: String) -> [Range<String.Index>] {
-        guard !needle.isEmpty else { return [] }
-        var found: [Range<String.Index>] = []
+        let pin = Array(searchFolded(needle).utf8)
+        guard !pin.isEmpty else { return [] }
+        var folded: [UInt8] = []
+        var from: [Range<String.Index>] = []
+        var owner: [Int] = []
         var index = haystack.startIndex
-        while let match = haystack.range(
-            of: needle, options: .caseInsensitive, range: index..<haystack.endIndex)
-        {
-            found.append(match)
-            index = match.upperBound
+        while index < haystack.endIndex {
+            let next = haystack.index(after: index)
+            let character = haystack[index..<next]
+            if character.utf8.count == 1, let byte = character.utf8.first {
+                // ASCII, which is most of any transcript: the fold is the
+                // lower case, and asking Foundation per letter is slow.
+                folded.append((65...90).contains(byte) ? byte + 32 : byte)
+                owner.append(from.count)
+            } else {
+                let bytes = searchFolded(character).utf8
+                folded.append(contentsOf: bytes)
+                owner.append(contentsOf: repeatElement(from.count, count: bytes.count))
+            }
+            from.append(index..<next)
+            index = next
+        }
+        var found: [Range<String.Index>] = []
+        eachMatch(of: pin, in: folded) { start in
+            found.append(from[owner[start]].lowerBound..<from[owner[start + pin.count - 1]].upperBound)
         }
         return found
     }
 
-    /// Case-insensitive occurrence count, for search results.
+    /// Case-insensitive occurrence count, for search results. The same
+    /// count `ranges` marks, by the same fold.
     static func occurrences(of needle: String, in haystack: String) -> Int {
-        ranges(of: needle, in: haystack).count
+        count(folded: Array(searchFolded(needle).utf8), in: Array(searchFolded(haystack).utf8))
     }
 
     /// The same text with every match marked, for display: filled, and
