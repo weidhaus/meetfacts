@@ -1096,6 +1096,11 @@ extension SelfTest {
         c.expect(PlayerBar.step, 15, "the scrubber steps 15 s, as the skip buttons do")
         c.expect(PlayerBar.position(18, of: 60), "0:18 of 1:00", "and says where, out of how long")
         c.expect(PlayerBar.position(3723, of: 5400), "1:02:03 of 1:30:00", "over an hour too")
+        // SwiftUI traps here, taking the run down, if the step outgrows the range.
+        for upper in [0.01, 1, 14.9, 15, 3600] {
+            _ = Slider(value: .constant(0), in: 0...upper, step: PlayerBar.voiceOverStep(upTo: upper))
+        }
+        c.expect(PlayerBar.voiceOverStep(upTo: 0.01), 0.01, "a recording shorter than a step builds its slider")
     }
 
     /// Item 9: 22, 26 and 30 pt, their natural lines measured, and the turn
