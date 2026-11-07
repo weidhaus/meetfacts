@@ -316,7 +316,7 @@ enum SessionStore {
             if let s = meta["started"] as? String {
                 started = isoDates.date(from: s)
             }
-            duration = meta["duration_seconds"] as? TimeInterval
+            duration = recordedLength(meta["duration_seconds"])
         }
 
         let hasTranscript = exists("transcript.json")
@@ -343,6 +343,14 @@ enum SessionStore {
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }()
+
+    /// meta.json's length, if it could be one: finite, not negative, and
+    /// under about thirty years. A damaged or hand-edited file said 1e20,
+    /// and turning that into a whole number of seconds crashed the library.
+    static func recordedLength(_ value: Any?) -> TimeInterval? {
+        guard let seconds = value as? Double, seconds.isFinite, (0..<1e9).contains(seconds) else { return nil }
+        return seconds
+    }
 
     /// True for a transcript.json with no words in it. Listing reads no
     /// transcripts, so only a small file is opened: an empty one is a few

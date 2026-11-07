@@ -3981,8 +3981,10 @@ extension Empty where Actions == EmptyView {
 /// Internal rather than file-private: the player strip formats the same
 /// clock, and two copies of it would drift apart.
 enum Format {
+    /// Safe for any Double: NaN, infinite and negative are 0s, and anything
+    /// past a billion seconds is capped there rather than trapping in `Int()`.
     static func duration(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds)
+        let total = seconds.isFinite ? Int(min(max(seconds, 0), 1e9)) : 0
         let h = total / 3600, m = (total % 3600) / 60
         if h > 0 { return "\(h)h \(m)m" }
         if m > 0 { return "\(m)m" }

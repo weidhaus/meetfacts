@@ -1200,6 +1200,7 @@ extension SelfTest {
         searchFolding(c)
         libraryMemo(c)
         try folderReloads(c)
+        try durationGuards(c)
     }
 
     /// Item 2: one fold for the counts and the highlights. The cases where
@@ -1352,5 +1353,29 @@ extension SelfTest {
         c.expect(seen.names.last ?? nil, nil, "activity change: a folder that did not change is not read again")
         c.expect(seen.reloads, [1, 2], "each counts as a re-read, so a waiting pane looks again")
         c.expect(seen.ids.last, [], "activity change: a selection that is gone is let go")
+    }
+
+    /// Items 8 and 9: a length no recording has never reaches `Int()`.
+    private func durationGuards(_ c: Checks) throws {
+        c.expect(SessionStore.recordedLength(1e20), nil, "duration: 1e20 seconds is refused")
+        c.expect(SessionStore.recordedLength(Double.infinity), nil, "duration: infinity is refused")
+        c.expect(SessionStore.recordedLength(Double.nan), nil, "duration: NaN is refused")
+        c.expect(SessionStore.recordedLength(-1.0), nil, "duration: negative is refused")
+        c.expect(SessionStore.recordedLength(NSNumber(value: 3600)), 3600, "duration: whole seconds from JSON")
+        c.expect(SessionStore.recordedLength("3600"), nil, "duration: not a number")
+        c.expect(Format.duration(.infinity), "0s", "format: infinity is 0s, not a crash")
+        c.expect(Format.duration(.nan), "0s", "format: NaN")
+        c.expect(Format.duration(-5), "0s", "format: negative")
+        c.expect(Format.duration(1e20), "277777h 46m", "format: past a billion seconds is capped")
+        c.expect(Format.duration(3725), "1h 2m", "format: an hour and two minutes")
+
+        let dir = try scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data(#"{"started": "2026-11-05T08:00:00Z", "duration_seconds": 1e20}"#.utf8)
+            .write(to: dir.appendingPathComponent("meta.json"))
+        let session = SessionStore.load(dir: dir)
+        c.expect(session.duration, nil, "meta.json with 1e20: no duration")
+        c.expect(session.started != nil, true, "and the rest of it still read")
+        c.expect(session.rowSubtitle(activity: .idle, mark: .notTranscribed), "Not transcribed", "and the row says what it can")
     }
 }
