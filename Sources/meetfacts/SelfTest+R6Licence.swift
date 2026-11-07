@@ -448,6 +448,20 @@ extension SelfTest {
         let fixed = SelfTest.r6state("offline too long")
         c.expect(ProEnded.atLaunch(hadPro: true, runsPro: true, record: fixed.record, trialStarted: start, now: fixed.now),
                  nil, "the launch's re-check put the licence right and Pro on: nothing to say")
+
+        // The bit is kept only once the notice is said: macOS still
+        // undecided about notifications would drop it.
+        var bit: Bool? = true
+        func launch(undecided: Bool) -> String? {
+            let notice = ProEnded.atLaunch(hadPro: bit, runsPro: false, record: nil, trialStarted: start, now: ended)
+            guard ProEnded.remembers(notice, undecided: undecided) else { return "unsaid" }
+            bit = false
+            return notice?.title
+        }
+        c.expect([launch(undecided: true), launch(undecided: true), launch(undecided: false), launch(undecided: false)],
+                 ["unsaid", "unsaid", "Your Meetfacts Pro trial has ended", nil],
+                 "macOS not yet answered: the notice is kept for a launch that can post it, then said once")
+        c.expect(ProEnded.remembers(nil, undecided: true), true, "nothing to say is remembered whatever macOS says")
     }
 
     private func proForThisRun(_ c: Checks) {

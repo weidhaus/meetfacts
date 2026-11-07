@@ -619,9 +619,10 @@ extension LicenceStore {
 
     /// Called once, two seconds after launch: one notification on the first
     /// launch without Pro after a run with it — the trial over, or the licence
-    /// no longer granting it. Remembered, so the next launch says nothing more
-    /// (`ProEnded`); a first launch after an update has nothing remembered and
-    /// says nothing; Remove Licence remembers no Pro (`RunPro.forget`).
+    /// no longer granting it. Remembered once said, so the next launch says
+    /// nothing more (`ProEnded.remembers`); a first launch after an update
+    /// has nothing remembered and says nothing; Remove Licence remembers no
+    /// Pro (`RunPro.forget`).
     ///
     /// Waits for the launch's re-check first: a Mac back online after a month
     /// gets Pro back from it, and must not be told Pro is off a second before.
@@ -640,10 +641,11 @@ extension LicenceStore {
             let runsPro = RunPro.latched
             let defaults = UserDefaults.standard
             let hadPro = defaults.object(forKey: ProEnded.ranWithPro) as? Bool
-            defaults.set(runsPro, forKey: ProEnded.ranWithPro)
-            guard let notice = ProEnded.atLaunch(
+            let notice = ProEnded.atLaunch(
                 hadPro: hadPro, runsPro: runsPro, record: record(), trialStarted: Trial.started(), now: Date())
-            else { return }
+            guard ProEnded.remembers(notice, undecided: Notifications.neverAnswered) else { return }
+            defaults.set(runsPro, forKey: ProEnded.ranWithPro)
+            guard let notice else { return }
             notifyUser(title: notice.title, body: notice.body, userInfo: [Notifications.linkKey: AppLink.licence])
         }
     }

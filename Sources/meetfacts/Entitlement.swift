@@ -363,6 +363,14 @@ enum ProEnded {
             title: "Your Meetfacts Pro trial has ended",
             body: "It ended on \(LicenceMessage.day(ended)). " + LicenceStore.trialEndedBody(switchedOn))
     }
+
+    /// Whether the launch remembers its Pro now. Not with a notice macOS has
+    /// not been asked or answered about yet: posted then, it is dropped, so
+    /// the bit stays as it was and the next launch says it. Posted, or with
+    /// notifications off — the menu row says it then — it is said once. Pure.
+    static func remembers(_ notice: Notice?, undecided: Bool) -> Bool {
+        notice == nil || !undecided
+    }
 }
 
 // MARK: - What to tell the user
