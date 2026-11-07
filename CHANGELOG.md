@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.2.15 — 2026-11-07
+
+### Your recordings are safer
+
+- Compressing a recording on a nearly full disk can no longer replace it with an unreadable file: the compressed copy is checked before it replaces the original, and the original stays otherwise.
+- An old "Retry" no longer transcribes a session again over a transcript you have since edited.
+- A settings file or voice-profile file that can't be read is set aside and reported in the menu instead of being overwritten; while the settings can't be read, the consent step is asked rather than skipped.
+- A track that crashes transcription no longer crashes Meetfacts at every launch: that session is marked failed, with Retry.
+- A recording on a disconnected NAS or an iCloud folder is retried later instead of being marked as untranscribable.
+- A meeting that stops unexpectedly offers Resume Recording.
+
+### Summaries
+
+- A summary model that spent its whole reply thinking used to fail after minutes with "the reply could not be read". Summaries now ask for a reply of at most 8,192 tokens with thinking off, and if a model still runs out of room, Meetfacts says so and suggests another model.
+
+### Privacy
+
+- Alerts sent to your ntfy server no longer contain meeting titles or microphone names, and go only over HTTPS or to this Mac, your local network or Tailscale.
+- Forgetting a voice now also removes the old copy of your voice profiles from before the move to the app's own folder.
+- Meeting titles no longer appear in Meetfacts' log, attendee email addresses are no longer stored, and older recording folders are made private to your user.
+- The consent question and the calendar permission text say so when summaries are written on another computer.
+- Meetfacts now carries Apple's privacy manifest.
+
+### Updates
+
+- After an update that didn't install, Meetfacts is back within seconds instead of a minute.
+
 ## 1.2.14 — 2026-11-07
 
 ### Updates and setup
