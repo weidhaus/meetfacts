@@ -320,6 +320,8 @@ enum Heartbeat {
         var at: Date
         var clean: Bool
         var recording: String?
+        /// That recording was paused. Absent, as from an older copy: not paused.
+        var paused: Bool?
     }
 
     static let url = FileManager.default.homeDirectoryForCurrentUser
@@ -351,6 +353,7 @@ enum Heartbeat {
         guard let beat, !beat.clean else { return nil }
         let when = beat.at.formatted(.dateTime.weekday().hour().minute())
         guard let recording = beat.recording else { return "It was last seen running at \(when)." }
+        if beat.paused == true { return "It was last seen at \(when), with \(recording) paused — that recording ends there." }
         return "It was last seen at \(when), while recording \(recording) — that recording ends there."
     }
 }

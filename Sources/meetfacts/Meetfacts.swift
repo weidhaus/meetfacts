@@ -662,6 +662,8 @@ final class AppController {
     private var freeSpace: (bytes: Int?, root: URL, at: Date)?
     /// Said once per recording: a forgotten one ran 71 hours over a weekend.
     private var longRecordingNoted = false
+    /// Said once per pause (`longPause`).
+    private var longPauseNoted = false
     /// The Transcribe drop folder, while `voice_notes.enabled` is on.
     private var voiceNotes: VoiceNoteWatcher?
     /// What the menu, the heartbeat and notifications call the recording
@@ -695,11 +697,18 @@ final class AppController {
         NSApp.delegate = appDelegate
         // A start in flight counts: a relaunch then would leave a session
         // folder with a header and nothing else; and the window's Stop
-        // Recording would read as a press that did nothing.
-        let isRecording = { [weak self] in self?.session != nil || self?.starting == true }
+        // Recording would read as a press that did nothing. A paused one
+        // counts too: it is the same recording, and carries on.
+        let isRecording = { [weak self] in self?.phase.busy == true }
         Updater.shared.isRecording = isRecording
         SessionsWindowController.shared.isRecording = isRecording
+        SessionsWindowController.shared.phase = { [weak self] in self?.phase ?? .idle }
+        SessionsWindowController.shared.onSetPaused = { [weak self] in self?.setPaused($0) }
         menuBar.onToggle = { [weak self] in self?.toggle() }
+        menuBar.onPause = { [weak self] in
+            guard let self else { return }
+            self.setPaused(self.phase != .paused)
+        }
         // The window's Controls › Start/Stop Recording (⌘R): the menu's own
         // path, consent step included.
         SessionsWindowController.shared.onToggleRecording = { [weak self] in self?.toggle() }
@@ -791,7 +800,9 @@ final class AppController {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.asleepSince = self?.session == nil ? nil : Date() }
+            // Not while paused: nothing records, so the sleep costs nothing,
+            // and waking neither resumes nor ends the recording.
+            MainActor.assumeIsolated { self?.asleepSince = self?.phase == .recording ? Date() : nil }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -849,7 +860,7 @@ final class AppController {
         Notifications.onAction { [weak self] action, info in self?.handleNotification(action, info) }
         // Always running: whether Pro allows it is asked at each tick, so a
         // trial or a licence applies without a restart.
-        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
+        meetingWatcher.isRecording = { [weak self] in self?.phase.busy == true }
         meetingWatcher.onMeetingDetected = { context in
             let what = context?.title ?? context?.platform ?? "A meeting"
             notifyUser(
@@ -1193,14 +1204,21 @@ final class AppController {
     }
 
     private func beat(clean: Bool) {
-        Heartbeat.write(.init(at: Date(), clean: clean, recording: session.map { recordingTitle ?? $0.dir.lastPathComponent }))
+        Heartbeat.write(.init(
+            at: Date(), clean: clean, recording: session.map { recordingTitle ?? $0.dir.lastPathComponent },
+            paused: session?.isPaused == true ? true : nil))
     }
 
     /// A recording already has both devices open, so the meter reads those
     /// rather than opening a second pair; otherwise it opens its own.
     private func startSoundCheck() {
         if let session {
-            menuBar.soundCheckOpened(.init(mic: .success(session.micName), system: .success(())))
+            // Paused, the recording's devices are closed, and opening the
+            // meter's own would light the indicators it turned off.
+            let paused = SoundCheck.Failure(text: "recording is paused")
+            menuBar.soundCheckOpened(session.isPaused
+                ? .init(mic: .failure(paused), system: .failure(paused))
+                : .init(mic: .success(session.micName), system: .success(())))
             return
         }
         guard !starting else {
@@ -1222,7 +1240,7 @@ final class AppController {
     }
 
     private func soundCheckLevels() -> (mic: Float, system: Float) {
-        if let session { return (session.micLevel, session.systemLevel) }
+        if let session { return session.isPaused ? (0, 0) : (session.micLevel, session.systemLevel) }
         guard soundCheckOwnsDevices else { return (0, 0) }
         return (soundCheck.micLevel, soundCheck.systemLevel)
     }
@@ -1244,7 +1262,32 @@ final class AppController {
     /// The library's empty state offers Start Recording; it greys out for a
     /// start in flight, and with it, the second press that would stop it.
     private func libraryRecording() {
-        SessionsWindowController.shared.model.recording = session != nil || starting
+        SessionsWindowController.shared.model.recording = phase.busy
+        SessionsWindowController.shared.model.paused = phase == .paused
+    }
+
+    /// Recording, paused, starting or idle, as every surface asks it.
+    enum Phase: Equatable {
+        case idle, starting, recording, paused
+
+        /// A recording runs, is paused or is starting: updates wait for it,
+        /// Uninstall refuses, the meeting watcher nudges for no other.
+        var busy: Bool { self != .idle }
+        /// Capturing, so the once-a-second watches run: keep-alive, one
+        /// side missing, auto-stop. Paused, there is nothing to keep alive,
+        /// no side to miss and no quiet to stop for.
+        var watched: Bool { self == .recording }
+
+        /// Whether Pause (`pause` true) or Resume does anything now: Pause
+        /// only while recording — not during a start, nor twice — and
+        /// Resume only while paused. Stop works in either (`toggling`).
+        func acts(pausing pause: Bool) -> Bool { pause ? self == .recording : self == .paused }
+    }
+
+    private var phase: Phase {
+        if starting { return .starting }
+        guard let session else { return .idle }
+        return session.isPaused ? .paused : .recording
     }
 
     private func toggle() {
@@ -1372,11 +1415,7 @@ final class AppController {
                 // of the button, so it must not come back quietly.
                 self.health.clearAll("rec.start")
                 self.recordingTitle = SessionStore.load(dir: newSession.dir).title
-                self.autoStop = AutoStop.Facts(
-                    now: newSession.startedUptime, lastSound: newSession.startedUptime,
-                    callAppCapturing: false, micFault: false)
-                self.lastCallCheck = 0
-                self.oneSide = OneSideMissing.Facts()
+                self.startWatching(from: newSession.startedUptime)
                 self.menuBar.update(
                     recording: true, elapsed: "0:00", title: self.recordingTitle, mic: newSession.micName)
                 self.activityChanged()
@@ -1420,8 +1459,8 @@ final class AppController {
     private func stopSession(automatically: Bool = false, endedAt: Date? = nil) {
         guard let session else { return }
         let shortfalls = session.shortfalls()
+        let lasted = session.captured(at: endedAt ?? Date())
         session.stop(endedAt: endedAt)
-        let lasted = (endedAt ?? Date()).timeIntervalSince(session.startedAt) - session.sleptSeconds
         let elapsed = Self.format(lasted)
         FileHandle.standardError.write(Data(
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
@@ -1512,9 +1551,11 @@ final class AppController {
 
     private func tick() {
         guard let session else { return }
-        let elapsed = Date().timeIntervalSince(session.startedAt) - session.sleptSeconds
+        let elapsed = session.captured()
         let mic = session.micName
-        menuBar.update(recording: true, elapsed: Self.format(elapsed), title: recordingTitle, mic: mic)
+        menuBar.update(
+            recording: true, paused: session.isPaused, elapsed: Self.format(elapsed), title: recordingTitle, mic: mic)
+        guard phase.watched else { return longPause(session) }
         watchCall()
         watchRecording(session, mic: mic, elapsed: elapsed)
         watchForMeetingEnd(session)
@@ -1572,6 +1613,58 @@ final class AppController {
         }
         menuBar.setAutoStop(autoStop.promptedAt.map { Int((AutoStop.grace - (now - $0)).rounded(.up)) })
     }
+
+    /// The watches start over: at the start, and at every resume, so a pause
+    /// is never taken for quiet, or for a side gone missing.
+    private func startWatching(from now: TimeInterval) {
+        (autoStop, oneSide) = Self.watches(from: now)
+        lastCallCheck = 0
+    }
+
+    /// Auto-stop's and the one-side-missing watch's facts, fresh at `now`.
+    nonisolated static func watches(from now: TimeInterval) -> (AutoStop.Facts, OneSideMissing.Facts) {
+        (AutoStop.Facts(now: now, lastSound: now, callAppCapturing: false, micFault: false), OneSideMissing.Facts())
+    }
+
+    /// Pause or Resume Recording: the menu's, the window's ⇧⌘P, an intent's.
+    /// One recording throughout. Paused, nothing is captured and nothing is
+    /// watched; what was wrong with the recording is dropped, and a "meeting
+    /// seems over" countdown taken back. A call ending meanwhile keeps the
+    /// pause: only Resume and Stop end one.
+    private func setPaused(_ pause: Bool) {
+        guard phase.acts(pausing: pause), let session else { return }
+        if pause {
+            session.pause()
+            if autoStop.promptedAt != nil { withdrawNotification(Notifications.AutoStop.id) }
+            autoStop.promptedAt = nil
+            menuBar.setAutoStop(nil)
+            health.clearAll("rec.")
+            longPauseNoted = false
+        } else {
+            session.resume()
+            startWatching(from: MicRecorder.uptime)
+        }
+        FileHandle.standardError.write(Data("\(Health.stamp()) \(pause ? "‖ paused" : "● resumed") · \(session.dir.path)\n".utf8))
+        menuBar.update(
+            recording: true, paused: pause, elapsed: Self.format(session.captured()), title: recordingTitle,
+            mic: session.micName)
+        libraryRecording()
+        beat(clean: false)
+    }
+
+    /// Paused for `longPauseLimit`: said once, so a pause forgotten after
+    /// one meeting does not run on into the next. No limit beyond that.
+    private func longPause(_ session: RecordingSession) {
+        guard let since = session.pausedSince?.date, !longPauseNoted,
+              Date().timeIntervalSince(since) >= Self.longPauseLimit else { return }
+        longPauseNoted = true
+        alertUser(
+            title: "Meetfacts is still paused",
+            body: "\(recordingTitle ?? "The recording") has been paused for 2 hours. Resume or stop it from the menu.",
+            push: "Still paused after 2 hours", urgent: false, userInfo: [Notifications.linkKey: AppLink.menu])
+    }
+
+    nonisolated static let longPauseLimit: TimeInterval = 2 * 3600
 
     /// "Keep Recording": no auto-stop for the next 15 minutes.
     private func keepRecording() {

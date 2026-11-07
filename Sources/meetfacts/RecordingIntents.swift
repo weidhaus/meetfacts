@@ -33,6 +33,32 @@ struct StopRecordingIntent: AppIntent {
     }
 }
 
+/// Pause and Resume, as the menu's: one recording throughout, and nothing
+/// captured while paused. Each does nothing unless there is a recording to
+/// pause, or a paused one to resume.
+struct PauseRecordingIntent: AppIntent {
+    static let title: LocalizedStringResource = "Pause Recording"
+    static let description = IntentDescription(
+        "Pauses the recording Meetfacts is making. Nothing is recorded until it resumes, and it stays one recording.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try RecordingIntents.setPaused(true)
+        return .result()
+    }
+}
+
+struct ResumeRecordingIntent: AppIntent {
+    static let title: LocalizedStringResource = "Resume Recording"
+    static let description = IntentDescription("Resumes the paused recording, into the same recording.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try RecordingIntents.setPaused(false)
+        return .result()
+    }
+}
+
 struct RecordingShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -43,6 +69,14 @@ struct RecordingShortcuts: AppShortcutsProvider {
             intent: StopRecordingIntent(),
             phrases: ["Stop recording with \(.applicationName)", "Stop the \(.applicationName) recording"],
             shortTitle: "Stop Recording", systemImageName: "stop.circle")
+        AppShortcut(
+            intent: PauseRecordingIntent(),
+            phrases: ["Pause recording with \(.applicationName)", "Pause the \(.applicationName) recording"],
+            shortTitle: "Pause Recording", systemImageName: "pause.circle")
+        AppShortcut(
+            intent: ResumeRecordingIntent(),
+            phrases: ["Resume recording with \(.applicationName)", "Resume the \(.applicationName) recording"],
+            shortTitle: "Resume Recording", systemImageName: "play.circle")
     }
 }
 
@@ -65,6 +99,14 @@ enum RecordingIntents {
         let window = SessionsWindowController.shared
         guard let toggle = window.onToggleRecording, let isRecording = window.isRecording else { throw NotRunning() }
         if presses(start: start, recordingOrStarting: isRecording()) { toggle() }
+    }
+
+    /// The window's Pause or Resume Recording, which does nothing unless it applies
+    /// (`AppController.Phase.acts(pausing:)`).
+    @MainActor
+    static func setPaused(_ paused: Bool) throws {
+        guard let set = SessionsWindowController.shared.onSetPaused else { throw NotRunning() }
+        set(paused)
     }
 }
 

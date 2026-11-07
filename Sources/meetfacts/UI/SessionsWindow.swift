@@ -33,6 +33,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// Controls › Start Recording, there only while something can record.
     private let recordItem = NSMenuItem(
         title: "Start Recording", action: #selector(toggleRecording), keyEquivalent: "r")
+    /// Controls › Pause Recording or Resume Recording, ⇧⌘P.
+    private let pauseItem = NSMenuItem(
+        title: "Pause Recording", action: #selector(togglePause), keyEquivalent: "P")
     /// The File and Controls menus' delegate: ⌘←, ⌘→ and ⌘⌫ go to text.
     private let lineKeys = LineEditingKeys()
 
@@ -61,6 +64,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         didSet { recordItem.isHidden = onToggleRecording == nil }
     }
     var isRecording: (() -> Bool)?
+    /// Pause (true) or resume (false) the recording: Controls › Pause or
+    /// Resume Recording, the intents. Set by the daemon, with `phase`.
+    var onSetPaused: ((Bool) -> Void)? {
+        didSet { pauseItem.isHidden = onSetPaused == nil }
+    }
+    var phase: (() -> AppController.Phase)?
 
     /// `model` for the selftest, one that never reads the licence.
     init(model: SessionsModel = SessionsModel()) {
@@ -333,6 +342,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         recordItem.target = self
         recordItem.isHidden = onToggleRecording == nil
         menu.addItem(recordItem)
+        pauseItem.target = self
+        pauseItem.isHidden = onSetPaused == nil
+        menu.addItem(pauseItem)
         return menu
     }
 
@@ -384,6 +396,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     @objc private func muteMe() { model.player.youOn.toggle() }
     @objc private func muteThem() { model.player.themOn.toggle() }
     @objc private func toggleRecording() { onToggleRecording?() }
+    @objc private func togglePause() { onSetPaused?(phase?() != .paused) }
     @objc private func showActionItems() { model.showingActions = true }
     @objc private func showSpeakers() { model.showingSpeakers = true }
 
@@ -523,6 +536,11 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
             item.isHidden = onToggleRecording == nil
             item.title = isRecording?() == true ? "Stop Recording" : "Start Recording"
             return onToggleRecording != nil
+        case #selector(togglePause):
+            let phase = phase?() ?? .idle
+            item.isHidden = onSetPaused == nil
+            item.title = MenuBarController.pauseTitle(paused: phase == .paused)
+            return phase == .recording || phase == .paused
         case #selector(showActionItems), #selector(showSpeakers): return inLibrary
         case #selector(transcriptionCommand):
             let command = session.flatMap { model.transcriptionCommand?.for($0) }
@@ -705,6 +723,8 @@ final class SessionsModel {
     /// A recording runs or is starting, as the daemon last said: the empty
     /// library's Start Recording waits for it.
     var recording = false
+    /// That recording is paused.
+    var paused = false
     /// Transcript and summary text size (View › Bigger, Smaller, Actual
     /// Size), remembered between launches.
     var readingSize = ReadingSize.stored() {
@@ -1351,7 +1371,7 @@ private struct DetailColumn: View {
                 title: "No Recordings", symbol: "waveform",
                 message: "Start one here, or from the M in the menu bar."
             ) {
-                Button(model.recording ? "Starting…" : "Start Recording") {
+                Button(model.paused ? "Recording Paused" : model.recording ? "Starting…" : "Start Recording") {
                     try? RecordingIntents.press(start: true)
                 }
                 .buttonStyle(.borderedProminent)
@@ -1781,6 +1801,9 @@ private struct SessionRow: View {
     @ViewBuilder
     private var statusShape: some View {
         switch activity {
+        case .recording where model.paused:
+            Image(systemName: "pause.fill").font(.system(size: 8)).foregroundStyle(status)
+                .accessibilityHidden(true)
         case .recording:
             Circle().fill(status).frame(width: 6, height: 6)
         case .transcribing, .summarizing:
@@ -1806,7 +1829,8 @@ private struct SessionRow: View {
                     .lineLimit(1)
                 HStack(spacing: 4) {
                     statusShape
-                    Text(session.rowSubtitle(activity: activity, mark: mark))
+                    Text(activity == .recording && model.paused
+                        ? "Paused" : session.rowSubtitle(activity: activity, mark: mark))
                         .font(.system(size: 12))
                         .foregroundStyle(status)
                         .lineLimit(1)
@@ -2523,6 +2547,15 @@ struct NoTranscriptView: View {
     @ViewBuilder
     private var content: some View {
         switch shown {
+        case .recording where model.paused:
+            Empty(
+                title: "Recording Paused", symbol: "pause.circle",
+                message: "Nothing is being recorded until you resume, and it stays one recording. Its transcript "
+                    + "starts when you stop it."
+            ) {
+                Button("Resume Recording") { SessionsWindowController.shared.onSetPaused?(false) }
+                    .help("Resume Recording (⇧⌘P)")
+            }
         case .recording:
             Empty(
                 title: "Recording…", symbol: "record.circle",
