@@ -30,6 +30,17 @@ extension SelfTest {
                  "paused counts as recording: updates wait, Uninstall refuses, the meeting watcher stays quiet")
         c.expect(phases.map(\.watched), [false, false, true, false, false],
                  "paused or resuming: no keep-alive, one-side-missing or auto-stop watch runs")
+        c.expect(phases.map { RecordingIntents.refusal(pausing: true, in: $0) },
+                 ["Nothing is recording.", "Recording is still starting.", nil, "Recording is already paused.",
+                  "Recording is resuming."],
+                 "intents: Pause fails, saying why, wherever it would do nothing")
+        c.expect(phases.map { RecordingIntents.refusal(pausing: false, in: $0) },
+                 ["Nothing is recording.", "Recording is still starting.", "Recording isn’t paused.", nil,
+                  "Recording is resuming."],
+                 "intents: and so does Resume")
+        c.expect(phases.allSatisfy { phase in
+            [true, false].allSatisfy { (RecordingIntents.refusal(pausing: $0, in: phase) == nil) == phase.acts(pausing: $0) }
+        }, true, "intents: they fail exactly where the menu's would do nothing")
     }
 
     /// A real session, never started, so no device opens: pause, a second
