@@ -808,7 +808,9 @@ extension SelfTest {
         c.expect(ReadingSize.step(15, by: -1), 14, "Smaller from 15: 14")
         c.expect(ReadingSize.step(14, by: -1), 14, "and stops at 14")
         c.expect(ReadingSize.step(16, by: 1), 17, "an unknown size steps from the standard one")
-        guard let defaults = UserDefaults(suiteName: "meetfacts.selftest.\(UUID().uuidString)") else { return }
+        // Removed with the run (`SelfTest.scratchDefaults`): its own suite was
+        // left in ~/Library/Preferences on every run.
+        let defaults = SelfTest.scratchDefaults()
         c.expect(ReadingSize.stored(defaults), 15, "nothing stored: 15 pt")
         ReadingSize.store(19, defaults)
         c.expect(ReadingSize.stored(defaults), 19, "remembered")
