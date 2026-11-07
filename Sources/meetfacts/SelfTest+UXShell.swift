@@ -44,6 +44,17 @@ extension SelfTest {
         print("\nUX · shell, round 4")
         spokenAloud(c)
         seams(c)
+        print("\nUX · shell, round 5")
+        speakerOverride(c)
+    }
+
+    /// MEETFACTS_SPEAKERS points the registry somewhere disposable, and
+    /// nothing is migrated into it from the real voice prints.
+    private func speakerOverride(_ c: Checks) {
+        c.expect([SpeakerRegistry.migrationSource(["MEETFACTS_SPEAKERS": "/tmp/voices.json"]),
+                  SpeakerRegistry.migrationSource(["MEETFACTS_SPEAKERS": ""]), SpeakerRegistry.migrationSource([:])],
+                 [nil, SpeakerRegistry.legacyURL, SpeakerRegistry.legacyURL],
+                 "speakers: an override migrates nothing; an empty or absent one migrates as before")
     }
 
     /// VoiceOver hears a recording start and stop, the countdown and a new
