@@ -313,6 +313,91 @@ extension SelfTest {
                      "legacy: kept while the new file can't be read")
             c.expect(try retired(legacy: Data("[{".utf8), current: voices(["Ada"])), false,
                      "legacy: kept when it can't be read itself")
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Bob", "Eve"])), false,
+                     "legacy: kept while the new file has as many voices, but not the same ones")
+            let aside = current.deletingLastPathComponent().appendingPathComponent("speakers.json.corrupt-2026-11-01-120000")
+            try Data("[{".utf8).write(to: aside)
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"]), newer: true), false,
+                     "legacy: an edit since doesn't count while an unreadable registry is kept beside the new one")
+            try fm.removeItem(at: aside)
+        }
+        try legacyVoicesKept(c)
+    }
+
+    /// P1 (review): the new registry unreadable, one voice named or
+    /// forgotten, and the legacy copy — the only readable one of the rest —
+    /// was deleted at the next launch.
+    private func legacyVoicesKept(_ c: Checks) throws {
+        try r7Scratch("home") { home in
+            let fm = FileManager.default
+            let legacy = home.appendingPathComponent(".config/meetfacts/speakers.json")
+            let current = home.appendingPathComponent("Library/Application Support/Meetfacts/speakers.json")
+            let five = ["Ada", "Kai", "Bob", "Eve", "Max"]
+            let damaged = Data("[{\"name\":\"Ada\",\"embedding\":[0.1,".utf8)
+            func voices(_ names: [String]) -> Data {
+                try! JSONEncoder().encode(names.map { SpeakerRegistry.Profile(name: $0, embedding: [0.5, 0.5]) })
+            }
+            func names(_ url: URL) -> [String]? { SpeakerRegistry.profiles(at: url)?.map(\.name) }
+            /// A month-old legacy file, the new one as given, and an unreadable
+            /// one already kept beside it when `kept`.
+            func setUp(legacy old: Data, current new: Data, kept: Bool = false) throws {
+                try? fm.removeItem(at: current.deletingLastPathComponent())
+                try fm.createDirectory(at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try old.write(to: legacy)
+                try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-86_400 * 30)], ofItemAtPath: legacy.path)
+                try new.write(to: current)
+                if kept {
+                    try damaged.write(to: current.deletingLastPathComponent()
+                        .appendingPathComponent("speakers.json.corrupt-2026-11-01-120000"))
+                }
+            }
+            func registry() -> SpeakerRegistry { SpeakerRegistry(file: current, legacy: legacy) }
+
+            try setUp(legacy: voices(five), current: damaged)
+            var named = registry()
+            c.expect(named.profiles.map(\.name), five, "legacy: the new file unreadable, the old copy comes forward")
+            c.expect(SetAside.kept(current, "corrupt").map { try? Data(contentsOf: $0) }, [damaged],
+                     "legacy: and the unreadable one is kept beside it, byte for byte")
+            try named.learn(name: "Zoe", embedding: [1, 0])
+            _ = registry()
+            c.expect(names(current), five + ["Zoe"], "legacy: naming a voice then, every voice still reads at the next launch")
+
+            try setUp(legacy: voices(five), current: damaged)
+            var forgetting = registry()
+            try forgetting.forget("Zoe")
+            _ = registry()
+            c.expect(names(current), five, "legacy: and forgetting one loses none of the others")
+
+            try setUp(legacy: Data("[{".utf8), current: damaged)
+            var neither = registry()
+            try neither.learn(name: "Zoe", embedding: [1, 0])
+            _ = registry()
+            c.expect([fm.fileExists(atPath: legacy.path), names(current) == ["Zoe"]], [true, true],
+                     "legacy: an old copy that can't be read either is never removed")
+
+            try setUp(legacy: voices(five), current: voices(["Zoe"]), kept: true)
+            var aside = registry()
+            c.expect(names(legacy), five, "legacy: kept at launch while an unreadable registry sits beside the new one")
+            try aside.forget("Zoe")
+            c.expect(names(legacy), five, "legacy: forgetting a voice it doesn't hold leaves it as it was")
+            try aside.forget("Ada")
+            c.expect([names(legacy), names(current)], [["Kai", "Bob", "Eve", "Max"], []],
+                     "legacy: forgetting one it holds writes it again without that voice, never deletes the rest")
+            _ = registry()
+            c.expect(names(legacy), ["Kai", "Bob", "Eve", "Max"], "legacy: and the next launch keeps it")
+
+            try setUp(legacy: voices(["Ada", "Kai"]), current: voices(["Kai", "Zoe"]), kept: true)
+            var covered = registry()
+            try covered.forget("Ada")
+            c.expect([fm.fileExists(atPath: legacy.path), names(current) == ["Kai", "Zoe"]], [false, true],
+                     "legacy: removed once every other voice in it is in the new file")
+
+            try setUp(legacy: Data("[{".utf8), current: voices(["Zoe"]))
+            var unread = registry()
+            try unread.forget("Zoe")
+            c.expect(try Data(contentsOf: legacy), Data("[{".utf8),
+                     "legacy: forgetting leaves an old copy that can't be read as it is")
         }
     }
 

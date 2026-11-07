@@ -37,8 +37,9 @@ struct SpeakerRegistry {
     }
 
     /// Where the registry lived before. Read once, on first use, when the new
-    /// path has nothing — never written to again, and deleted once the new
-    /// one holds every voice it did (`retireLegacy`).
+    /// path has nothing or can't be read — written to again only to take a
+    /// forgotten voice out (`forget`), and deleted once the new one holds
+    /// every voice it does (`retireLegacy`).
     static var legacyURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/meetfacts/speakers.json")
@@ -54,9 +55,17 @@ struct SpeakerRegistry {
     /// `profiles` may be missing every voice in it.
     private var unreadAtLoad = false
 
+    /// The file this reads and saves (`url`), and the old copy beside it
+    /// (`migrationSource`): given, so a selftest can run all of it in a
+    /// scratch home, never near the real voice prints.
+    let file: URL
+    let legacy: URL?
+
     /// Seed a registry directly, bypassing the on-disk store (tests).
     init(profiles: [Profile]) {
         self.profiles = profiles
+        file = Self.url
+        legacy = nil
     }
 
     /// The profiles in the file at `url`, or nil when there is none or it
@@ -71,19 +80,29 @@ struct SpeakerRegistry {
         FileManager.default.fileExists(atPath: url.path) && profiles(at: url) == nil
     }
 
-    /// Delete the legacy copy once `current` reads and holds at least as
-    /// many voices — or has voices and was saved after the legacy copy, so
-    /// fewer means voices forgotten (or merged) since the copy was made. Left
-    /// behind, it brought a forgotten voice back the moment the new registry
-    /// went (`init` copies it forward again) — and a voice print is biometric
-    /// data someone asked to be rid of. Kept while either file can't be read,
-    /// or the new one is empty and was never edited.
+    /// Delete the legacy copy once `current` reads and holds every voice in
+    /// it, by name — or has voices and was saved after the legacy copy, so
+    /// one missing was forgotten (or renamed, or merged) since the copy was
+    /// made. Left behind, it brought a forgotten voice back the moment the
+    /// new registry went (`init` copies it forward again) — and a voice print
+    /// is biometric data someone asked to be rid of. Kept while either file
+    /// can't be read, or the new one is empty and was never edited — and,
+    /// by that second rule, never while an unreadable registry is kept
+    /// beside the new one (`speakers.json.corrupt-…`): saved over that, the
+    /// new file says nothing about which voices were forgotten, and the
+    /// legacy copy may be the only one of them that still reads.
     @discardableResult
     static func retireLegacy(_ legacy: URL, current: URL) -> Bool {
         guard let old = profiles(at: legacy), let new = profiles(at: current) else { return false }
-        let edited = !new.isEmpty && (modified(current) ?? .distantPast) > (modified(legacy) ?? .distantFuture)
-        guard new.count >= old.count || edited else { return false }
+        let edited = !new.isEmpty && SetAside.kept(current, "corrupt").isEmpty
+            && (modified(current) ?? .distantPast) > (modified(legacy) ?? .distantFuture)
+        guard holds(new, every: old) || edited else { return false }
         return (try? FileManager.default.removeItem(at: legacy)) != nil
+    }
+
+    /// Every name in `old` is in `new`.
+    private static func holds(_ new: [Profile], every old: [Profile]) -> Bool {
+        Set(old.map(\.name)).isSubset(of: new.map(\.name))
     }
 
     /// From the file system each time: `URL.resourceValues` caches on the
@@ -115,18 +134,27 @@ struct SpeakerRegistry {
         }
     }
 
-    init() {
-        if let legacy = Self.migrationSource() {
-            if Self.migrate(from: legacy, to: Self.url) {
-                FileHandle.standardError.write(Data("copied voice profiles to \(Self.url.path)\n".utf8))
+    init(file: URL = Self.url, legacy: URL? = Self.migrationSource()) {
+        self.file = file
+        self.legacy = legacy
+        if let legacy {
+            // The new file can't be read and the old one can: the old one is
+            // the only copy of these voices that reads, so it comes forward,
+            // and the new one is kept beside it rather than saved over later.
+            if Self.unreadable(file), Self.profiles(at: legacy) != nil, let kept = try? SetAside.keep(file, "corrupt") {
+                FileHandle.standardError.write(Data(
+                    "voice profiles at \(file.path) couldn’t be read — kept as \(kept.lastPathComponent)\n".utf8))
             }
-            if Self.retireLegacy(legacy, current: Self.url) {
+            if Self.migrate(from: legacy, to: file) {
+                FileHandle.standardError.write(Data("copied voice profiles to \(file.path)\n".utf8))
+            }
+            if Self.retireLegacy(legacy, current: file) {
                 FileHandle.standardError.write(Data("removed the old copy of the voice profiles, \(legacy.path)\n".utf8))
             }
         }
-        let loaded = Self.profiles(at: Self.url)
+        let loaded = Self.profiles(at: file)
         profiles = loaded ?? []
-        unreadAtLoad = loaded == nil && FileManager.default.fileExists(atPath: Self.url.path)
+        unreadAtLoad = loaded == nil && FileManager.default.fileExists(atPath: file.path)
     }
 
     func bestMatch(for embedding: [Float]) -> String? {
@@ -179,10 +207,16 @@ struct SpeakerRegistry {
         profiles.removeAll { $0.name == name }
         try save()
         // Forgetting is the owner asking for a voice print to be gone, and the
-        // legacy copy still holds it: it goes too, once the saved one reads.
-        // Never under an override (`migrationSource`), so never in a selftest.
-        if let legacy = Self.migrationSource(), Self.profiles(at: Self.url) != nil {
-            try? FileManager.default.removeItem(at: legacy)
+        // legacy copy may still hold it. The copy goes once every other voice
+        // in it is in the saved file; until then it is written again without
+        // this one, never deleted with voices nothing else holds readably.
+        // No legacy copy under an override (`migrationSource`).
+        guard let legacy, let old = Self.profiles(at: legacy), let new = Self.profiles(at: file) else { return }
+        let rest = old.filter { $0.name != name }
+        if Self.holds(new, every: rest) {
+            try FileManager.default.removeItem(at: legacy)
+        } else if rest.count < old.count {
+            try JSONEncoder().encode(rest).write(to: legacy, options: .atomic)
         }
     }
 
@@ -192,14 +226,14 @@ struct SpeakerRegistry {
     /// doesn't happen.
     private mutating func save() throws {
         try FileManager.default.createDirectory(
-            at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if (unreadAtLoad && FileManager.default.fileExists(atPath: Self.url.path)) || Self.unreadable() {
-            let kept = try SetAside.keep(Self.url, "corrupt")
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if (unreadAtLoad && FileManager.default.fileExists(atPath: file.path)) || Self.unreadable(file) {
+            let kept = try SetAside.keep(file, "corrupt")
             unreadAtLoad = false
             FileHandle.standardError.write(Data(
-                "voice profiles at \(Self.url.path) couldn’t be read — kept as \(kept.lastPathComponent)\n".utf8))
+                "voice profiles at \(file.path) couldn’t be read — kept as \(kept.lastPathComponent)\n".utf8))
         }
-        try JSONEncoder().encode(profiles).write(to: Self.url, options: .atomic)
+        try JSONEncoder().encode(profiles).write(to: file, options: .atomic)
     }
 
     static func cosine(_ a: [Float], _ b: [Float]) -> Float {
