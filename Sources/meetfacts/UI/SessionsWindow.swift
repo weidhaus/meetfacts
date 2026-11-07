@@ -329,10 +329,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     private func controlsMenu() -> NSMenu {
         let menu = NSMenu(title: "Controls")
         menu.delegate = lineKeys
-        // ⌥⌘P, as Keynote plays: a menu key without ⌘ is matched with Shift
-        // too and taken from every text field, even greyed out. Plain Space
-        // plays as well, from the window itself (`SessionsWindow.keyDown`).
-        menu.addItem(item("Play", #selector(playPause), "p", [.command, .option]))
+        // No key here: Space plays, from the window itself
+        // (`SessionsWindow.keyDown`), as a menu key without ⌘ is matched with
+        // Shift too and taken from every text field, even greyed out. ⌥⌘P,
+        // which it had, sat beside ⇧⌘P, Pause Recording: replaying an old
+        // session could pause the one being recorded.
+        menu.addItem(item("Play", #selector(playPause)))
         menu.addItem(item("Back 15 Seconds", #selector(skipBack), Self.key(NSLeftArrowFunctionKey)))
         menu.addItem(item("Forward 15 Seconds", #selector(skipForward), Self.key(NSRightArrowFunctionKey)))
         menu.addItem(.separator())

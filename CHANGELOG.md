@@ -9,6 +9,7 @@
 ### Changed
 
 - Meetfacts no longer suggests recording when WhatsApp plays sound or uses the microphone: its voice messages looked like calls. A WhatsApp call you record yourself is still named after it and still stops when the call ends.
+- Controls › Play in the library window no longer has ⌥⌘P, which sat beside ⇧⌘P, Pause Recording: replaying an old recording could pause the one being made. Space still plays.
 
 ## 1.2.15 — 2026-11-07
 
