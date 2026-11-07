@@ -67,9 +67,11 @@ actor TranscriptSearch {
             let texts = [[UInt8]](unsafeUninitializedCapacity: slice.count) { buffer, count in
                 nonisolated(unsafe) let base = buffer.baseAddress!
                 DispatchQueue.concurrentPerform(iterations: slice.count) { index in
-                    let joined = (SessionStore.transcript(in: slice[index].0.dir)?.segments ?? [])
-                        .map(\.text)
-                        .joined(separator: "\n")
+                    // The paragraphs the transcript pane searches, so the two
+                    // agree: a phrase split across two of one speaker's
+                    // segments is one paragraph there, and a hit here too.
+                    let segments = SessionStore.transcript(in: slice[index].0.dir)?.segments ?? []
+                    let joined = SessionStore.blocks(from: segments).map(\.text).joined(separator: "\n")
                     (base + index).initialize(to: Array(SessionStore.searchFolded(joined).utf8))
                 }
                 count = slice.count

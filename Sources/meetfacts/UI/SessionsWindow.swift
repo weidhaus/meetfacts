@@ -1223,7 +1223,7 @@ private struct DetailColumn: View {
     private var content: some View {
         if let session = selected {
             SessionDetail(
-                session: session, pane: model.pane, query: model.query,
+                session: session, pane: model.pane, query: model.searchTerm,
                 onRename: { onRename(session, $0) }
             )
             .id(session.id)

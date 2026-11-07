@@ -1194,6 +1194,7 @@ extension SelfTest {
     private func roundFive(_ c: Checks) throws {
         print("\nUX · window, round 5")
         searchFolding(c)
+        try searchAgreement(c)
         libraryMemo(c)
         try folderReloads(c)
         try durationGuards(c)
@@ -1244,6 +1245,26 @@ extension SelfTest {
         // A match that ends inside ß's "ss" marks the whole ß.
         let partial = SessionStore.ranges(of: "ras", in: "Straße")
         c.expect(partial.map { String("Straße"[$0]) }, ["raß"], "search fold: half of ß marks all of it")
+    }
+
+    /// Review of round 5: the sidebar searches the paragraphs the pane
+    /// does, with the term trimmed as the pane gets it. A phrase across two
+    /// of one speaker's segments used to be a hit in the pane and none in
+    /// the sidebar, which then left the session out of the results.
+    private func searchAgreement(_ c: Checks) throws {
+        let dir = try scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let segments: [Transcript.Segment] = [
+            .init(speaker: "me", start_ms: 0, end_ms: 900, text: "We wrote the action"),
+            .init(speaker: "me", start_ms: 900, end_ms: 1_800, text: "items down."),
+            .init(speaker: "them 1", start_ms: 1_800, end_ms: 2_700, text: "Action items, again."),
+        ]
+        try Transcript(engine: "test", model: "test", created_at: "now", segments: segments).write(to: dir)
+        let session = SessionStore.load(dir: dir)
+        let sidebar = try runBlocking { await TranscriptSearch().hits(for: " action items ", in: [session]) }
+        let pane = SessionStore.blocks(from: segments).map { SessionStore.ranges(of: "action items", in: $0.text).count }
+        c.expect(pane, [1, 1], "search: the pane marks the phrase in both paragraphs, across the segment break")
+        c.expect(sidebar[session.id], pane.reduce(0, +), "search: and the sidebar counts the same")
     }
 
     /// Item 4: the sidebar's lists are worked out once per change of what
