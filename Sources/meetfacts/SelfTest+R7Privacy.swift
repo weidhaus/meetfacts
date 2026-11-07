@@ -138,9 +138,21 @@ extension SelfTest {
         Uninstall.removeLeftovers(home: home)
         c.expect(["licence.txt", "trial"].map { fm.fileExists(atPath: support.appendingPathComponent($0).path) },
                  [false, true], "the old licence file goes at launch; the trial stays")
+        let settings = home.appendingPathComponent(".config/meetfacts")
+        try fm.createDirectory(at: settings, withIntermediateDirectories: true)
+        let broken = settings.appendingPathComponent("config.json.broken-2026-11-07-120000")
+        let voices = support.appendingPathComponent("speakers.json.corrupt-2026-11-07-120000")
+        for url in [broken, voices] { try Data("x".utf8).write(to: url) }
         let plan = Uninstall.plan(home: home, uid: 501, app: nil, protected: [])
         let licence = home.path + "/Library/Application Support/Meetfacts/licence.txt"
         c.expect(plan.paths.contains(licence) && plan.allows(licence), true, "and Uninstall removes it too")
+        c.expect([plan.paths.contains(broken.path) && plan.allows(broken.path), plan.allows(voices.path)], [true, false],
+                 "a copy of settings that couldn’t be read goes, token and all; one of the voices stays, as they do")
+        Uninstall.removeFiles(plan, fileManager: fm)
+        c.expect([broken, voices].map { fm.fileExists(atPath: $0.path) }, [false, true], "and that is what Uninstall does")
+        c.expect(Uninstall.kept(recordings: home.appendingPathComponent("Recordings"), earlier: 0, voiceNotes: nil,
+                                licence: false, unreadableVoices: true).contains { $0.contains("couldn’t read") },
+                 true, "the confirmation lists it under what stays")
     }
 
     /// New meeting.json files keep no email address; old ones still read.
