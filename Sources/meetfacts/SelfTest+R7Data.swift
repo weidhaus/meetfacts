@@ -503,6 +503,8 @@ extension SelfTest {
                  "summary reply: none, stopped at the limit, says the model ran out of room")
         c.expect(reply(#"{"choices":[{"message":{"content":"  "},"finish_reason":"length"}]}"#) == outOfRoom, true,
                  "summary reply: blank text at the limit counts as none")
+        c.expect(reply(#"{"choices":[{"message":{"content":"{\"title\":\"Budg"},"finish_reason":"length"}]}"#) == outOfRoom,
+                 true, "summary reply: text cut off at the limit ran out of room too, never returned as if whole")
         c.expect(reply(#"{"choices":[]}"#).hasPrefix("The model’s reply could not be read"), true,
                  "summary reply: anything else is a reply that could not be read")
         c.expect(OMLXEngine.replyTokens, 8_192, "summary reply: capped, never unbounded")
