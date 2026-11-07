@@ -224,7 +224,7 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     /// sheet, so Install and Relaunch waited there until the window was
     /// closed. Sparkle calls this just before it asks for the quit.
     ///
-    /// It also books Meetfacts to come back in a minute. When the install
+    /// It also books Meetfacts to come back once the installer is done. When the install
     /// fails (seen: the installer refused moving the old app, "Permission
     /// denied"), Sparkle relaunches nothing and launchd does not restart a
     /// clean exit, so the app was simply gone. With the LaunchAgent the job
@@ -237,7 +237,7 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
         for window in NSApp.windows {
             if let sheet = window.attachedSheet { window.endSheet(sheet) }
         }
-        Self.scheduleComeback(agent: Self.agentDescription() != nil, after: 60)
+        Self.scheduleComeback(agent: Self.agentDescription() != nil, after: 2, waitForInstall: true)
     }
 
     // MARK: - Handing over to launchd
@@ -294,7 +294,7 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     /// has gone out (submitted jobs are kept alive until removed).
     @discardableResult
     static func handOffToAgent(after seconds: Int = 2) -> Bool {
-        scheduleComeback(agent: true, after: seconds)
+        scheduleComeback(agent: true, after: seconds, waitForInstall: false)
     }
 
     /// The launchd job that brings Meetfacts back once this process is gone.
@@ -307,41 +307,53 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
 
     /// How long, counted with `comebackPatience` from the end of the first
     /// sleep, the comeback waits for the install to finish: for a build other
-    /// than this one in the bundle, or until then. An install slower than a
-    /// minute and a half is not opened while the bundle is being swapped.
+    /// than this one in the bundle, or for Sparkle's installer to be gone —
+    /// finished, or refused, as a managed Mac's endpoint security refuses it.
+    /// Nothing is started while the bundle is being swapped.
     nonisolated static let comebackInstallLimit = 60
 
-    /// What that job runs, `seconds` from now: a kickstart of the LaunchAgent
-    /// when there is one; otherwise, once process `pid` has exited — within
-    /// `comebackPatience` seconds, or never — and the bundle holds a build
-    /// other than `build`, or `comebackInstallLimit` is up, `open -g` of
-    /// `bundle`: Launch Services' own start, as Finder's would be, kept in
-    /// the background. Then it removes itself. The pid, the path and the
-    /// build are the script's arguments, so none is ever parsed as shell. Pure.
+    /// What that job runs, `seconds` from now. Once process `pid` has exited
+    /// — within `comebackPatience` seconds, or never, and then nothing is
+    /// started — and, with `waitForInstall`, after three seconds more, the
+    /// bundle holds a build other than `build`, or no `Autoupdate` process is
+    /// left (seen twice, a second apart), or `comebackInstallLimit` is up: a
+    /// kickstart of the LaunchAgent when there is one, else `open -g` of
+    /// `bundle` (Launch Services' own start, as Finder's would be, kept in
+    /// the background). Then it removes itself. A blocked install used to
+    /// leave nothing running for a fixed minute; now it is a few seconds.
+    /// Only Sparkle's relaunch waits for an install: a hand-off from Finder
+    /// or a relaunched copy has none to wait for, and waited seven seconds,
+    /// or a minute while any app's `Autoupdate` ran. The pid, the path and
+    /// the build are the script's arguments, so none is ever parsed as shell. Pure.
     nonisolated static func comeback(
-        agent: Bool, after seconds: Int, uid: uid_t, pid: Int32, bundle: String, build: String
+        agent: Bool, after seconds: Int, waitForInstall: Bool, uid: uid_t, pid: Int32, bundle: String, build: String
     ) -> [String] {
-        let start = agent
-            ? "/bin/launchctl kickstart gui/\(uid)/\(LoginItem.label)"
-            : #"i=0; while /bin/kill -0 "$1" 2>/dev/null && [ "$i" -lt \#(comebackPatience) ]; do /bin/sleep 1; i=$((i+1)); done; "#
-                + #"/bin/kill -0 "$1" 2>/dev/null || { while [ "$i" -lt \#(comebackInstallLimit) ]; do "#
-                + #"v=$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$2/Contents/Info.plist" 2>/dev/null) || v=; "#
-                + #"[ -n "$v" ] && [ "$v" != "$3" ] && break; /bin/sleep 1; i=$((i+1)); done; /usr/bin/open -g "$2"; }"#
-        let script = "/bin/sleep \(seconds); \(start); /bin/launchctl remove \(comebackJob)"
+        let start = agent ? "/bin/launchctl kickstart gui/\(uid)/\(LoginItem.label)" : #"/usr/bin/open -g "$2""#
+        let installer = "/usr/bin/pgrep -x Autoupdate >/dev/null"
+        let install = #"/bin/sleep 3; gone=0; while [ "$i" -lt \#(comebackInstallLimit) ]; do "#
+            + #"v=$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$2/Contents/Info.plist" 2>/dev/null) || v=; "#
+            + #"[ -n "$v" ] && [ "$v" != "$3" ] && break; "#
+            + "if \(installer); then gone=0; else gone=$((gone+1)); [ \"$gone\" -ge 2 ] && break; fi; "
+            + #"/bin/sleep 1; i=$((i+1)); done; "#
+        let wait = #"i=0; while /bin/kill -0 "$1" 2>/dev/null && [ "$i" -lt \#(comebackPatience) ]; do /bin/sleep 1; i=$((i+1)); done; "#
+            + #"/bin/kill -0 "$1" 2>/dev/null || { "# + (waitForInstall ? install : "")
+        let script = "/bin/sleep \(seconds); \(wait)\(start); }; /bin/launchctl remove \(comebackJob)"
         return ["/bin/sh", "-c", script, "sh", String(pid), bundle, build]
     }
 
     /// Book the comeback. False when it could not be: no LaunchAgent and no
     /// app bundle to open (a bare binary), or launchctl refused.
     @discardableResult
-    static func scheduleComeback(agent: Bool, after seconds: Int) -> Bool {
+    static func scheduleComeback(agent: Bool, after seconds: Int, waitForInstall: Bool) -> Bool {
         let bundle = Bundle.main.bundlePath
         guard agent || bundle.hasSuffix(".app") else { return false }
         _ = launchctl(["remove", comebackJob])
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         let status = launchctl(
             ["submit", "-l", comebackJob, "--"]
-                + comeback(agent: agent, after: seconds, uid: getuid(), pid: getpid(), bundle: bundle, build: build))
+                + comeback(
+                    agent: agent, after: seconds, waitForInstall: waitForInstall, uid: getuid(), pid: getpid(),
+                    bundle: bundle, build: build))
         guard status == 0 else {
             FileHandle.standardError.write(Data(
                 "could not book Meetfacts' comeback: launchctl submit exited \(status)\n".utf8))

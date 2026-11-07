@@ -774,7 +774,7 @@ extension SelfTest {
     /// to its opening; only notes that still do not fit are cut, between
     /// parts, and the summary then says exactly how far they reach.
     private func coverage(_ c: Checks) throws {
-        enum Condense: Sendable { case shrinks, grows, barely }
+        enum Condense: Sendable { case shrinks, grows, barely, outOfRoom }
         struct Scripted: SummaryEngine {
             let condensing: Condense
             var name: String { "scripted" }
@@ -785,6 +785,7 @@ extension SelfTest {
                 case .shrinks: "NOTE \(text.count)"
                 case .grows: text + text
                 case .barely: "NOTE " + text.prefix(text.count * 9 / 10)
+                case .outOfRoom: throw SummaryError.ranOutOfRoom
                 }
             }
             func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary {
@@ -805,6 +806,10 @@ extension SelfTest {
                 try await Summarizer.summarize(long, context: nil, engine: Scripted(condensing: condensing))
             }
         }
+        var failed: String?
+        do { _ = try run(.outOfRoom, 300) } catch { failed = SessionStore.summaryFailure(error) }
+        c.expect(failed, SessionStore.summaryFailure(SummaryError.ranOutOfRoom),
+                 "coverage: a part whose notes ran out of room fails the summary, saying so — never counted as covered")
         let condensed = try run(.shrinks, 300)
         c.expect(condensed.coverage, nil, "coverage: a condensed transcript covers the whole meeting")
         c.expect(condensed.overview.hasPrefix("NOTE") && condensed.overview.count <= 2_000, true,

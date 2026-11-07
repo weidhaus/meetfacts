@@ -47,6 +47,8 @@ final class SystemAudioRecorder {
     private var _firstBufferUptime: TimeInterval?
     private var _lastBufferUptime: TimeInterval?
     private var _writeError: String?
+    /// Only the IO proc's queue touches it.
+    private var writes = WriteFailures()
 
     private var file: AVAudioFile? {
         get { lock.lock(); defer { lock.unlock() }; return _file }
@@ -321,9 +323,10 @@ final class SystemAudioRecorder {
                 } else {
                     try file.write(from: buffer)
                 }
+                self.writes.note(nil, track: "system")
             } catch {
                 self.writeError = error.localizedDescription
-                FileHandle.standardError.write(Data("system track write failed: \(error)\n".utf8))
+                self.writes.note(error, track: "system")
             }
         }
         guard status == noErr, let procID else { throw RecorderError.ioProcCreationFailed(status) }

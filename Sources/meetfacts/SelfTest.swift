@@ -146,6 +146,8 @@ struct SelfTest: ParsableCommand {
             ("voiceNoteOgg", VoiceNoteOggChecks.systemReadsOgg),
             ("voiceNoteOverlay", VoiceNoteOverlayChecks.render),
             ("r6Life", r6Life),
+            ("r7Data", r7Data),
+            ("r7Privacy", r7Privacy),
         ]
     }
 

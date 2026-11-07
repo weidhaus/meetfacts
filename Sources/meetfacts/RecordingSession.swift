@@ -146,10 +146,10 @@ final class RecordingSession: @unchecked Sendable {
     /// once stopped). Main actor only, like `stop()`.
     private var liveLock: Int32 = -1
 
-    /// Open and lock `liveMarker` in `dir`, or -1 when it can't be: the age
-    /// of the tracks is then the only guard.
-    static func lockLive(_ dir: URL) -> Int32 {
-        let fd = open(dir.appendingPathComponent(liveMarker).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    /// Open and lock `liveMarker` (or another marker `name`) in `dir`, or -1
+    /// when it can't be: the age of the tracks is then the only guard.
+    static func lockLive(_ dir: URL, _ name: String = liveMarker) -> Int32 {
+        let fd = open(dir.appendingPathComponent(name).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return -1 }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             close(fd)
@@ -297,7 +297,9 @@ final class RecordingSession: @unchecked Sendable {
             withJSONObject: meta,
             options: [.prettyPrinted, .sortedKeys]
         ) {
-            try? data.write(to: dir.appendingPathComponent("meta.json"))
+            // Whole or not at all: a meta.json cut short by a full disk or a
+            // power cut read as a session that failed at every launch.
+            try? data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
         }
         // After meta.json: a scan sees the lock, or a stopped session.
         unlockLive()
@@ -322,7 +324,11 @@ final class RecordingSession: @unchecked Sendable {
     /// resumable, and the worst case is tracks larger than they needed to be
     /// — never one that cannot be transcribed. Best-effort: a track that
     /// fails to compress stays as LPCM, which is bigger but perfectly readable.
-    static func compressTracks(in dir: URL) {
+    /// Returns the tracks that are still LPCM: each is tried again next
+    /// time, and a track already AAC is never encoded twice.
+    @discardableResult
+    static func compressTracks(in dir: URL) -> [String] {
+        var failed: [String] = []
         for name in ["mic.caf", "system.caf"] {
             let url = dir.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
@@ -331,7 +337,10 @@ final class RecordingSession: @unchecked Sendable {
             let format = (try? AVAudioFile(forReading: url))?.fileFormat.settings[AVFormatIDKey] as? NSNumber
             guard format?.uint32Value != kAudioFormatMPEG4AAC else { continue }
             let before = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            guard Transcode.toAAC(url) else { continue }
+            guard Transcode.toAAC(url) else {
+                failed.append(name)
+                continue
+            }
             let after = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             if before > 0, after > 0 {
                 FileHandle.standardError.write(Data(
@@ -340,5 +349,6 @@ final class RecordingSession: @unchecked Sendable {
                         Double(before) / 1_000_000, Double(after) / 1_000_000).utf8))
             }
         }
+        return failed
     }
 }
