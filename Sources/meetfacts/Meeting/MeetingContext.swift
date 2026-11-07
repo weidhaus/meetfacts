@@ -1,5 +1,6 @@
 import EventKit
 import Foundation
+import Synchronization
 
 /// What meetfacts knows about the meeting a recording belongs to.
 ///
@@ -89,19 +90,62 @@ enum CalendarLookup {
     }
 
     /// The meeting covering `date`, if any.
-    static func meeting(at date: Date = Date(), store: EKEventStore = EKEventStore())
-        -> MeetingContext?
-    {
-        guard authorization == .fullAccess else { return nil }
-        let predicate = store.predicateForEvents(
-            withStart: date.addingTimeInterval(-60 * 60),
-            end: date.addingTimeInterval(60 * 60),
-            calendars: nil)
-        let events = store.events(matching: predicate)
-            .filter { !$0.isAllDay }
-            .filter { $0.startDate <= date && $0.endDate >= date }
-        guard let event = bestEvent(events) else { return nil }
-        return context(from: event)
+    static func meeting(at date: Date = Date()) -> MeetingContext? {
+        guard authorization == .fullAccess else {
+            // A store made before access was granted can go on seeing no
+            // calendars after it is; the next grant starts from a new one.
+            SharedStore.shared.drop()
+            return nil
+        }
+        return SharedStore.shared.use { store in
+            let predicate = store.predicateForEvents(
+                withStart: date.addingTimeInterval(-60 * 60),
+                end: date.addingTimeInterval(60 * 60),
+                calendars: nil)
+            let events = store.events(matching: predicate)
+                .filter { !$0.isAllDay }
+                .filter { $0.startDate <= date && $0.endDate >= date }
+            return bestEvent(events).map(context(from:))
+        }
+    }
+
+    /// One event store for the life of the app. The meeting watch asks every
+    /// 20 s, and a store per ask opened and closed a calaccessd connection
+    /// each time. Reset when EventKit says the calendar database changed, so
+    /// the next ask reads the change. Used under a lock, from whatever thread
+    /// asks; the notification only raises a flag, as EventKit can post it
+    /// from inside a call made under that lock.
+    final class SharedStore: @unchecked Sendable {
+        static let shared = SharedStore()
+
+        private let lock = NSLock()
+        private var store: EKEventStore?
+        private let changed = Atomic<Bool>(false)
+        private var observer: NSObjectProtocol?
+
+        func use<T>(_ body: (EKEventStore) -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            if let store {
+                if changed.exchange(false, ordering: .relaxed) { store.reset() }
+                return body(store)
+            }
+            let fresh = EKEventStore()
+            changed.store(false, ordering: .relaxed)
+            observer = NotificationCenter.default.addObserver(
+                forName: .EKEventStoreChanged, object: fresh, queue: nil
+            ) { [weak self] _ in self?.changed.store(true, ordering: .relaxed) }
+            store = fresh
+            return body(fresh)
+        }
+
+        func drop() {
+            lock.lock()
+            defer { lock.unlock() }
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            store = nil
+        }
     }
 
     /// The next meeting starting within `within`, for the "about to start" nudge.

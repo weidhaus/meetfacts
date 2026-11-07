@@ -128,6 +128,13 @@ final class Updater: NSObject, SPUUpdaterDelegate {
 
     // MARK: - Handing over to launchd
 
+    /// Started by launchd as the LaunchAgent itself, which sets
+    /// XPC_SERVICE_NAME to the job's label: nothing to hand off to, so the
+    /// `launchctl print` below (75 ms at every launch) need not run.
+    nonisolated static func launchedByAgent(_ environment: [String: String]) -> Bool {
+        environment["XPC_SERVICE_NAME"] == LoginItem.label
+    }
+
     /// `launchctl print` for our LaunchAgent, or nil when it is not loaded.
     nonisolated static func agentDescription() -> String? {
         let task = Process()

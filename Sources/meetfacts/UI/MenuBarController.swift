@@ -6,7 +6,16 @@ import EventKit
 /// (since we run as `.accessory` — no dock icon, no main window).
 @MainActor
 final class MenuBarController: NSObject {
-    private let statusItem: NSStatusItem
+    /// Nil only in the selftest, which builds the menu without putting
+    /// anything in the menu bar.
+    private let statusItem: NSStatusItem?
+    let menu = NSMenu()
+    /// Above the rows that carry a sign — problems, notifications off, the
+    /// licence hint — hidden while none shows (`showAlertsSection`). macOS 26
+    /// indents every title in a section once one item in it has an image, so
+    /// sharing the state line's section put the state, the countdown and the
+    /// transcription rows over an empty icon column.
+    private let alertsSeparator = NSMenuItem.separator()
     private let stateLabel: NSMenuItem
     private let transcriptionLabel: NSMenuItem
     /// Says the offline grace window is running out, while there is still time
@@ -105,10 +114,10 @@ final class MenuBarController: NSObject {
     /// A microphone was chosen in the menu — applied to a recording in progress too.
     var onMicPicked: (() -> Void)?
 
-    override init() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    init(statusBar: NSStatusBar? = .system) {
+        statusItem = statusBar?.statusItem(withLength: NSStatusItem.variableLength)
 
-        let menu = NSMenu()
+        let menu = menu
         menu.autoenablesItems = false
 
         stateLabel = NSMenuItem(title: "Idle", action: nil, keyEquivalent: "")
@@ -125,16 +134,6 @@ final class MenuBarController: NSObject {
         keepRecordingItem.isHidden = true
         menu.addItem(keepRecordingItem)
 
-        notificationsItem = NSMenuItem(
-            title: "Notifications are off",
-            action: #selector(openNotificationSettings),
-            keyEquivalent: ""
-        )
-        notificationsItem.subtitle = "Problems show only in this menu, not as they happen."
-        notificationsItem.image = Self.warningImage(.warning)
-        notificationsItem.isHidden = true
-        menu.addItem(notificationsItem)
-
         transcriptionLabel = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         transcriptionLabel.isEnabled = false
         transcriptionLabel.isHidden = true
@@ -144,6 +143,20 @@ final class MenuBarController: NSObject {
             title: "Retry Transcription", action: #selector(retryClicked), keyEquivalent: "")
         retryItem.isHidden = true
         menu.addItem(retryItem)
+
+        // Problem rows go in here, at the top of this section (`setProblems`).
+        alertsSeparator.isHidden = true
+        menu.addItem(alertsSeparator)
+
+        notificationsItem = NSMenuItem(
+            title: "Notifications are off",
+            action: #selector(openNotificationSettings),
+            keyEquivalent: ""
+        )
+        notificationsItem.subtitle = "Problems show only in this menu, not as they happen."
+        notificationsItem.image = Self.warningImage(.warning)
+        notificationsItem.isHidden = true
+        menu.addItem(notificationsItem)
 
         licenceHint = NSMenuItem(title: "", action: #selector(licenceHintClicked), keyEquivalent: "")
         licenceHint.isHidden = true
@@ -252,13 +265,13 @@ final class MenuBarController: NSObject {
             item.target = self
         }
 
-        statusItem.menu = menu
+        statusItem?.menu = menu
         menu.delegate = self
         rebuildAudioMenus()
 
         // Image only, always: the problem badge is drawn into the glyph, so
         // the item keeps one width and its neighbours never move.
-        statusItem.button?.imagePosition = .imageOnly
+        statusItem?.button?.imagePosition = .imageOnly
         showState()
     }
 
@@ -267,7 +280,7 @@ final class MenuBarController: NSObject {
     func acceptVoiceNoteDrops(into folders: VoiceNoteFolders?) {
         dropTarget?.detach()
         dropTarget = nil
-        guard let folders, let button = statusItem.button else { return }
+        guard let folders, let button = statusItem?.button else { return }
         dropTarget = VoiceNoteDropTarget(button: button, folders: folders)
     }
 
@@ -404,9 +417,9 @@ final class MenuBarController: NSObject {
             named.accessibilityDescription = "\(image.accessibilityDescription ?? "Meetfacts"), \(alertText)"
             image = named
         }
-        statusItem.button?.image = image
-        statusItem.button?.toolTip = alertText.map { "Meetfacts — \($0)" }
-        statusItem.button?.contentTintColor = Self.isRed(recording: recording, badge: badge) ? .systemRed : nil
+        statusItem?.button?.image = image
+        statusItem?.button?.toolTip = alertText.map { "Meetfacts — \($0)" }
+        statusItem?.button?.contentTintColor = Self.isRed(recording: recording, badge: badge) ? .systemRed : nil
     }
 
     /// Red means you are being recorded, so it goes the moment you are not: a
@@ -475,18 +488,18 @@ final class MenuBarController: NSObject {
     /// for the first: filled while you are not being recorded, a ring for a
     /// warning. Stays in sight after the notification is gone.
     func setProblems(_ problems: [Health.Problem]) {
-        guard let menu = statusItem.menu else { return }
         for item in problemItems {
             item.submenu = nil   // a menu has one supermenu; the meter's goes to the new row
             menu.removeItem(item)
         }
         problemMicMenus = []
         problemItems = problems.map(problemItem)
-        var slot = menu.index(of: notificationsItem)
+        var slot = menu.index(of: alertsSeparator) + 1
         for item in problemItems {
             menu.insertItem(item, at: slot)
             slot += 1
         }
+        showAlertsSection()
         if !problemMicMenus.isEmpty {
             let mics = AudioDevices.inputs(), configured = Config.inputDeviceUID()
             for menu in problemMicMenus { fillMicMenu(menu, mics: mics, configured: configured) }
@@ -531,9 +544,35 @@ final class MenuBarController: NSObject {
         case AppLink.models?: SessionsWindowController.shared.show(settings: true, tab: .models)
         case AppLink.licence?: SessionsWindowController.shared.show(settings: true, tab: .licence)
         case AppLink.update?: Updater.shared.checkForUpdates()
-        case AppLink.menu?, AppLink.microphone?, AppLink.soundCheck?: statusItem.button?.performClick(nil)
+        case AppLink.menu?, AppLink.microphone?, AppLink.soundCheck?: statusItem?.button?.performClick(nil)
         case let string?: if let url = URL(string: string) { NSWorkspace.shared.open(url) }
         }
+    }
+
+    /// The alerts' section shows while any of its rows does.
+    private func showAlertsSection() {
+        alertsSeparator.isHidden = problemItems.isEmpty && notificationsItem.isHidden && licenceHint.isHidden
+    }
+
+    /// Visible titles of every section, in `menu` or any submenu, whose
+    /// visible rows are a mix of with and without an image: macOS 26 lines
+    /// up a section's titles once one row has an image, so the rest sit
+    /// indented over nothing. A row drawn by its own view is left out.
+    static func mixedSections(in menu: NSMenu) -> [[String]] {
+        var sections: [[NSMenuItem]] = [[]]
+        var mixed: [[String]] = []
+        for item in menu.items where !item.isHidden {
+            if item.isSeparatorItem {
+                sections.append([])
+                continue
+            }
+            if item.view == nil { sections[sections.count - 1].append(item) }
+            if let submenu = item.submenu { mixed += mixedSections(in: submenu) }
+        }
+        for section in sections where Set(section.map { $0.image != nil }).count > 1 {
+            mixed.append(section.map { "\($0.image == nil ? "" : "⚠ ")\($0.title)" })
+        }
+        return mixed
     }
 
     /// The menu's warning sign: red for "you are not being recorded", the
@@ -555,7 +594,7 @@ final class MenuBarController: NSObject {
 
     /// VoiceOver says it, whichever app is in front (`MenuAnnouncer`).
     private func say(_ text: String?) {
-        guard let text, let button = statusItem.button else { return }
+        guard let text, let button = statusItem?.button else { return }
         NSAccessibility.post(
             element: button, notification: .announcementRequested,
             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
@@ -636,6 +675,7 @@ final class MenuBarController: NSObject {
                 view.setLevel(levels?.system, row: 1)
             }
         }
+        timer.tolerance = 0.005
         RunLoop.main.add(timer, forMode: .common)
         soundCheckTimer = timer
         onSoundCheckStart?()
@@ -654,6 +694,7 @@ final class MenuBarController: NSObject {
                 self.liveMeter.setLevel(levels?.system, row: 1)
             }
         }
+        timer.tolerance = 0.005
         RunLoop.main.add(timer, forMode: .common)
         liveMeterTimer = timer
     }
@@ -676,7 +717,7 @@ extension MenuBarController: NSMenuDelegate {
             startSoundCheck(menu === soundCheckMenu ? soundCheckView : problemSoundCheckView)
             return
         }
-        guard menu === statusItem.menu else { return }
+        guard menu === self.menu else { return }
         onMenuOpen?()
         startLiveMeter()
         rebuildAudioMenus()
@@ -690,19 +731,25 @@ extension MenuBarController: NSMenuDelegate {
         // rather than here. The answer arrives asynchronously, so this menu
         // shows the previous one and the next open is current — which beats
         // blocking the menu on a round trip.
-        notificationsItem.isHidden = !Notifications.isBundled || Notifications.isAuthorized
-        // Not off, only never asked (the welcome window closed before its
-        // step): clicking asks, so the row says that.
-        notificationsItem.title = Notifications.neverAnswered ? "Notifications aren’t set up" : "Notifications are off"
+        showNotificationsOff(
+            Notifications.isBundled && !Notifications.isAuthorized, neverAnswered: Notifications.neverAnswered)
         Notifications.refresh()
         refreshLicenceHint()
+    }
+
+    func showNotificationsOff(_ off: Bool, neverAnswered: Bool) {
+        notificationsItem.isHidden = !off
+        // Not off, only never asked (the welcome window closed before its
+        // step): clicking asks, so the row says that.
+        notificationsItem.title = neverAnswered ? "Notifications aren’t set up" : "Notifications are off"
+        showAlertsSection()
     }
 
     /// The meter stops reading — and devices it opened close — the moment
     /// the submenu does.
     func menuDidClose(_ menu: NSMenu) {
         if menu === soundCheckMenu || menu === problemSoundCheckMenu { stopSoundCheck() }
-        if menu === statusItem.menu {
+        if menu === self.menu {
             liveMeterTimer?.invalidate()
             liveMeterTimer = nil
         }
@@ -712,18 +759,26 @@ extension MenuBarController: NSMenuDelegate {
     /// nothing. Read from the cached record on every open, which is exactly
     /// when it can have gone stale. Either opens Settings › Licence.
     private func refreshLicenceHint() {
-        let record = LicenceStore.keychain.read()
-        let trial = Self.trialHint(Entitlement.resolve(record: record, trialStarted: Trial.started(), now: Date()))
-        guard let text = LicenceStore.offlineWarning(for: record) ?? trial else {
-            licenceHint.isHidden = true
-            return
+        let (record, trialStarted) = LicenceCache.shared.stored()
+        let trial = Self.trialHint(Entitlement.resolve(record: record, trialStarted: trialStarted, now: Date()))
+        if let offline = LicenceStore.offlineWarning(for: record) {
+            showLicenceHint(offline, trial: false)
+        } else {
+            showLicenceHint(trial, trial: true)
         }
-        licenceHint.isHidden = false
-        licenceHint.title = text
-        // A trial running out is news, not a fault: no warning sign.
-        let isTrial = text == trial
-        licenceHint.image = isTrial ? nil : Self.warningImage(.warning)
-        licenceHint.subtitle = isTrial ? "Then summaries, meeting alerts and calendar titles stop. Recording and transcripts stay free." : nil
+    }
+
+    /// The licence hint's row, or none for nil. A trial running out is
+    /// news, not a fault: an hourglass, not a warning sign — but a sign all
+    /// the same, as it shares its section with the problem rows.
+    func showLicenceHint(_ text: String?, trial: Bool) {
+        licenceHint.isHidden = text == nil
+        licenceHint.title = text ?? ""
+        licenceHint.image = trial
+            ? NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Trial")
+            : Self.warningImage(.warning)
+        licenceHint.subtitle = trial ? "Then summaries, meeting alerts and calendar titles stop. Recording and transcripts stay free." : nil
+        showAlertsSection()
     }
 
     /// The menu's line in the trial's last three days, nil before them; a
@@ -809,7 +864,7 @@ extension MenuBarController: NSMenuDelegate {
         systemAudioMenu.addItem(flip)
     }
 
-    private func fillMicMenu(_ menu: NSMenu, mics: [AudioDevices.Device], configured: String?) {
+    func fillMicMenu(_ menu: NSMenu, mics: [AudioDevices.Device], configured: String?) {
         menu.removeAllItems()
         let systemDefault = NSMenuItem(
             title: "System Default", action: #selector(micPicked(_:)), keyEquivalent: "")

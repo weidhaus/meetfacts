@@ -138,6 +138,16 @@ enum SpeakerNaming {
         )
     }
 
+    /// The invite's names to offer for `speaker`: each once, whatever its
+    /// case, and not the name the speaker already has. A calendar lists the
+    /// same person twice often enough, and a list that offers "rename Alex
+    /// to Alex" is offering nothing.
+    static func inviteNames(_ candidates: [String], for speaker: String) -> [String] {
+        func key(_ name: String) -> String { name.trimmingCharacters(in: .whitespaces).lowercased() }
+        var seen: Set<String> = [key(speaker)]
+        return candidates.filter { seen.insert(key($0)).inserted }
+    }
+
     // MARK: -
 
     @discardableResult

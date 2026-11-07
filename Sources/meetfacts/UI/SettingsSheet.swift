@@ -273,7 +273,10 @@ private struct GeneralSettings: View {
                 .labelsHidden()
             }
 
-            SettingsSection(title: "Closing", failure: failure) {
+            SettingsSection(
+                title: "Closing", note: "Quitting stops the recorder too. ⌘W always just closes the window.",
+                failure: failure
+            ) {
                 Picker(
                     "⌘Q",
                     selection: $commandQQuits.saving(in: "Closing", $failure) {
@@ -285,7 +288,6 @@ private struct GeneralSettings: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                note("Quitting stops the recorder too. ⌘W always just closes the window.")
             }
 
             SettingsSection(

@@ -72,6 +72,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         // behind a closed window is a sound with no source. Paused, not
         // stopped, so reopening the window finds it where it was.
         model.player.pause()
+        // Tens of megabytes at a thousand meetings, for a window nobody is
+        // looking at. Searching again reads the transcripts again.
+        Task { [search = model.search] in await search.clear() }
         if let window { windowClosed(window) }
         onClose?()
     }
@@ -88,10 +91,11 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         model.reload()
     }
 
-    /// A licence activated in Settings unlocks the summary behind it the
-    /// moment the library is in front again.
+    /// A licence activated in Settings unlocks the summary behind it, and
+    /// another speech model chosen there changes the marks, the moment the
+    /// library is in front again.
     func windowDidBecomeKey(_ notification: Notification) {
-        model.allowsPro = LicenceStore.allowsPro
+        model.refreshFlags()
     }
 
     /// Back to a menu-bar agent once neither window is open: a Dock tile for
@@ -107,8 +111,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// Open the window on one session, by its folder name — a notification's
     /// default action lands here.
     func show(session: String) {
-        show()
-        model.reveal(session)
+        open { $0.reveal(session) }
     }
 
     /// Open the window, or with `settings` the Settings window at `tab`.
@@ -118,9 +121,18 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
             self.settings.show(tab)
             return
         }
-        // Sessions are written by the daemon while this window sits closed,
-        // and a stale list is worse than none.
-        model.reload()
+        open()
+    }
+
+    /// Sessions are written by the daemon while this window sits closed,
+    /// and a stale list is worse than none: read again, then `select` and,
+    /// failing that, the top of the list. The window opens at once, on the
+    /// list it last showed.
+    private func open(select: @escaping @MainActor (SessionsModel) -> Void = { _ in }) {
+        model.reload { [model] in
+            select(model)
+            model.selectFirstIfNone()
+        }
         present(window ?? makeWindow())
     }
 
@@ -614,12 +626,19 @@ final class LineEditingKeys: NSObject, NSMenuDelegate {
 @MainActor
 @Observable
 final class SessionsModel {
-    var sessions: [Session] = []
+    var sessions: [Session] = [] {
+        didSet {
+            libraryInputs &+= 1
+            edits &+= 1
+        }
+    }
     /// A set, not one id: the list supports shift- and command-click so a
     /// run of old sessions can be cleared in one go.
     var selection: Set<Session.ID> = []
     var query = ""
-    var hits: [Session.ID: Int] = [:]
+    var hits: [Session.ID: Int] = [:] { didSet { libraryInputs &+= 1 } }
+    /// The sidebar's order, remembered between launches.
+    var sort = SessionSort(rawValue: Config.sessionSort() ?? "") ?? .newest
     var pane: Pane = .transcript
     /// The sidebar, shown or hidden from View › Hide Sidebar.
     var columns: NavigationSplitViewVisibility = .all
@@ -668,9 +687,13 @@ final class SessionsModel {
     var revealRequest: Session.ID?
     /// What the app is doing with each session, from the activity hook.
     /// Idle sessions are absent.
-    private(set) var activities: [Session.ID: SessionActivity] = [:]
+    private(set) var activities: [Session.ID: SessionActivity] = [:] { didSet { libraryInputs &+= 1 } }
     /// Counts re-reads, so a pane showing "no transcript yet" can look again.
     private(set) var reloads = 0
+    /// The sessions have been read at least once. Until then an empty list
+    /// is not an empty library, and the window says nothing rather than
+    /// offer to start the first recording.
+    private(set) var listed = false
     /// Read with the sessions, for the rows' marks: whether the speech
     /// model is installed, and whether transcription is on at all.
     private(set) var modelsReady = true
@@ -679,6 +702,9 @@ final class SessionsModel {
     private(set) var speechModel: LocalModel?
     /// The library's Needs Attention filter.
     var attentionOnly = false
+    /// A recording runs or is starting, as the daemon last said: the empty
+    /// library's Start Recording waits for it.
+    var recording = false
     /// Transcript and summary text size (View › Bigger, Smaller, Actual
     /// Size), remembered between launches.
     var readingSize = ReadingSize.stored() {
@@ -687,6 +713,30 @@ final class SessionsModel {
     /// The audio of the selected session. One per window, because it belongs
     /// to the window's selection rather than to whichever pane is showing.
     @ObservationIgnored let player = SessionPlayer()
+    /// Search across every transcript, with what it has read so far.
+    @ObservationIgnored let search = TranscriptSearch()
+    /// How the licence is read: the keychain, except in the selftest.
+    @ObservationIgnored private let licence: @MainActor () -> Bool
+    /// Where what the app is doing is asked: the window controller's
+    /// `activity`. The selftest answers itself rather than build the shared
+    /// controller, whose own model reads the licence.
+    @ObservationIgnored var activityLookup: @MainActor () -> ((URL) -> SessionActivity)? = {
+        SessionsWindowController.shared.activity
+    }
+    /// Moves whenever the sessions, the search results or what the app is
+    /// doing with a session change: the other inputs of `library` are
+    /// compared directly.
+    @ObservationIgnored private var libraryInputs = 0
+    /// Full reads started, the last one shown, and the changes to the list
+    /// made here or held back for a read under way (`land`).
+    @ObservationIgnored private var scans = 0
+    @ObservationIgnored private var landed = 0
+    @ObservationIgnored private var edits = 0
+    /// What waits for the read under way: the selection, when the window opens.
+    @ObservationIgnored private var afterScan: [@MainActor () -> Void] = []
+    @ObservationIgnored private var memo: (key: LibraryKey, value: Library)?
+    /// How many times `library` has been worked out, for the selftest.
+    @ObservationIgnored private(set) var libraryBuilds = 0
 
     struct FindRequest: Equatable {
         let step: Int
@@ -709,9 +759,16 @@ final class SessionsModel {
         let message: String
     }
 
-    /// `allowsPro` given only by the selftest, which must not read the keychain.
-    init(allowsPro: Bool = LicenceStore.allowsPro) {
-        self.allowsPro = allowsPro
+    /// One full read: which, and the list's edits when it began.
+    struct Scan {
+        let number: Int
+        let edits: Int
+    }
+
+    /// `licence` given only by the selftest, which must not read the keychain.
+    init(licence: @escaping @MainActor () -> Bool = { LicenceStore.allowsPro }) {
+        self.licence = licence
+        self.allowsPro = licence()
         // A recording that stops, a transcript that lands, a summary that is
         // written: each re-reads the list, so the pane that was waiting for
         // it fills in without the window being reopened. Only while the
@@ -721,27 +778,132 @@ final class SessionsModel {
             forName: .sessionActivityChanged, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                if SessionsWindowController.shared.isOnScreen { self?.reload() }
+                if SessionsWindowController.shared.isOnScreen { self?.activityChanged() }
             }
         }
     }
 
-    func reload() {
+    /// Every session folder read again: opening the window, Refresh, and
+    /// a change of recordings folder. Other processes add and remove
+    /// folders, and only a full read sees that.
+    ///
+    /// Off the main thread: a thousand folders on a NAS took seconds, and
+    /// the window — opening, coming back from the Dock — waited for them.
+    /// The list on screen stays until the new one lands; `then` runs once
+    /// it has, so a selection made on opening is made against it.
+    func reload(then: (@MainActor () -> Void)? = nil) {
+        refreshFlags()
+        if let then { afterScan.append(then) }
+        let scan = startScan()
+        let root = Config.resolveRoot(cliOverride: nil)
+        Task { [weak self] in
+            let read = await Task.detached(priority: .userInitiated) { SessionStore.list(root: root) }.value
+            self?.land(read, from: scan)
+        }
+    }
+
+    /// What the rows' marks, the Needs Attention count and the summary read
+    /// besides the sessions: whether the speech model is installed, which
+    /// one this Mac uses, whether transcription is on, and the licence. A
+    /// few small reads, made again whenever Settings may have changed one.
+    func refreshFlags() {
+        // Each only when it changed: setting a value, even the same one,
+        // redraws whatever reads it, and the list is three thousand rows.
+        let ready = SessionStore.NoTranscript.speechModelReady()
+        if ready != modelsReady { modelsReady = ready }
+        let wanted = ModelsCommand.wanted().first
+        if wanted != speechModel { speechModel = wanted }
+        let on = Config.transcriptionEnabled()
+        if on != transcriptionOn { transcriptionOn = on }
+        let pro = licence()
+        if pro != allowsPro { allowsPro = pro }
+    }
+
+    /// A full read is under way, and its list not shown yet.
+    var scanning: Bool { landed != scans }
+
+    /// Number a full read before it starts; only the latest one lands.
+    func startScan() -> Scan {
+        scans += 1
+        return Scan(number: scans, edits: edits)
+    }
+
+    /// A full read finished. Dropped when a later one has begun. Read again
+    /// when the list was changed here meanwhile — a rename, a trash, an
+    /// activity change — since this read may predate it and would undo it.
+    func land(_ read: [Session], from scan: Scan) {
+        guard scan.number == scans else { return }
+        guard scan.edits == edits else { return reload() }
+        landed = scan.number
+        if read != sessions { sessions = read }
+        if !listed { listed = true }
         reloads += 1
-        modelsReady = SessionStore.NoTranscript.speechModelReady()
-        speechModel = ModelsCommand.wanted().first
-        transcriptionOn = Config.transcriptionEnabled()
-        sessions = SessionStore.list()
-        allowsPro = LicenceStore.allowsPro
-        // Gone from disk while the window was closed: not selected any more.
-        let ids = Set(sessions.map(\.id))
-        selection = selection.filter(ids.contains)
+        forgetGone()
         refreshActivities()
+        let waiting = afterScan
+        afterScan = []
+        for then in waiting { then() }
+    }
+
+    /// One session read again, after an edit made here: a rename, a
+    /// correction, a speaker named or merged. Only its folder changed.
+    func reload(_ id: Session.ID) {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return reload() }
+        // A correction or a speaker named leaves the row as it was, and the
+        // list is not touched.
+        let read = SessionStore.load(dir: sessions[index].dir)
+        if read != sessions[index] { sessions[index] = read }
+        reloads += 1
+    }
+
+    /// The app started or finished something. What it is doing with each
+    /// session, then only the folders that changed with it — a recording
+    /// that stopped, a transcript or summary that landed — and any that came
+    /// or went: a recording starting is a new folder. Listing the folder is
+    /// cheap; reading every session again for this took a fifth of a second
+    /// at a thousand.
+    func activityChanged() {
+        // An engine, a model or a licence changed in Settings changes the
+        // marks too.
+        refreshFlags()
+        // A full read under way may have read the folders before this
+        // change: it reads again when it lands (`land`), rather than every
+        // folder being read here, on the main thread, against a list that
+        // is not there yet.
+        guard !scanning else {
+            edits &+= 1
+            return refreshActivities()
+        }
+        let before = activities
+        refreshActivities()
+        var changed = Set(before.keys).union(activities.keys).filter { before[$0] != activities[$0] }
+        let dirs = SessionStore.folders(in: Config.resolveRoot(cliOverride: nil))
+        let known = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let present = Set(dirs.map(\.lastPathComponent))
+        changed.formUnion(present.subtracting(known.keys))
+        if !changed.isEmpty || present.count != known.count {
+            sessions = dirs.map { dir in
+                let id = dir.lastPathComponent
+                if let session = known[id], !changed.contains(id) { return session }
+                return SessionStore.load(dir: dir)
+            }
+            .sorted { $0.id > $1.id }
+            forgetGone()
+            refreshActivities()
+        }
+        reloads += 1
+    }
+
+    /// Gone from disk: not selected any more.
+    private func forgetGone() {
+        let ids = Set(sessions.map(\.id))
+        let kept = selection.filter(ids.contains)
+        if kept != selection { selection = kept }
     }
 
     func refreshActivities() {
-        guard let lookup = SessionsWindowController.shared.activity else {
-            activities = [:]
+        guard let lookup = activityLookup() else {
+            if !activities.isEmpty { activities = [:] }
             return
         }
         var found: [Session.ID: SessionActivity] = [:]
@@ -749,12 +911,65 @@ final class SessionsModel {
             let now = lookup(session.dir)
             if now != .idle { found[session.id] = now }
         }
-        activities = found
+        if found != activities { activities = found }
+    }
+
+    /// The sidebar's lists, worked out once for what they depend on rather
+    /// than on every redraw: a click in the list used to sort, filter and
+    /// group every session again, and at three thousand that was most of it.
+    struct Library {
+        /// Every session, in the chosen order.
+        let ordered: [Session]
+        /// What the list shows: the search's results, or only what needs
+        /// attention, when either is on.
+        let visible: [Session]
+        let groups: [SessionGroup]
+        let marks: [Session.ID: SessionMark]
+        /// Sessions whose mark needs something done, filtered or not.
+        let attentionCount: Int
+    }
+
+    private struct LibraryKey: Equatable {
+        let inputs: Int
+        let sort: SessionSort
+        let searching: Bool
+        let attentionOnly: Bool
+        let modelsReady: Bool
+        let transcriptionOn: Bool
+        let downloading: Bool
+    }
+
+    var library: Library {
+        // Read here so a view showing the lists is redrawn when they change.
+        _ = (sessions, hits, activities)
+        let key = LibraryKey(
+            inputs: libraryInputs, sort: sort, searching: !searchTerm.isEmpty, attentionOnly: attentionOnly,
+            modelsReady: modelsReady, transcriptionOn: transcriptionOn,
+            downloading: speechModel.map(ModelInstaller.shared.isDownloading) ?? false)
+        if let memo, memo.key == key { return memo.value }
+        libraryBuilds += 1
+        let ordered = SessionStore.sorted(sessions, by: sort)
+        var marks: [Session.ID: SessionMark] = [:]
+        for session in ordered { marks[session.id] = mark(of: session) }
+        var visible = ordered
+        if key.searching { visible = visible.filter { hits[$0.id] != nil } }
+        if attentionOnly { visible = visible.filter { marks[$0.id]?.needsAttention == true } }
+        let built = Library(
+            ordered: ordered, visible: visible, groups: SessionStore.groupedByMonth(visible), marks: marks,
+            attentionCount: marks.values.filter(\.needsAttention).count)
+        memo = (key, built)
+        return built
+    }
+
+    /// The top of the list, when nothing is selected: the window opens on
+    /// a session rather than on "No Session Selected".
+    func selectFirstIfNone() {
+        if selection.isEmpty, let first = library.visible.first?.id { selection = [first] }
     }
 
     /// Nil when there is no app to ask (`meetfacts sessions`).
     func activity(of session: Session) -> SessionActivity? {
-        SessionsWindowController.shared.activity == nil ? nil : activities[session.id] ?? .idle
+        activityLookup() == nil ? nil : activities[session.id] ?? .idle
     }
 
     /// The row's status mark (`Session.mark`). Whether the speech model is
@@ -857,33 +1072,22 @@ enum Pane: String, CaseIterable, Identifiable {
     }
 }
 
+/// The window's root. It reads neither the selection nor the lists, so a
+/// click in the sidebar redraws the rows and the detail column, not this.
 struct SessionsView: View {
     @Bindable var model: SessionsModel
 
-    @State private var sort: SessionSort = .init(rawValue: Config.sessionSort() ?? "") ?? .newest
     @State private var searching = false
     /// The window's width, which sets the reading surface's padding and the
     /// title size (`ReadingLayout`).
     @State private var width: CGFloat = 1000
-    private let search = TranscriptSearch()
-
-    private var ordered: [Session] { SessionStore.sorted(model.sessions, by: sort) }
 
     /// While searching, the list is the result set. Sessions whose transcript
     /// does not contain the term are gone rather than greyed: a sidebar that
     /// still shows everything has not answered the question.
-    private var visible: [Session] {
-        var shown = ordered
-        if !model.searchTerm.isEmpty { shown = shown.filter { model.hits[$0.id] != nil } }
-        if model.attentionOnly { shown = shown.filter { model.mark(of: $0)?.needsAttention == true } }
-        return shown
-    }
+    private var visible: [Session] { model.library.visible }
 
-    /// The detail pane shows a session only when exactly one is selected;
-    /// with several chosen the question "which one?" has no answer.
-    private var selected: Session? { model.selected }
-
-    private var selectedSessions: [Session] { ordered.filter { model.selection.contains($0.id) } }
+    private var ordered: [Session] { model.library.ordered }
 
     private var deletePrompt: String {
         switch model.pendingDelete.count {
@@ -946,7 +1150,7 @@ struct SessionsView: View {
     private func rename(_ session: Session, to name: String) {
         do {
             try SessionStore.rename(session, to: name)
-            model.reload()
+            model.reload(session.id)
         } catch {
             model.failure = .init(
                 title: "Could not rename the session",
@@ -1014,11 +1218,9 @@ struct SessionsView: View {
                 model.pane = .summary
             }
         }
-        .onAppear {
-            if model.selection.isEmpty, let first = ordered.first?.id { model.selection = [first] }
-        }
-        // Nothing selected, or several: nothing to play.
-        .onChange(of: selected?.id) { if selected == nil { model.player.stop() } }
+        // The controller selects once the list it opened on is read; this
+        // is for a window opened any other way.
+        .onAppear { model.selectFirstIfNone() }
         // Filtered down: a selection the list no longer shows gives way to
         // the first one it does, as a search does.
         .onChange(of: model.attentionOnly) {
@@ -1030,12 +1232,8 @@ struct SessionsView: View {
         .environment(model)
     }
 
-    private var sortBinding: Binding<SessionSort> {
-        Binding(get: { sort }, set: persist(sort:))
-    }
-
     private var sidebar: some View {
-        LibrarySidebar(sort: sortBinding, searching: searching, visible: visible, ordered: ordered)
+        LibrarySidebar(searching: searching)
             .navigationSplitViewColumnWidth(min: 240, ideal: 260, max: 320)
     }
 
@@ -1046,7 +1244,7 @@ struct SessionsView: View {
         defer { if !Task.isCancelled { searching = false } }
         let term = model.searchTerm
         guard term.count >= 2 else {
-            model.hits = [:]
+            if !model.hits.isEmpty { model.hits = [:] }
             return
         }
         searching = true
@@ -1054,7 +1252,7 @@ struct SessionsView: View {
         // debounce costs nothing on the keystrokes it never reaches.
         try? await Task.sleep(for: .milliseconds(200))
         guard !Task.isCancelled else { return }
-        let found = await search.hits(for: term, in: model.sessions)
+        let found = await model.search.hits(for: term, in: model.sessions)
         guard !Task.isCancelled else { return }
         model.hits = found
         AccessibilityNotification.Announcement(TranscriptSearch.announcement(for: found)).post()
@@ -1064,30 +1262,51 @@ struct SessionsView: View {
         if model.selection.isEmpty, let first = visible.first?.id { model.selection = [first] }
     }
 
-    private func persist(sort newSort: SessionSort) {
-        // The order is applied either way; it is only remembered if it saves.
-        sort = newSort
-        try? Config.set("session_sort", to: newSort.rawValue)
+    private var detail: some View {
+        DetailColumn(onRename: rename(_:to:))
     }
+}
+
+/// What is selected: one session, several, or none. Its own view because it
+/// reads the selection, and the view that builds the list must not.
+private struct DetailColumn: View {
+    let onRename: @MainActor (Session, String) -> Void
+
+    @Environment(SessionsModel.self) private var model
+
+    /// The detail pane shows a session only when exactly one is selected;
+    /// with several chosen the question "which one?" has no answer.
+    private var selected: Session? { model.selected }
 
     /// A 120 ms crossfade between sessions, on a layout that stays put: the
     /// header, the player and the pane all land at once rather than one
     /// paragraph at a time.
-    private var detail: some View {
+    var body: some View {
+        @Bindable var model = model
         ZStack {
-            detailContent
+            content
         }
         .animation(Motion.crossfade, value: selected?.id)
+        // Nothing selected, or several: nothing to play.
+        .onChange(of: selected?.id) { if selected == nil { model.player.stop() } }
+        // The title is in the content header, once. The toolbar does not
+        // repeat it; the window keeps it as its accessible name and in the
+        // Window menu through the navigation title.
+        .navigationTitle(selected?.title ?? "Meetfacts")
+        .toolbar(removing: .title)
+        .toolbarTitleDisplayMode(.inline)
+        // Here rather than on the session's own view, which is rebuilt for
+        // every session: rebuilding the toolbar with it was half the time a
+        // click in the list took.
+        .toolbar { SessionToolbar(session: selected, pane: $model.pane) }
     }
 
     @ViewBuilder
-    private var detailContent: some View {
+    private var content: some View {
         if let session = selected {
             SessionDetail(
-                session: session, pane: $model.pane, query: model.query,
-                onRename: { rename(session, to: $0) },
-                onSpeakers: { model.showingSpeakers = true },
-                onActions: { model.showingActions = true }
+                session: session, pane: model.pane, query: model.searchTerm,
+                onRename: { onRename(session, $0) }
             )
             .id(session.id)
             .transition(.opacity)
@@ -1099,17 +1318,128 @@ struct SessionsView: View {
                 message: "Choose one to read it, or move them all to the Trash."
             ) {
                 Button("Move \(model.selection.count) Sessions to Trash…", role: .destructive) {
-                    model.requestTrash(selectedSessions)
+                    model.requestTrash(model.library.ordered.filter { model.selection.contains($0.id) })
                 }
             }
+        } else if model.sessions.isEmpty && !model.listed {
+            // The first read, still under way: quiet, never "No Recordings".
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel("Reading the recordings")
         } else if model.sessions.isEmpty {
-            Empty(
-                title: "No Recordings", symbol: "waveform",
-                message: "Start one from the M in the menu bar.")
+            emptyLibrary
         } else {
             Empty(
                 title: "No Session Selected", symbol: "sidebar.left",
                 message: "Choose a recording from the list.")
+        }
+    }
+
+    /// No recordings yet. Where the app can record, the way to start is
+    /// right here (⌘R, Controls › Start Recording); `meetfacts sessions`
+    /// cannot, and points at the menu bar instead.
+    ///
+    /// Start only, never the menu's toggle: while the first press waits on
+    /// the microphone prompt or a slow headset the list is still empty, and
+    /// a second press must not stop the meeting as it starts. Greyed out
+    /// until the start has gone one way or the other.
+    @ViewBuilder
+    private var emptyLibrary: some View {
+        if SessionsWindowController.shared.onToggleRecording != nil {
+            Empty(
+                title: "No Recordings", symbol: "waveform",
+                message: "Start one here, or from the M in the menu bar."
+            ) {
+                Button(model.recording ? "Starting…" : "Start Recording") {
+                    try? RecordingIntents.press(start: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.recording)
+                .help("Start Recording (⌘R)")
+            }
+        } else {
+            Empty(
+                title: "No Recordings", symbol: "waveform",
+                message: "Start one from the M in the menu bar.")
+        }
+    }
+}
+
+/// The detail column's toolbar: Transcript or Summary, and what acts on the
+/// session shown. Greyed out with none.
+private struct SessionToolbar: ToolbarContent {
+    let session: Session?
+    @Binding var pane: Pane
+
+    @Environment(SessionsModel.self) private var model
+    /// The session whose transcript was just copied, for a moment.
+    @State private var copied: Session.ID?
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Picker("View", selection: $pane) {
+                ForEach(Pane.allCases) { pane in
+                    Label(pane.rawValue, systemImage: pane.symbol).tag(pane)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelStyle(.titleAndIcon)
+            // Segmented controls size to their content; stretched edge to
+            // edge they read as a tab bar, which this is not.
+            .fixedSize()
+            .disabled(session == nil)
+            .help("Transcript (⌘1) or Summary (⌘2)")
+            .accessibilityLabel("View")
+        }
+        // Icon and word, as the concept draws them: four bare glyphs left
+        // people guessing which one was Speakers. One short word each, so
+        // all four fit the default window; a narrower one moves them into
+        // the toolbar's own overflow. The menus carry the full names.
+        ToolbarItem {
+            Button { model.showingActions = true } label: {
+                Label("Action Items", systemImage: "checklist")
+                    .labelStyle(.titleAndIcon)
+            }
+            .help("Everything still open, across every recording")
+        }
+        ToolbarItem {
+            Button { model.showingSpeakers = true } label: {
+                Label("Speakers", systemImage: "person.2")
+                    .labelStyle(.titleAndIcon)
+            }
+            .help("Every voice Meetfacts recognises")
+        }
+        ToolbarItem {
+            Button(action: copyTranscript) {
+                Label(
+                    showsCopied ? "Copied" : "Copy",
+                    systemImage: showsCopied ? "checkmark" : "doc.on.doc")
+                    .labelStyle(.titleAndIcon)
+            }
+            .disabled(!(session.map { $0.hasTranscript && !$0.nothingSaid } ?? false))
+            .help(showsCopied ? "Copied to the clipboard" : "Copy the transcript as Markdown (⌥⌘C)")
+        }
+        ToolbarItem {
+            Button {
+                if let session { NSWorkspace.shared.activateFileViewerSelecting([session.dir]) }
+            } label: {
+                Label("Finder", systemImage: "folder")
+                    .labelStyle(.titleAndIcon)
+            }
+            .disabled(session == nil)
+            .help("Show this recording in Finder (⇧⌘R)")
+        }
+    }
+
+    private var showsCopied: Bool { copied != nil && copied == session?.id }
+
+    private func copyTranscript() {
+        guard let session, SessionDetail.copyTranscript(of: session) else { return }
+        AccessibilityNotification.Announcement("Transcript copied").post()
+        copied = session.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if copied == session.id { copied = nil }
         }
     }
 }
@@ -1124,14 +1454,23 @@ struct SessionsView: View {
 /// column, the lockup underneath it, so search is a native NSSearchField here
 /// instead, placed where it belongs.
 struct LibrarySidebar: View {
-    @Binding var sort: SessionSort
     var searching: Bool
-    var visible: [Session]
-    var ordered: [Session]
 
     @Environment(SessionsModel.self) private var model
 
-    private var selectedSessions: [Session] { ordered.filter { model.selection.contains($0.id) } }
+    private var visible: [Session] { model.library.visible }
+
+    private var selectedSessions: [Session] { model.library.ordered.filter { model.selection.contains($0.id) } }
+
+    /// The order is applied either way; it is only remembered if it saves.
+    private var sort: Binding<SessionSort> {
+        Binding(
+            get: { model.sort },
+            set: {
+                model.sort = $0
+                try? Config.set("session_sort", to: $0.rawValue)
+            })
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -1207,7 +1546,7 @@ struct LibrarySidebar: View {
     private var libraryFooter: some View {
         HStack(spacing: 2) {
             Menu {
-                Picker("Sort", selection: $sort) {
+                Picker("Sort", selection: sort) {
                     ForEach(SessionSort.allCases) { order in
                         Label(order.label, systemImage: order.symbol).tag(order)
                     }
@@ -1246,16 +1585,12 @@ struct LibrarySidebar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// How many recordings need something done: failed, waiting for the
-    /// speech model, never queued, or with nothing said in them.
-    private var attentionCount: Int {
-        ordered.filter { model.mark(of: $0)?.needsAttention == true }.count
-    }
-
     /// Needs Attention: the list down to the recordings with a mark, and
-    /// how many there are, so the library tells the truth at a glance.
+    /// how many there are — failed, waiting for the speech model, never
+    /// queued, or with nothing said in them — so the library tells the
+    /// truth at a glance.
     private var attentionFilter: some View {
-        let count = attentionCount
+        let count = model.library.attentionCount
         return Button {
             model.attentionOnly.toggle()
         } label: {
@@ -1277,7 +1612,9 @@ struct LibrarySidebar: View {
     }
 
     private var sessionList: some View {
-        List(selection: Binding(get: { model.selection }, set: { model.selection = $0 })) {
+        @Bindable var model = model
+        let library = model.library
+        return List(selection: $model.selection) {
             if !model.query.isEmpty && visible.isEmpty && !searching {
                 // A ContentUnavailableView inside a List sits oddly; a plain
                 // row reads as part of the list, which is what it is.
@@ -1287,14 +1624,13 @@ struct LibrarySidebar: View {
                 Text("Nothing needs attention")
                     .foregroundStyle(Studio.textSecondary)
             }
-            ForEach(SessionStore.groupedByMonth(visible)) { group in
+            ForEach(library.groups) { group in
                 Section {
                     ForEach(group.sessions) { session in
                         SessionRow(
                             session: session, matches: model.hits[session.id],
-                            isSelected: model.selection.contains(session.id),
                             activity: model.activity(of: session) ?? .idle,
-                            mark: model.mark(of: session)
+                            mark: library.marks[session.id]
                         )
                         .tag(session.id)
                         .id(session.id)
@@ -1314,7 +1650,7 @@ struct LibrarySidebar: View {
         // while several look chosen, which is exactly how the wrong thing gets
         // deleted.
         .contextMenu(forSelectionType: Session.ID.self) { ids in
-            let targets = ordered.filter { ids.contains($0.id) }
+            let targets = model.library.ordered.filter { ids.contains($0.id) }
             if targets.count == 1, let one = targets.first {
                 // Renaming happens in the title at the top of the session,
                 // where the name is. This only selects it and puts the
@@ -1406,9 +1742,13 @@ struct SearchField: NSViewRepresentable {
 private struct SessionRow: View {
     let session: Session
     var matches: Int?
-    var isSelected = false
     var activity: SessionActivity = .idle
     var mark: SessionMark?
+
+    /// Read by the row itself, so a click redraws the rows on screen rather
+    /// than the list that holds them all.
+    @Environment(SessionsModel.self) private var model
+    private var isSelected: Bool { model.selection.contains(session.id) }
 
     /// Raised when macOS draws the row as selected in the accent colour, and
     /// then the text has to follow the system's inverted ink: the Studio
@@ -1504,18 +1844,18 @@ private struct SessionRow: View {
 
 private struct SessionDetail: View {
     let session: Session
-    @Binding var pane: Pane
+    /// A value, not a binding: the toolbar sets it. A binding here was
+    /// counted as changed on every frame of a scroll, and redrew the whole
+    /// session — the transcript with it — sixty times a second.
+    let pane: Pane
     let query: String
     let onRename: @MainActor (String) -> Void
-    let onSpeakers: @MainActor () -> Void
-    let onActions: @MainActor () -> Void
 
     @Environment(SessionsModel.self) private var model
     @Environment(\.readingLayout) private var layout
     /// nil while the title is just a title. Non-nil is the text being typed.
     @State private var titleDraft: String?
     @FocusState private var titleFocused: Bool
-    @State private var copiedTranscript = false
     /// The summary pane is built the first time it is asked for and kept
     /// after that, so switching back and forth is a crossfade between two
     /// live panes — the transcript keeps its scroll and any open edit.
@@ -1601,11 +1941,6 @@ private struct SessionDetail: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Studio.surface)
-        // The title is in the content header, once. The toolbar does not
-        // repeat it; the window keeps it as its accessible name and in the
-        // Window menu through the navigation title.
-        .navigationTitle(session.title)
-        .toolbar(removing: .title)
         // Keyed on the session: switching sessions must not play the last
         // one's audio. Loaded only when it is a different session, so
         // closing and reopening the window keeps the place in the recording.
@@ -1625,63 +1960,6 @@ private struct SessionDetail: View {
         }
         .onChange(of: model.renameRequest) {
             if model.renameRequest { model.renameRequest = false; beginRename() }
-        }
-        .toolbarTitleDisplayMode(.inline)
-        .toolbar { toolbarItems }
-    }
-
-    @ToolbarContentBuilder
-    private var toolbarItems: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Picker("View", selection: $pane) {
-                ForEach(Pane.allCases) { pane in
-                    Label(pane.rawValue, systemImage: pane.symbol).tag(pane)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelStyle(.titleAndIcon)
-            // Segmented controls size to their content; stretched edge to
-            // edge they read as a tab bar, which this is not.
-            .fixedSize()
-            .help("Transcript (⌘1) or Summary (⌘2)")
-            .accessibilityLabel("View")
-        }
-        // Icon and word, as the concept draws them: four bare glyphs left
-        // people guessing which one was Speakers. One short word each, so
-        // all four fit the default window; a narrower one moves them into
-        // the toolbar's own overflow. The menus carry the full names.
-        ToolbarItem {
-            Button(action: onActions) {
-                Label("Action Items", systemImage: "checklist")
-                    .labelStyle(.titleAndIcon)
-            }
-            .help("Everything still open, across every recording")
-        }
-        ToolbarItem {
-            Button(action: onSpeakers) {
-                Label("Speakers", systemImage: "person.2")
-                    .labelStyle(.titleAndIcon)
-            }
-            .help("Every voice Meetfacts recognises")
-        }
-        ToolbarItem {
-            Button(action: copyTranscript) {
-                Label(
-                    copiedTranscript ? "Copied" : "Copy",
-                    systemImage: copiedTranscript ? "checkmark" : "doc.on.doc")
-                    .labelStyle(.titleAndIcon)
-            }
-            .disabled(!session.hasTranscript || session.nothingSaid)
-            .help(copiedTranscript ? "Copied to the clipboard" : "Copy the transcript as Markdown (⌥⌘C)")
-        }
-        ToolbarItem {
-            Button {
-                NSWorkspace.shared.activateFileViewerSelecting([session.dir])
-            } label: {
-                Label("Finder", systemImage: "folder")
-                    .labelStyle(.titleAndIcon)
-            }
-            .help("Show this recording in Finder (⇧⌘R)")
         }
     }
 
@@ -1717,15 +1995,6 @@ private struct SessionDetail: View {
         board.clearContents()
         board.setString(markdown, forType: .string)
         return true
-    }
-
-    private func copyTranscript() {
-        guard Self.copyTranscript(of: session) else { return }
-        AccessibilityNotification.Announcement("Transcript copied").post()
-        copiedTranscript = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            copiedTranscript = false
-        }
     }
 }
 
@@ -1766,6 +2035,16 @@ private struct TranscriptPane: View {
     /// kilobytes of JSON and SwiftUI re-evaluates `body` freely — reading the
     /// file there parses it again on every scroll and resize.
     @State private var blocks: [TranscriptBlock] = []
+    /// Worked out from `blocks` when they are read, not in `body`, which
+    /// runs on every frame of a fast scroll: a three-hour meeting is
+    /// sixteen hundred turns to walk each time.
+    @State private var speakerOrder: [String] = []
+    @State private var slots: [String: Int] = [:]
+    @State private var rotorLabels: [String] = []
+    /// The paragraphs with a search match, by id, in reading order: found
+    /// once per query and transcript. Asked for once per paragraph on
+    /// screen, a ⌘G in a long transcript took eight seconds.
+    @State private var matches: [Int] = []
     @State private var loaded = false
     @State private var current = 0
     @State private var noTranscript: SessionStore.NoTranscript = .waiting
@@ -1813,12 +2092,15 @@ private struct TranscriptPane: View {
     /// blocks rather than individual matches: a block is what is actually
     /// scrolled to and read, and two hits in one paragraph are one place to
     /// look, not two.
-    private var matches: [TranscriptBlock] {
-        guard query.trimmingCharacters(in: .whitespaces).count >= 2 else { return [] }
-        return blocks.filter { SessionStore.occurrences(of: query, in: $0.text) > 0 }
+    private func findMatches() {
+        guard query.trimmingCharacters(in: .whitespaces).count >= 2 else {
+            if !matches.isEmpty { matches = [] }
+            return
+        }
+        let pin = Array(SessionStore.searchFolded(query).utf8)
+        matches = blocks.filter { SessionStore.count(folded: pin, in: Array(SessionStore.searchFolded($0.text).utf8)) > 0 }
+            .map(\.id)
     }
-
-    private var speakerOrder: [String] { SessionStore.speakerOrder(in: blocks) }
 
     private var speakerMenu: SessionsModel.SpeakerMenu {
         .init(session: session.id, speakers: speakerOrder, locked: editing != nil)
@@ -1892,7 +2174,7 @@ private struct TranscriptPane: View {
             // their own.
             .accessibilityRotor("Speakers") {
                 ForEach(blocks) { block in
-                    AccessibilityRotorEntry("\(block.speaker), \(Format.clock(block.startMs))", id: block.id, in: turns)
+                    AccessibilityRotorEntry(Text(rotorLabels[block.id]), id: block.id, in: turns)
                 }
             }
             .focusable()
@@ -1919,6 +2201,7 @@ private struct TranscriptPane: View {
             .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.3) { visible = Set($0) }
             .safeAreaInset(edge: .top, spacing: 0) { header(proxy) }
             .onChange(of: query) {
+                findMatches()
                 current = 0
                 jump(proxy)
             }
@@ -1926,10 +2209,11 @@ private struct TranscriptPane: View {
                 guard isEnabled else { return }
                 step(model.findRequest.step, proxy)
             }
-            // ⌘E on a paragraph off screen: bring it to where the cursor is.
+            // ⌘E on a paragraph off screen: bring it to where the cursor is,
+            // in one jump, as ⌘G does (`jump`).
             .onChange(of: editing?.id) {
                 guard let id = editing?.id, !visible.contains(id) else { return }
-                withAnimation(Motion.scroll(reduceMotion)) { proxy.scrollTo(id, anchor: .center) }
+                proxy.scrollTo(id, anchor: .center)
             }
     }
 
@@ -1937,14 +2221,14 @@ private struct TranscriptPane: View {
     /// correction callback, and inlined here the whole expression went past
     /// the type-checker's budget.
     private var column: some View {
-        let slots = SpeakerPalette.slots(for: speakerOrder)
+        let match = currentMatch
         return LazyVStack(alignment: .leading, spacing: 20) {
             ForEach(blocks) { block in
                 BlockView(
                     block: block,
                     slot: slots[block.speaker],
                     query: query,
-                    isCurrentMatch: currentMatch?.id == block.id,
+                    isCurrentMatch: match == block.id,
                     isEditing: isEditing(block),
                     canEdit: editing == nil,
                     draft: $draft,
@@ -1971,9 +2255,9 @@ private struct TranscriptPane: View {
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    private var currentMatch: TranscriptBlock? {
-        let found = matches
-        return found.indices.contains(current) ? found[current] : nil
+    /// The paragraph ⌘G last went to.
+    private var currentMatch: Int? {
+        matches.indices.contains(current) ? matches[current] : nil
     }
 
     /// The paragraph ⌘E means (`SessionStore.paragraphToEdit`).
@@ -1981,7 +2265,7 @@ private struct TranscriptPane: View {
         let player = model.player
         let started = !player.isEmpty && (player.playing || player.time > 0)
         return SessionStore.paragraphToEdit(
-            in: blocks, focused: focus?.paragraph, hovered: hovered, match: currentMatch?.id,
+            in: blocks, focused: focus?.paragraph, hovered: hovered, match: currentMatch,
             playheadMs: started ? Int(player.time * 1000) : nil, visible: visible)
     }
 
@@ -2005,6 +2289,10 @@ private struct TranscriptPane: View {
     private func load() {
         let transcript = SessionStore.transcript(in: session.dir)
         blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+        speakerOrder = SessionStore.speakerOrder(in: blocks)
+        slots = SpeakerPalette.slots(for: speakerOrder)
+        rotorLabels = blocks.map { "\($0.speaker), \(Format.clock($0.startMs))" }
+        findMatches()
         nothingSaid = transcript != nil && blocks.isEmpty
         if blocks.isEmpty {
             noTranscript = SessionStore.NoTranscript.reason(in: session.dir)
@@ -2025,9 +2313,11 @@ private struct TranscriptPane: View {
             && block.text == editing.text
     }
 
+    /// After a correction, or a speaker named or merged: this transcript,
+    /// and this session's row, read again. Nothing else changed.
     private func reload() {
         load()
-        model.reload()
+        model.reload(session.id)
     }
 
     /// One paragraph at a time. Another one's Edit is unavailable while a
@@ -2158,16 +2448,19 @@ private struct TranscriptPane: View {
         jump(proxy)
         // VoiceOver goes there too, once the scroll has brought it into
         // being: a lazy row far away does not exist until then.
-        guard let target = currentMatch?.id else { return }
+        guard let target = currentMatch else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.05 : 0.4)) { spoken = target }
     }
 
-    /// A short scroll, or with Reduce Motion a jump: the destination is what
-    /// matters, and the travel is movement some people do not want.
+    /// A short scroll to a paragraph already on screen. One further away is
+    /// a jump: animated, every paragraph on the way was laid out to scroll
+    /// past it, half a second in a long meeting, and the travel is movement
+    /// nobody needs. With Reduce Motion it is always a jump.
     private func jump(_ proxy: ScrollViewProxy) {
         guard let target = currentMatch else { return }
+        guard visible.contains(target) else { return proxy.scrollTo(target, anchor: .center) }
         withAnimation(Motion.scroll(reduceMotion)) {
-            proxy.scrollTo(target.id, anchor: .center)
+            proxy.scrollTo(target, anchor: .center)
         }
     }
 }
@@ -2442,10 +2735,16 @@ private struct SpeakerChip: View {
         } label: {
             HStack(spacing: 6) {
                 SpeakerAvatar(name: speaker, slot: slot, size: 20)
+                // Capped, so one long name from an invite does not take a
+                // row of its own and push the rest onto two more; the whole
+                // name is in the help tag and the popover.
                 Text(speaker)
                     .font(.system(size: 13))
                     .foregroundStyle(Studio.textPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 160, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
                 if !named {
                     Image(systemName: "pencil")
                         .font(.caption2)
@@ -2455,9 +2754,16 @@ private struct SpeakerChip: View {
             .padding(.leading, 4)
             .padding(.trailing, 10)
             .padding(.vertical, 3)
-            .background(.quaternary, in: Capsule())
-            .overlay {
-                if contrast == .increased { Capsule().strokeBorder(Studio.controlBorder) }
+            // With Increase Contrast an opaque fill and the control ink round
+            // it: the quaternary fill turns a heavy grey there. Circular
+            // ends: stroked, the continuous capsule drew a stub of outline
+            // past each end.
+            .background {
+                if contrast == .increased {
+                    Capsule(style: .circular).fill(Studio.raised).strokeBorder(Studio.controlBorder)
+                } else {
+                    Capsule().fill(.quaternary)
+                }
             }
         }
         .buttonStyle(.plain)
@@ -2473,15 +2779,20 @@ private struct SpeakerChip: View {
         .popover(isPresented: $presented, arrowEdge: .bottom) { popover }
     }
 
+    private var invited: [String] { SpeakerNaming.inviteNames(session.speakerCandidates, for: speaker) }
+
+    /// At most 280 points wide: a long name wraps to two lines and stops,
+    /// rather than stretching the popover across the window.
     private var popover: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(named ? "Rename \(speaker)" : "Who is \(speaker)?")
                 .font(.headline)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Text("Also remembers the voice, so later meetings label them automatically.")
                 .font(.caption)
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 260, alignment: .leading)
 
             TextField("Name", text: $typed)
                 .textFieldStyle(.roundedBorder)
@@ -2490,12 +2801,17 @@ private struct SpeakerChip: View {
                 .onSubmit { onRename(typed) }
                 .onAppear { fieldFocused = true }
 
-            if !session.speakerCandidates.isEmpty {
+            if !invited.isEmpty {
                 Divider()
                 Text("From the invite").font(.caption).foregroundStyle(Studio.textSecondary)
-                ForEach(session.speakerCandidates, id: \.self) { candidate in
-                    Button(candidate) { onRename(candidate) }
-                        .buttonStyle(.link)
+                ForEach(invited, id: \.self) { candidate in
+                    Button { onRename(candidate) } label: {
+                        Text(candidate)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.link)
                 }
             }
 
@@ -2509,8 +2825,16 @@ private struct SpeakerChip: View {
                 ForEach(others, id: \.self) { other in
                     // Both names, so which way the merge goes is never a
                     // guess (interaction spec §6). It asks before it acts.
-                    Button("Merge “\(speaker)” into \(other)…") { onMerge(other) }
-                        .buttonStyle(.link)
+                    Button { onMerge(other) } label: {
+                        // Two lines at most, cut in the middle: whatever
+                        // gives, "into" and the other name stay.
+                        Text("Merge “\(speaker)” into \(other)…")
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.link)
                 }
             }
 
@@ -2519,7 +2843,6 @@ private struct SpeakerChip: View {
                     .font(.caption)
                     .foregroundStyle(Studio.errorInk)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 260, alignment: .leading)
             }
 
             HStack {
@@ -2529,6 +2852,7 @@ private struct SpeakerChip: View {
                     .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
+        .frame(maxWidth: 280, alignment: .leading)
         .padding(14)
     }
 }
@@ -3037,13 +3361,16 @@ private struct SummaryPane: View {
         guard var current = summary, current.actionItems.indices.contains(index) else { return }
         let now = !current.actionItems[index].done
         do {
-            try SessionStore.setActionItem(at: index, done: now, in: session.dir)
+            try SessionStore.setActionItem(
+                at: index, task: current.actionItems[index].task, done: now, in: session.dir)
             current.actionItems[index].done = now
             summary = current
             saveFailure = nil
         } catch {
-            saveFailure = ActionItems.tickFailure
-            AccessibilityNotification.Announcement(ActionItems.tickFailure).post()
+            // Written again underneath this page, perhaps: show what is there.
+            reread()
+            saveFailure = ActionItems.tickFailure(error)
+            AccessibilityNotification.Announcement(ActionItems.tickFailure(error)).post()
         }
     }
 
@@ -3383,14 +3710,26 @@ struct ActionItems: View {
     /// the context that produced it.
     let onOpen: (Session.ID) -> Void
 
-    static let tickFailure = "That tick could not be saved, and the item is as it was. "
-        + "Check that the recording’s folder is still there, then try again."
+    /// Why a tick did not save. Either way the list is read again.
+    static func tickFailure(_ error: Error) -> String {
+        error is SessionStore.ActionItemChanged
+            ? "That summary was written again since this list was read, so nothing was ticked. "
+                + "Here it is as it is now."
+            : "That tick could not be saved, and the item is as it was. "
+                + "Check that the recording’s folder is still there, then try again."
+    }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(SessionsModel.self) private var model
     @State private var items: [SessionStore.TrackedAction] = []
+    /// Every summary is read for this, off the main thread: at a thousand
+    /// recordings that is over half a second, and the sheet opens at once.
+    @State private var loading = true
     @State private var showingDone = false
     @State private var failure: String?
+    /// Moves with every read started: a read that finishes after a later
+    /// one began, or after a tick, is out of date and gives way.
+    @State private var generation = 0
     /// Speaker colours per session, read once for the sessions listed.
     @State private var slots: [Session.ID: [String: Int]] = [:]
     /// The checkbox VoiceOver and the keyboard go to after a tick takes
@@ -3421,8 +3760,7 @@ struct ActionItems: View {
         }
         .frame(width: 560, height: 520)
         .background(Studio.surface)
-        .onAppear(perform: load)
-        .onChange(of: showingDone) { load() }
+        .task(id: showingDone) { await load() }
     }
 
     private var header: some View {
@@ -3441,11 +3779,20 @@ struct ActionItems: View {
 
     @ViewBuilder
     private var content: some View {
-        if items.isEmpty {
+        if items.isEmpty && loading {
+            // Quiet: most libraries read in well under a second.
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel("Reading the summaries")
+        } else if items.isEmpty {
             emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                // Lazy: a thousand recordings leave a couple of thousand
+                // open items, and laying every one out before the first
+                // could be seen took seconds.
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(items) { tracked in
                         row(tracked)
                         if tracked.id != items.last?.id { Rule() }
@@ -3526,23 +3873,53 @@ struct ActionItems: View {
         .padding(Studio.Space.l)
     }
 
-    private func load() {
-        items = SessionStore.actionItems(in: sessions, includingDone: showingDone)
-        // ponytail: one transcript read per listed session, once per open;
-        // cache speaker order beside the summary if long libraries feel it.
-        for session in Set(items.map(\.session.dir)) where slots[session.lastPathComponent] == nil {
-            let blocks = SessionStore.blocks(from: SessionStore.transcript(in: session)?.segments ?? [])
-            slots[session.lastPathComponent] = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks))
-        }
+    /// Every summary's items, and the speaker colours of the sessions they
+    /// came from, read off the main thread.
+    private func load() async {
+        generation += 1
+        let mine = generation
+        loading = true
+        let sessions = sessions
+        let done = showingDone
+        let known = Set(slots.keys)
+        let read = await Task.detached(priority: .userInitiated) {
+            let items = SessionStore.actionItems(in: sessions, includingDone: done)
+            // ponytail: one transcript read per listed session, once per open;
+            // cache speaker order beside the summary if long libraries feel it.
+            var slots: [Session.ID: [String: Int]] = [:]
+            for session in Set(items.map(\.session.dir)) where !known.contains(session.lastPathComponent) {
+                let blocks = SessionStore.blocks(from: SessionStore.transcript(in: session)?.segments ?? [])
+                slots[session.lastPathComponent] = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks))
+            }
+            return (items, slots)
+        }.value
+        guard !Task.isCancelled, mine == generation else { return }
+        items = read.0
+        slots.merge(read.1) { old, _ in old }
+        loading = false
     }
 
     private func toggle(_ tracked: SessionStore.TrackedAction) {
         let was = items.map(\.id)
         do {
             try SessionStore.setActionItem(
-                at: tracked.index, done: !tracked.item.done, in: tracked.session.dir)
+                at: tracked.index, task: tracked.item.task, done: !tracked.item.done, in: tracked.session.dir)
             failure = nil
-            load()
+            // A read still running (Show completed) began before this tick
+            // and would put the item back as it was: read again instead.
+            if loading { Task { await load() } }
+            // The list as it now is on disk, without reading every summary
+            // again: the tick leaves it, or with completed items shown,
+            // changes in place.
+            if let index = items.firstIndex(where: { $0.id == tracked.id }) {
+                if showingDone {
+                    var item = tracked.item
+                    item.done.toggle()
+                    items[index] = .init(session: tracked.session, index: tracked.index, item: item)
+                } else {
+                    items.remove(at: index)
+                }
+            }
             AccessibilityNotification.Announcement(Self.tickAnnouncement(
                 task: tracked.item.task, done: !tracked.item.done,
                 open: items.filter { !$0.item.done }.count)).post()
@@ -3553,8 +3930,9 @@ struct ActionItems: View {
                 focused = next
             }
         } catch {
-            failure = Self.tickFailure
-            AccessibilityNotification.Announcement(Self.tickFailure).post()
+            failure = Self.tickFailure(error)
+            AccessibilityNotification.Announcement(Self.tickFailure(error)).post()
+            Task { await load() }
         }
     }
 }
@@ -3770,8 +4148,10 @@ extension Empty where Actions == EmptyView {
 /// Internal rather than file-private: the player strip formats the same
 /// clock, and two copies of it would drift apart.
 enum Format {
+    /// Safe for any Double: NaN, infinite and negative are 0s, and anything
+    /// past a billion seconds is capped there rather than trapping in `Int()`.
     static func duration(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds)
+        let total = seconds.isFinite ? Int(min(max(seconds, 0), 1e9)) : 0
         let h = total / 3600, m = (total % 3600) / 60
         if h > 0 { return "\(h)h \(m)m" }
         if m > 0 { return "\(m)m" }

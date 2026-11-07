@@ -588,7 +588,9 @@ actor TranscriptionCoordinator {
             } catch {
                 appendLog(dir, "skipping \(track.file): \(error)")
                 failed += 1
-                if file == nil { unreadable += 1 }
+                // Not audio, or a header no length can be worked out from
+                // (0 Hz): no later attempt reads it either.
+                if file?.holdsAudio != true { unreadable += 1 }
                 continue
             }
             transcribed += 1

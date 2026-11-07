@@ -187,6 +187,11 @@ struct OnboardingView: View {
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 380)
+                // Room for the longest, Notifications' four lines, on every
+                // page: the pages are centred, and a page with more to say
+                // stood its picture and title higher than the rest, so they
+                // jumped as you paged.
+                .frame(minHeight: Self.bodyHeight, alignment: .top)
             if let progress {
                 ProgressView(value: progress).frame(width: 240).tint(Studio.accentFill)
             }
@@ -199,6 +204,9 @@ struct OnboardingView: View {
             }
         }
     }
+
+    /// Four lines of the 14 pt body with its 2 pt spacing.
+    private static let bodyHeight = 4 * ((ReadingSize.naturalLine[14] ?? 17) + 2) - 2
 
     private func symbol(_ name: String) -> some View {
         ZStack {

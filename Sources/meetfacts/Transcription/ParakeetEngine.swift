@@ -79,19 +79,7 @@ actor ParakeetEngine: TranscriptionEngine {
 
     func transcribe(_ audio: URL) async throws -> [TranscriptSegment] {
         guard let manager else { throw EngineError.notPrepared }
-
-        // A track with no frames (recorder died before its first buffer)
-        // makes AVFoundation raise an ObjC exception deep inside the
-        // resampler — uncatchable from Swift, so it takes the whole daemon
-        // down. Check readability up front instead.
-        do {
-            let probe = try AVAudioFile(forReading: audio)
-            guard probe.length > 0 else { throw EngineError.unreadableAudio(audio, nil) }
-        } catch let error as EngineError {
-            throw error
-        } catch {
-            throw EngineError.unreadableAudio(audio, error)
-        }
+        try Self.probe(audio)
 
         var state = try TdtDecoderState(
             decoderLayers: (models?.version ?? version).decoderLayers
@@ -106,6 +94,23 @@ actor ParakeetEngine: TranscriptionEngine {
                 : [TranscriptSegment(start: 0, end: result.duration, text: text)]
         }
         return Self.segments(from: words)
+    }
+
+    /// Throw `unreadableAudio` for a file FluidAudio would bring the daemon
+    /// down on, before it is asked to read it. A track with no frames
+    /// (recorder died before its first buffer) makes AVFoundation raise an
+    /// ObjC exception deep inside the resampler, uncatchable from Swift; a
+    /// header that says 0 Hz opens fine and then traps on `Int(length *
+    /// 16000 / 0)`. A voice note is transcribed while it still sits in the
+    /// Inbox, so either one crashed every launch after it too.
+    static func probe(_ audio: URL) throws {
+        let file: AVAudioFile
+        do {
+            file = try AVAudioFile(forReading: audio)
+        } catch {
+            throw EngineError.unreadableAudio(audio, error)
+        }
+        guard file.holdsAudio else { throw EngineError.unreadableAudio(audio, nil) }
     }
 
     func release() async {
