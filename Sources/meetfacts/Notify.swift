@@ -125,8 +125,8 @@ enum Notifications {
     /// When the question was last put, or launch when launch left it to the
     /// welcome window, in uptime seconds: `undecidedLimit` runs from here.
     nonisolated(unsafe) private static var askedAt: TimeInterval?
-    /// How long an unanswered question holds alerts back. Someone who never
-    /// answers it must still hear of a dead microphone, by push if nothing else.
+    /// How long an unanswered question holds alerts back, so a question
+    /// nobody answers does not hold them for good.
     static let undecidedLimit: TimeInterval = 120
 
     /// macOS has not asked yet, or the question is still on screen. A post now
@@ -373,8 +373,8 @@ func notifyUser(
     }
     // Not allowed means not shown. It used to mean AppleScript, which put
     // the banner up anyway, wearing Script Editor's icon, for someone who had
-    // switched Meetfacts' notifications off. The menu, and the phone push
-    // when one is set, still carry every problem.
+    // switched Meetfacts' notifications off. The menu still carries every
+    // problem.
     guard Notifications.isAuthorized else {
         // Not the title: it can be a meeting's, and the log is no place for one.
         FileHandle.standardError.write(Data("notification not shown (not allowed)\n".utf8))
