@@ -46,6 +46,7 @@ extension SelfTest {
         seams(c)
         print("\nUX · shell, round 5")
         speakerOverride(c)
+        scratchDefaults(c)
     }
 
     /// MEETFACTS_SPEAKERS points the registry somewhere disposable, and
@@ -55,6 +56,21 @@ extension SelfTest {
                   SpeakerRegistry.migrationSource(["MEETFACTS_SPEAKERS": ""]), SpeakerRegistry.migrationSource([:])],
                  [nil, SpeakerRegistry.legacyURL, SpeakerRegistry.legacyURL],
                  "speakers: an override migrates nothing; an empty or absent one migrates as before")
+    }
+
+    /// The run's defaults suites live in a folder of the run's own, never in
+    /// ~/Library/Preferences, which is what `defaults domains` lists.
+    private func scratchDefaults(_ c: Checks) {
+        let fm = FileManager.default
+        let defaults = SelfTest.scratchDefaults()
+        let suite = URL(fileURLWithPath: SelfTest.scratchSuites.last ?? "")
+        defaults.set(19, forKey: "probe")
+        CFPreferencesAppSynchronize(suite.path as CFString)
+        let kept = [defaults.integer(forKey: "probe"), fm.fileExists(atPath: suite.path + ".plist") ? 1 : 0]
+        SelfTest.removeScratchDefaults()
+        let listed = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite.lastPathComponent).plist")
+        c.expect(kept + [fm.fileExists(atPath: SelfTest.scratchPreferences.path) ? 1 : 0, fm.fileExists(atPath: listed.path) ? 1 : 0],
+                 [19, 1, 0, 0], "defaults: a check's suite is a file in the run's folder, gone with it, and never a domain")
     }
 
     /// VoiceOver hears a recording start and stop, the countdown and a new
@@ -835,9 +851,7 @@ extension SelfTest {
     /// made in before are still scanned at launch, and a notification finds
     /// its session by path, wherever the folder is now.
     private func oldRoots(_ c: Checks) throws {
-        let suite = "meetfacts.selftest.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else { return }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = SelfTest.scratchDefaults()
         try scratch("roots") { base in
             let old = base.appendingPathComponent("Old", isDirectory: true)
             let new = base.appendingPathComponent("New", isDirectory: true)

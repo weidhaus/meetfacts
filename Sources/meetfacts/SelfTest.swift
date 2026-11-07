@@ -67,6 +67,32 @@ struct SelfTest: ParsableCommand {
         return { if let previous { setenv(name, previous, 1) } else { unsetenv(name) } }
     }
 
+    /// The defaults suites this run made, and the folder they are kept in.
+    nonisolated(unsafe) private(set) static var scratchSuites: [String] = []
+    static let scratchPreferences = FileManager.default.temporaryDirectory
+        .appendingPathComponent("meetfacts-selftest-defaults-\(UUID().uuidString)", isDirectory: true)
+
+    /// A defaults suite of its own for one check, kept in a folder of the
+    /// run's own that goes when the run ends, failed or not (`run()`).
+    ///
+    /// Every run used to leave a domain in `defaults domains`. A suite named
+    /// like a domain lives in ~/Library/Preferences, and cfprefsd writes an
+    /// emptied domain back there some seconds after `removePersistentDomain`,
+    /// whether or not the file was deleted meanwhile. A suite named by a path
+    /// lives at that path, so removing the folder removes it for good.
+    static func scratchDefaults() -> UserDefaults {
+        try? FileManager.default.createDirectory(at: scratchPreferences, withIntermediateDirectories: true)
+        let suite = scratchPreferences.appendingPathComponent("meetfacts.selftest.\(UUID().uuidString)").path
+        scratchSuites.append(suite)
+        return UserDefaults(suiteName: suite)!
+    }
+
+    static func removeScratchDefaults() {
+        for suite in scratchSuites { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        scratchSuites = []
+        try? FileManager.default.removeItem(at: scratchPreferences)
+    }
+
     private var sections: [(String, (Checks) throws -> Void)] {
         [
             ("cosine", cosine),
@@ -122,6 +148,7 @@ struct SelfTest: ParsableCommand {
     }
 
     func run() throws {
+        defer { Self.removeScratchDefaults() }
         let c = Checks()
         var ran = 0
         for (name, body) in sections {
