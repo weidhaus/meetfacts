@@ -21,6 +21,14 @@ enum Studio {
         static let textSecondary = Token(light: 0x53636B, dark: 0xB5BEC2, lightHC: 0x3A464C, darkHC: 0xD5DCDF)
         static let lineSubtle = Token(light: 0xCFD7DA, dark: 0x3C484E, lightHC: 0x56666F, darkHC: 0x95A6AE)
         static let controlBorder = Token(light: 0x687A84, dark: 0x80929B, lightHC: 0x56666F, darkHC: 0x95A6AE)
+
+        /// The two sides of a call (palette C, "Sister pair"): your
+        /// microphone amber, everyone else blue. The fills are for bars and
+        /// tints; the inks, from the same hues, for text over them.
+        static let trackYou = Token(light: 0xE08A00, dark: 0xFFB547)
+        static let trackThem = Token(light: 0x2F5BFF, dark: 0x7FA2FF)
+        static let trackYouInk = Token(light: 0x8A4B00, dark: 0xFFC977)
+        static let trackThemInk = Token(light: 0x1F3FB8, dark: 0xADC2FF)
     }
 
     // MARK: Surfaces
