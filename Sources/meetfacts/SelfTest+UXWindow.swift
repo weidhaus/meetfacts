@@ -1197,6 +1197,7 @@ extension SelfTest {
         try searchAgreement(c)
         libraryMemo(c)
         try folderReloads(c)
+        openingSelection(c)
         try durationGuards(c)
         inviteNames(c)
     }
@@ -1386,6 +1387,42 @@ extension SelfTest {
         c.expect(seen.ids.last, [], "activity change: a selection that is gone is let go")
         c.expect(seen.flags, [true, false, false, true],
             "activity change: transcription switched off, and a licence activated, are read with it")
+    }
+
+    /// Two sessions as the library lists them: the older one never
+    /// transcribed, so it needs attention.
+    private func twoSessions() -> (older: Session, newer: Session) {
+        func session(_ id: String, transcript: Bool) -> Session {
+            Session(
+                dir: URL(fileURLWithPath: "/tmp/\(id)"), started: nil, duration: 60, meeting: nil,
+                hasTranscript: transcript, hasSummary: false, hasSpeakers: false)
+        }
+        return (session("2026.11.01-0900", transcript: false), session("2026.11.02-0900", transcript: true))
+    }
+
+    /// Review of round 5: the selection on opening is one the list shows.
+    private func openingSelection(_ c: Checks) {
+        let (older, newer) = twoSessions()
+        let selected: [[String]] = MainActor.assumeIsolated {
+            let model = SessionsModel(licence: { false })
+            model.activityLookup = { nil }
+            var selected: [[String]] = []
+            // Opening with a search, or Needs Attention on, selects a row
+            // the list shows — not the newest of every session.
+            model.sessions = [newer, older]
+            model.hits = [older.id: 1]
+            model.query = "budget"
+            model.selectFirstIfNone()
+            selected.append(Array(model.selection))
+            model.query = ""
+            model.selection = []
+            model.attentionOnly = true
+            model.selectFirstIfNone()
+            selected.append(Array(model.selection))
+            return selected
+        }
+        c.expect(selected, [["2026.11.01-0900"], ["2026.11.01-0900"]],
+            "selection on opening: the first match of a search, the first that needs attention — not the newest")
     }
 
     /// Items 8 and 9: a length no recording has never reaches `Int()`.

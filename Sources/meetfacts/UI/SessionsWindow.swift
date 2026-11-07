@@ -894,7 +894,7 @@ final class SessionsModel {
     /// The top of the list, when nothing is selected: the window opens on
     /// a session rather than on "No Session Selected".
     func selectFirstIfNone() {
-        if selection.isEmpty, let first = library.ordered.first?.id { selection = [first] }
+        if selection.isEmpty, let first = library.visible.first?.id { selection = [first] }
     }
 
     /// Nil when there is no app to ask (`meetfacts sessions`).
