@@ -20,6 +20,7 @@ struct BrandMark: Sendable {
     var gap: CGFloat         // clear distance, dot → each diagonal's cut
     var roundFeet = true
     var ring: CGFloat = 0    // 0: a solid dot; otherwise a ring with this wall
+    var bars = false         // a pause sign in the dot's place
 
     /// The master on the 64-unit grid. The diagonals are 89 % of the stems, so
     /// the shoulders stay light; the bounding box is centred on the grid.
@@ -31,23 +32,25 @@ struct BrandMark: Sendable {
     static let small = BrandMark(axis: 8, half: 4, foot: 4, apex: 12, vertex: 7, stem: 2, diagonal: 1.4, dot: 2.2, gap: 1.3, roundFeet: false)
 
     enum State: Sendable, CaseIterable {
-        case idle, recording, transcribing
+        case idle, recording, paused, transcribing
 
         /// Recording wins over transcribing: a new recording can start while
-        /// the last one is still transcribing.
-        init(recording: Bool, transcribing: Bool) {
-            self = recording ? .recording : transcribing ? .transcribing : .idle
+        /// the last one is still transcribing. A paused one is still a recording.
+        init(recording: Bool, paused: Bool = false, transcribing: Bool) {
+            self = recording ? (paused ? .paused : .recording) : transcribing ? .transcribing : .idle
         }
     }
 
     /// The 18 pt menu-bar template, an optical redraw. Idle: a thin M with a
     /// small dot whose cuts close up at 1x. Recording: heavy, the cuts open, a
-    /// big dot. Transcribing: the thin M round a hollow ring. The stems' edges
-    /// sit on half points, so they are whole pixels at 2x.
+    /// big dot. Paused: the recording's M with a pause sign for the dot.
+    /// Transcribing: the thin M round a hollow ring. The stems' edges sit on
+    /// half points, so they are whole pixels at 2x.
     static func glyph(_ state: State) -> BrandMark {
         switch state {
         case .idle: BrandMark(axis: 9, half: 5.75, foot: 4.15, apex: 13.9, vertex: 8, stem: 1.5, diagonal: 1.5, dot: 3.2, gap: 0.45)
         case .recording: BrandMark(axis: 9, half: 6.25, foot: 4.5, apex: 13.6, vertex: 7.8, stem: 2.5, diagonal: 2.5, dot: 4.6, gap: 1)
+        case .paused: BrandMark(axis: 9, half: 6.25, foot: 4.5, apex: 13.6, vertex: 7.8, stem: 2.5, diagonal: 2.5, dot: 4.6, gap: 1, bars: true)
         case .transcribing: BrandMark(axis: 9, half: 5.75, foot: 4.15, apex: 13.9, vertex: 7.8, stem: 1.5, diagonal: 1.5, dot: 5, gap: 0.8, ring: 1.2)
         }
     }
@@ -115,9 +118,20 @@ struct BrandMark: Sendable {
         return parts.dropFirst().reduce(parts[0]) { $0.union($1) }
     }
 
-    /// The dot on V, or the ring while transcribing.
+    /// The dot on V, the ring while transcribing, or the pause sign: two
+    /// round-ended bars, as the M's ends are round, as tall as fits inside
+    /// the dot's circle, so they keep its clearance from the cuts.
     var dotPath: CGPath {
         let v = CGPoint(x: axis, y: vertex)
+        if bars {
+            let r = dot * 0.16, centre = dot * 0.09 + r, reach = dot / 2 - r - 0.05
+            let half = (reach * reach - centre * centre).squareRoot()
+            let bars = [-centre, centre].map { x -> CGPath in
+                let top = CGPoint(x: v.x + x, y: v.y + half), bottom = CGPoint(x: v.x + x, y: v.y - half)
+                return Self.line(bottom, top, 2 * r).union(Self.disc(top, 2 * r)).union(Self.disc(bottom, 2 * r))
+            }
+            return bars[0].union(bars[1])
+        }
         return ring > 0 ? Self.disc(v, dot - ring).copy(strokingWithWidth: ring, lineCap: .butt, lineJoin: .round, miterLimit: 10)
             : Self.disc(v, dot)
     }
