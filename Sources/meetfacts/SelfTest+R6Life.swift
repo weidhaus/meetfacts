@@ -181,6 +181,11 @@ extension SelfTest {
             c.expect(needed(), false, "only Done finishes it")
             try Config.remove("onboarded")
             c.expect(needed(), true, "closed before Done, it is still needed")
+            c.expect(OnboardingView.settingsProblem(unreadable: Config.isUnreadable()), nil, "settings that read: the welcome says nothing of them")
+            try Data("{\"onboarded\": tr".utf8).write(to: dir.appendingPathComponent("config.json"))
+            let problem = OnboardingView.settingsProblem(unreadable: Config.isUnreadable()) ?? ""
+            c.expect(problem.contains("can’t read its settings file") && problem.hasSuffix("opens at every launch."), true,
+                     "settings that can't be read: the welcome says why it will open at every launch")
         }
     }
 
