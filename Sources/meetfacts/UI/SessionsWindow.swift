@@ -91,10 +91,11 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         model.reload()
     }
 
-    /// A licence activated in Settings unlocks the summary behind it the
-    /// moment the library is in front again.
+    /// A licence activated in Settings unlocks the summary behind it, and
+    /// another speech model chosen there changes the marks, the moment the
+    /// library is in front again.
     func windowDidBecomeKey(_ notification: Notification) {
-        model.allowsPro = LicenceStore.allowsPro
+        model.refreshFlags()
     }
 
     /// Back to a menu-bar agent once neither window is open: a Dock tile for
@@ -758,6 +759,18 @@ final class SessionsModel {
     /// folders, and only a full read sees that.
     func reload() {
         reloads += 1
+        refreshFlags()
+        let read = SessionStore.list()
+        if read != sessions { sessions = read }
+        forgetGone()
+        refreshActivities()
+    }
+
+    /// What the rows' marks, the Needs Attention count and the summary read
+    /// besides the sessions: whether the speech model is installed, which
+    /// one this Mac uses, whether transcription is on, and the licence. A
+    /// few small reads, made again whenever Settings may have changed one.
+    func refreshFlags() {
         // Each only when it changed: setting a value, even the same one,
         // redraws whatever reads it, and the list is three thousand rows.
         let ready = SessionStore.NoTranscript.speechModelReady()
@@ -766,12 +779,8 @@ final class SessionsModel {
         if wanted != speechModel { speechModel = wanted }
         let on = Config.transcriptionEnabled()
         if on != transcriptionOn { transcriptionOn = on }
-        let read = SessionStore.list()
-        if read != sessions { sessions = read }
         let pro = licence()
         if pro != allowsPro { allowsPro = pro }
-        forgetGone()
-        refreshActivities()
     }
 
     /// One session read again, after an edit made here: a rename, a
@@ -792,6 +801,9 @@ final class SessionsModel {
     /// cheap; reading every session again for this took a fifth of a second
     /// at a thousand.
     func activityChanged() {
+        // An engine, a model or a licence changed in Settings changes the
+        // marks too.
+        refreshFlags()
         let before = activities
         refreshActivities()
         var changed = Set(before.keys).union(activities.keys).filter { before[$0] != activities[$0] }

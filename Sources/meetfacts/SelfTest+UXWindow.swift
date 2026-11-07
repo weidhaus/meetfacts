@@ -1339,10 +1339,14 @@ extension SelfTest {
         try make("2026.11.01-0900", minutes: 10)
         try make("2026.11.02-0900", minutes: 20)
 
-        struct Seen: Sendable { var names: [String?] = []; var ids: [[String]] = []; var reloads: [Int] = [] }
+        struct Seen: Sendable {
+            var names: [String?] = []; var ids: [[String]] = []; var reloads: [Int] = []; var flags: [Bool] = []
+        }
         let seen: Seen = try MainActor.assumeIsolated {
             var seen = Seen()
-            let model = SessionsModel(licence: { false })
+            final class Licence: @unchecked Sendable { var pro = false }
+            let licence = Licence()
+            let model = SessionsModel(licence: { licence.pro })
             model.activityLookup = { nil }
             model.reload()
             seen.ids.append(model.sessions.map(\.id))
@@ -1362,6 +1366,15 @@ extension SelfTest {
             seen.names.append(model.sessions.first { $0.id == "2026.11.02-0900" }?.name)
             seen.reloads.append(model.reloads - start)
             seen.ids.append(Array(model.selection))
+            // Transcription switched off in Settings, a licence activated:
+            // the next activity change reads both, and the marks follow.
+            seen.flags += [model.transcriptionOn, model.allowsPro]
+            try JSONSerialization.data(withJSONObject: [
+                "recordings_dir": rec.path, "transcription": ["enabled": false],
+            ]).write(to: config)
+            licence.pro = true
+            model.activityChanged()
+            seen.flags += [model.transcriptionOn, model.allowsPro]
             return seen
         }
         c.expect(seen.ids.first, ["2026.11.02-0900", "2026.11.01-0900"], "reload: every folder, newest first")
@@ -1371,6 +1384,8 @@ extension SelfTest {
         c.expect(seen.names.last ?? nil, nil, "activity change: a folder that did not change is not read again")
         c.expect(seen.reloads, [1, 2], "each counts as a re-read, so a waiting pane looks again")
         c.expect(seen.ids.last, [], "activity change: a selection that is gone is let go")
+        c.expect(seen.flags, [true, false, false, true],
+            "activity change: transcription switched off, and a licence activated, are read with it")
     }
 
     /// Items 8 and 9: a length no recording has never reaches `Int()`.
