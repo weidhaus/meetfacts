@@ -1645,10 +1645,10 @@ final class AppController {
         guard let since = session.pausedSince?.date, !longPauseNoted,
               Date().timeIntervalSince(since) >= Self.longPauseLimit else { return }
         longPauseNoted = true
-        alertUser(
+        notifyUser(
             title: "Meetfacts is still paused",
             body: "\(recordingTitle ?? "The recording") has been paused for 2 hours. Resume or stop it from the menu.",
-            push: "Still paused after 2 hours", urgent: false, userInfo: [Notifications.linkKey: AppLink.menu])
+            userInfo: [Notifications.linkKey: AppLink.menu])
     }
 
     nonisolated static let longPauseLimit: TimeInterval = 2 * 3600
