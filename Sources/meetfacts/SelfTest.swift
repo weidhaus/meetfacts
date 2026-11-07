@@ -144,6 +144,7 @@ struct SelfTest: ParsableCommand {
             ("voiceNoteInbox", VoiceNoteChecks.inbox),
             ("voiceNoteOgg", VoiceNoteOggChecks.systemReadsOgg),
             ("voiceNoteOverlay", VoiceNoteOverlayChecks.render),
+            ("r6Life", r6Life),
         ]
     }
 
