@@ -380,9 +380,9 @@ struct OMLXEngine: SummaryEngine {
     /// nothing checked. A `307` from an oMLX that someone allowed over plain
     /// HTTP would have carried the transcript to whatever `Location` named —
     /// off this Mac from a loopback setting, or to a second machine from a yes
-    /// given for one.
+    /// given for one. Ephemeral, so no model list or reply is cached on disk.
     static let session = URLSession(
-        configuration: .default, delegate: OMLXEngine.refusal, delegateQueue: nil)
+        configuration: .ephemeral, delegate: OMLXEngine.refusal, delegateQueue: nil)
 
     /// The one refusal, shared by the session and by every task on it. Passed
     /// per task as well as held by the session, because a task delegate takes
