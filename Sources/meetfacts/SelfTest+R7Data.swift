@@ -13,6 +13,7 @@ extension SelfTest {
         try crashWhileTranscribing(c)
         try legacyVoicesRetired(c)
         try compressionPerTrack(c)
+        try unreadableOrUnavailable(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -325,6 +326,44 @@ extension SelfTest {
             c.expect([r7IsAAC(system), r7MetaRead(dir)?["compressed"] as? Bool == true,
                       r7MetaRead(dir)?["compress_failed"] == nil, (try? Data(contentsOf: mic)) == encoded],
                      [true, true, true, true], "tracks: the next time, the other is compressed, and the first left alone")
+        }
+    }
+
+    /// P3: a session was given up on for good when its tracks could not be
+    /// read at all — evicted to iCloud, on a volume gone away — not only
+    /// when they were not audio.
+    private func unreadableOrUnavailable(_ c: Checks) throws {
+        print("\nR7 data: unreadable audio, and audio that can't be got at")
+        try r7Scratch("io") { dir in
+            struct Refusing: TranscriptionEngine {
+                var name: String { "refusing" }
+                var model: String { "refusing" }
+                func prepare() async throws {}
+                func transcribe(_ audio: URL) async throws -> [TranscriptSegment] { throw CocoaError(.fileReadUnknown) }
+                func release() async {}
+            }
+            try Data(repeating: 3, count: 4096).write(to: dir.appendingPathComponent("noise.caf"))
+            try r7Track(dir.appendingPathComponent("locked.caf"), seconds: 0.5)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: dir.appendingPathComponent("locked.caf").path)
+            defer {
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600], ofItemAtPath: dir.appendingPathComponent("locked.caf").path)
+            }
+            func forGood(_ name: String) -> String {
+                let meta = SessionMeta(tracks: [.init(file: name, speaker: "me", offsetMs: 0)])
+                do {
+                    _ = try runBlocking {
+                        try await TranscriptionCoordinator.segments(of: meta, in: dir, engine: Refusing(), labeler: nil)
+                    }
+                    return "transcribed"
+                } catch let nothing as TranscriptionCoordinator.NothingTranscribed {
+                    return nothing.forGood ? "for good" : "retried"
+                } catch {
+                    return "\(error)"
+                }
+            }
+            c.expect([forGood("noise.caf"), forGood("locked.caf")], ["for good", "retried"],
+                     "io: bytes that are not audio are given up on; a file that can't be read is tried again")
         }
     }
 

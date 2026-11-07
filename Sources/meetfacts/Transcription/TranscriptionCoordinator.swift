@@ -621,6 +621,18 @@ actor TranscriptionCoordinator {
 
     static func exists(_ dir: URL) -> Bool { FileManager.default.fileExists(atPath: dir.path) }
 
+    /// Whether the file's bytes can be read, whatever they are.
+    static func bytesRead(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        do {
+            _ = try handle.read(upToCount: 4096)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// Diarize the system track first (when enabled and present) so its
     /// segments carry speaker labels during merging. Failure degrades to
     /// the plain "them" label rather than failing the transcript.
@@ -689,8 +701,10 @@ actor TranscriptionCoordinator {
                 appendLog(dir, "skipping \(track.file): \(error)")
                 failed += 1
                 // Not audio, or a header no length can be worked out from
-                // (0 Hz): no later attempt reads it either.
-                if file?.holdsAudio != true { unreadable += 1 }
+                // (0 Hz): no later attempt reads it either. Not a file that
+                // can't be read at all — evicted by iCloud or Dropbox, on a
+                // network volume that went away, not allowed: that one waits.
+                if file?.holdsAudio != true, Self.bytesRead(audio) { unreadable += 1 }
                 continue
             }
             transcribed += 1
