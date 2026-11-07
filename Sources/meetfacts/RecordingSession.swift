@@ -254,6 +254,22 @@ final class RecordingSession: @unchecked Sendable {
         return fd
     }
 
+    /// Where `flock` can't be had, the marker's age is what says a folder
+    /// is still recording (`TranscriptionCoordinator.isLive`): kept young
+    /// every `touchEvery` by the ticker, paused or not. Paused, nothing else
+    /// is written, and a scan after `liveWindow` took the recording for a
+    /// crashed one and compressed its tracks from under the writer.
+    func touchLive(now: TimeInterval = MicRecorder.uptime) {
+        guard now - touchedAt >= Self.touchEvery else { return }
+        touchedAt = now
+        utimes(dir.appendingPathComponent(Self.liveMarker).path, nil)
+    }
+
+    /// A third of `TranscriptionCoordinator.liveWindow`, so a tick or two
+    /// late never lets the marker age past it.
+    static let touchEvery: TimeInterval = 20
+    private var touchedAt = MicRecorder.uptime
+
     private func unlockLive() {
         guard liveLock >= 0 else { return }
         close(liveLock)

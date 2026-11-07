@@ -253,10 +253,12 @@ actor TranscriptionCoordinator {
 
     /// Whether a folder without meta.json may still be recording: a
     /// recording holds its `RecordingSession.liveMarker` locked — in this
-    /// process or another — or a track was written within `liveWindow`.
+    /// process or another — or the marker was touched, or a track written,
+    /// within `liveWindow`. The marker is for a pause, which writes no track
+    /// (`RecordingSession.touchLive`).
     static func isLive(_ dir: URL, now: Date = Date()) -> Bool {
         if held(dir.appendingPathComponent(RecordingSession.liveMarker)) { return true }
-        return ["mic.caf", "system.caf"].contains { name in
+        return [RecordingSession.liveMarker, "mic.caf", "system.caf"].contains { name in
             let url = dir.appendingPathComponent(name)
             guard let written = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             else { return false }

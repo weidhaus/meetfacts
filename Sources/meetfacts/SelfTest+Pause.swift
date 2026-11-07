@@ -8,6 +8,7 @@ extension SelfTest {
         print("\nPause and Resume Recording")
         pausePhases(c)
         try pauseSession(c)
+        try pauseLiveMarker(c)
         pauseMarkers(c)
         try pauseTranscriptFile(c)
         try pauseAlignment(c)
@@ -108,6 +109,41 @@ extension SelfTest {
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         c.expect(plainMeta?["pauses"] == nil, true, "meta.json: never paused, no pauses key")
         c.expect(try SessionMeta.read(from: plain.dir).pauses, [], "meta.json: and none read back")
+    }
+
+    /// Where `flock` can't be had, a paused recording writes no track, and a
+    /// scan took it for crashed after a minute: the marker it touches keeps
+    /// it live, and stops doing so once it ages as a crash leaves it.
+    private func pauseLiveMarker(_ c: Checks) throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("meetfacts-pause-live-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fm = FileManager.default
+        let old = Date().addingTimeInterval(-10 * TranscriptionCoordinator.liveWindow)
+        let track = dir.appendingPathComponent("mic.caf"), marker = dir.appendingPathComponent(RecordingSession.liveMarker)
+        try Data(repeating: 7, count: 4096).write(to: track)
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: track.path)
+        // Never locked, as on a volume without `flock`.
+        try Data().write(to: marker)
+        c.expect(TranscriptionCoordinator.isLive(dir), true, "live: paused, its tracks long unwritten, a fresh marker keeps it live")
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: marker.path)
+        c.expect(TranscriptionCoordinator.isLive(dir), false, "live: a marker left that old is a crash's, and recovered")
+
+        let session = try RecordingSession(root: dir, consent: nil)
+        let touched = session.dir.appendingPathComponent(RecordingSession.liveMarker)
+        func age() -> TimeInterval? {
+            (try? fm.attributesOfItem(atPath: touched.path)[.modificationDate] as? Date).map { -$0.timeIntervalSinceNow }
+        }
+        session.pause()
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: touched.path)
+        session.touchLive(now: session.startedUptime + RecordingSession.touchEvery - 1)
+        c.expect(age().map { $0 > TranscriptionCoordinator.liveWindow }, true, "live: not touched more often than it needs")
+        session.touchLive(now: session.startedUptime + RecordingSession.touchEvery + 1)
+        c.expect(age().map { $0 < 5 }, true, "live: paused, the ticker keeps the marker young")
+        c.expect(RecordingSession.touchEvery * 2 < TranscriptionCoordinator.liveWindow, true,
+                 "live: often enough that a late tick never lets it age past the window")
+        session.stop()
     }
 
     /// "— paused 4 min —" before the first words after it, in transcript.md

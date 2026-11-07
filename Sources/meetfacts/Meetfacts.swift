@@ -1571,6 +1571,7 @@ final class AppController {
     }
 
     private func tick() {
+        session?.touchLive()
         // Resuming, the menu says so until the devices are open (`resumed`).
         guard let session, !resuming else { return }
         let elapsed = session.captured()
