@@ -66,16 +66,21 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// Whether a recording is running; set by `AppController`.
     var isRecording: () -> Bool = { false }
 
+    /// Told the version an update holds back for the recording, and nil
+    /// once it goes ahead, so the menu can say so.
+    var onPostponed: ((String?) -> Void)?
+
     /// The relaunch an update is waiting to do, held back for a recording.
     private var postponed: (() -> Void)?
 
     /// Hold back `install` — Sparkle's quit and relaunch — while a recording
     /// runs, and say whether it was held. Quitting mid-meeting to update
     /// would end the recording there.
-    func postpone(_ install: @escaping () -> Void) -> Bool {
+    func postpone(_ install: @escaping () -> Void, version: String = "") -> Bool {
         guard isRecording() else { return false }
         FileHandle.standardError.write(Data("update ready — relaunching once the recording stops\n".utf8))
         postponed = install
+        onPostponed?(version)
         return true
     }
 
@@ -89,7 +94,31 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     func recordingStopped() {
         guard !isRecording(), let install = postponed else { return }
         postponed = nil
+        onPostponed?(nil)
         install()
+    }
+
+    /// An update downloaded by itself and staged to install when Meetfacts
+    /// quits (`willInstallUpdateOnQuit`).
+    private var stagedForQuit: UpdateAttempt?
+
+    /// Meetfacts is quitting: an update staged for the quit is about to be
+    /// installed by Sparkle's installer, after this process has gone, and
+    /// nothing else would write it down (`willInstallUpdate` is not called
+    /// for it). Called from willTerminate.
+    func quitting(now: Date = Date()) {
+        Self.attemptOnQuit(stagedForQuit, now: now)?.write()
+    }
+
+    /// What `quitting` writes down: the staged update, stamped now — the
+    /// install happens in the next seconds, whenever it was downloaded.
+    /// Nothing when none is staged, or Uninstall has run. Pure.
+    nonisolated static func attemptOnQuit(
+        _ staged: UpdateAttempt?, now: Date, uninstalled: Bool = Uninstall.done
+    ) -> UpdateAttempt? {
+        guard var attempt = staged, !uninstalled else { return nil }
+        attempt.at = now
+        return attempt
     }
 
 
@@ -100,13 +129,36 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         Task { @MainActor in Updater.shared.announce(version) }
     }
 
+    /// Sparkle quits Meetfacts before its installer runs, so an installer
+    /// that fails (seen: an endpoint-security tool refused moving the
+    /// bundle) tells nobody, and the same update is offered again as if new.
+    /// What was about to be installed is written down here for the copy that
+    /// starts next to compare itself with (`UpdateAttempt.verdict`).
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        UpdateAttempt(item, at: Date()).write()
+    }
+
+    /// An update downloaded by itself, staged for the next quit. False: the
+    /// install stays Sparkle's, on quit as it would be. Kept, so the quit can
+    /// write it down (`quitting`).
+    func updater(
+        _ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+        immediateInstallationBlock immediateInstallHandler: @escaping () -> Void
+    ) -> Bool {
+        stagedForQuit = UpdateAttempt(item, at: Date())
+        return false
+    }
+
     /// Held while a recording runs (`postpone`).
     func updater(
         _ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
         untilInvokingBlock installHandler: @escaping () -> Void
     ) -> Bool {
-        postpone(installHandler)
+        postpone(installHandler, version: item.displayVersionString)
     }
+
+    /// The id "Meetfacts X is available" is posted under.
+    nonisolated static let availableNotification = "meetfacts.update-available"
 
     /// Sparkle's installer quits the app with a quit Apple event, and AppKit
     /// refuses that while any window has a sheet up ("App termination blocked

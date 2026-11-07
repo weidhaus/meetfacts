@@ -734,8 +734,12 @@ final class AppController {
             notifyUser(
                 title: "Meetfacts \(version) is available",
                 body: "Click to install it, or choose “Update to Meetfacts \(version)…” in the Meetfacts menu.",
-                userInfo: [Notifications.linkKey: AppLink.update])
+                id: Updater.availableNotification, userInfo: [Notifications.linkKey: AppLink.update])
         }
+        // Held for a recording: the menu says so, rather than offering an
+        // install that only opens Sparkle's window again.
+        Updater.shared.onPostponed = { [weak self] version in self?.menuBar.setUpdatePostponed(version) }
+        noteLastInstall()
         menuBar.update(recording: false, elapsed: nil)
         health.onChange = { [weak self] in self?.showHealth() }
         // Picking a mic used to wait for the next recording, silently.
@@ -759,9 +763,16 @@ final class AppController {
         // Every orderly quit — the menu, Sparkle, logout — goes through
         // terminate; a crash or a kill does not, which is what the next
         // launch reads.
+        // An update staged for the quit is written down as it goes, for the
+        // next launch to see whether it installed (`UpdateAttempt`).
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.beat(clean: true) } }
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.beat(clean: true)
+                Updater.shared.quitting()
+            }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -923,6 +934,41 @@ final class AppController {
     /// `OnboardingWindow.showIfNeeded` makes.
     static func onboardingPending() -> Bool {
         OnboardingWindow.isNeeded
+    }
+
+    /// An update the last copy began installing (`UpdateAttempt`): said once
+    /// if it did not happen, and kept in the menu with its download until
+    /// clicked, within the day; its notes shown once it did, then forgotten.
+    private func noteLastInstall() {
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        guard var attempt = UpdateAttempt.read() else { return }
+        switch UpdateAttempt.verdict(attempt, runningBuild: build, now: Date()) {
+        case .none:
+            return
+        case .clear:
+            UpdateAttempt.clear()
+        case .whatsNew:
+            UpdateAttempt.clear()
+            // Once the launch has settled.
+            let shown = attempt
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                MainActor.assumeIsolated { WhatsNewWindow.shared.show(shown) }
+            }
+        case .announce:
+            attempt.announced = true
+            attempt.write()
+            menuBar.setUpdateFailed(attempt)
+            FileHandle.standardError.write(Data(
+                "\(Health.stamp()) update: \(attempt.version) did not install — this is still \(build)\n".utf8))
+            // After the notification delegate is in place, as at a crash.
+            let said = attempt
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                notifyUser(
+                    title: said.title, body: said.detail, userInfo: [Notifications.linkKey: UpdateAttempt.link])
+            }
+        case .show:
+            menuBar.setUpdateFailed(attempt)
+        }
     }
 
     /// The welcome window is open. Onboarding.swift keeps its window private,
