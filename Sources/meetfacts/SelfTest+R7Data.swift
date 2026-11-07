@@ -12,6 +12,7 @@ extension SelfTest {
         try unreadableMeta(c)
         try crashWhileTranscribing(c)
         try legacyVoicesRetired(c)
+        try compressionPerTrack(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -299,6 +300,31 @@ extension SelfTest {
                      "legacy: kept while the new file can't be read")
             c.expect(try retired(legacy: Data("[{".utf8), current: voices(["Ada"])), false,
                      "legacy: kept when it can't be read itself")
+        }
+    }
+
+    /// P3: compression marked a session done when a track had failed.
+    private func compressionPerTrack(_ c: Checks) throws {
+        print("\nR7 data: compression is per track")
+        try r7Scratch("tracks") { root in
+            let dir = root.appendingPathComponent("2026.11.07-1200", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let mic = dir.appendingPathComponent("mic.caf"), system = dir.appendingPathComponent("system.caf")
+            try r7Track(mic, seconds: 0.5)
+            try Data(repeating: 9, count: 4096).write(to: system)
+            try r7Meta(dir, ["files": ["mic": "mic.caf", "system": "system.caf"]])
+            TranscriptionCoordinator.compressIfPending(in: dir)
+            c.expect([r7IsAAC(mic), r7MetaRead(dir)?["compressed"] as? Bool == false], [true, true],
+                     "tracks: the one that compressed is AAC, and the session still says it is not done")
+            c.expect(r7MetaRead(dir)?["compress_failed"] as? [String], ["system.caf"], "tracks: naming the one that failed")
+            c.expect(TranscriptionCoordinator.uncompressed(in: root, skipping: []), [],
+                     "tracks: with transcription off, it is not taken up (and its hook run) again at every launch")
+            let encoded = try Data(contentsOf: mic)
+            try r7Track(system, seconds: 0.5)
+            TranscriptionCoordinator.compressIfPending(in: dir)
+            c.expect([r7IsAAC(system), r7MetaRead(dir)?["compressed"] as? Bool == true,
+                      r7MetaRead(dir)?["compress_failed"] == nil, (try? Data(contentsOf: mic)) == encoded],
+                     [true, true, true, true], "tracks: the next time, the other is compressed, and the first left alone")
         }
     }
 

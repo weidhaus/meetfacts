@@ -318,7 +318,8 @@ actor TranscriptionCoordinator {
         return has(summaryPending) && has("transcript.json") && !has("summary.json")
     }
 
-    /// Sessions whose meta.json says their tracks are still LPCM.
+    /// Sessions whose meta.json says their tracks are still LPCM and were
+    /// never tried: one with `compress_failed` had its hook run then.
     static func uncompressed(in root: URL, skipping: [URL]) -> [URL] {
         let skipped = Set(skipping.map(key))
         let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
@@ -327,7 +328,7 @@ actor TranscriptionCoordinator {
                 let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
                 let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return false }
-            return meta["compressed"] as? Bool == false
+            return meta["compressed"] as? Bool == false && meta["compress_failed"] == nil
         }
     }
 
@@ -341,8 +342,11 @@ actor TranscriptionCoordinator {
             var meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             meta["compressed"] as? Bool == false
         else { return }
-        RecordingSession.compressTracks(in: dir)
-        meta["compressed"] = true
+        // Per track: one that failed stays LPCM, named in `compress_failed`,
+        // and is tried again the next time the queue takes this session.
+        let failed = RecordingSession.compressTracks(in: dir)
+        meta["compressed"] = failed.isEmpty
+        meta["compress_failed"] = failed.isEmpty ? nil : failed
         if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: url, options: .atomic)
         }

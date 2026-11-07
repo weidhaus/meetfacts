@@ -324,7 +324,11 @@ final class RecordingSession: @unchecked Sendable {
     /// resumable, and the worst case is tracks larger than they needed to be
     /// — never one that cannot be transcribed. Best-effort: a track that
     /// fails to compress stays as LPCM, which is bigger but perfectly readable.
-    static func compressTracks(in dir: URL) {
+    /// Returns the tracks that are still LPCM: each is tried again next
+    /// time, and a track already AAC is never encoded twice.
+    @discardableResult
+    static func compressTracks(in dir: URL) -> [String] {
+        var failed: [String] = []
         for name in ["mic.caf", "system.caf"] {
             let url = dir.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
@@ -333,7 +337,10 @@ final class RecordingSession: @unchecked Sendable {
             let format = (try? AVAudioFile(forReading: url))?.fileFormat.settings[AVFormatIDKey] as? NSNumber
             guard format?.uint32Value != kAudioFormatMPEG4AAC else { continue }
             let before = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            guard Transcode.toAAC(url) else { continue }
+            guard Transcode.toAAC(url) else {
+                failed.append(name)
+                continue
+            }
             let after = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             if before > 0, after > 0 {
                 FileHandle.standardError.write(Data(
@@ -342,5 +349,6 @@ final class RecordingSession: @unchecked Sendable {
                         Double(before) / 1_000_000, Double(after) / 1_000_000).utf8))
             }
         }
+        return failed
     }
 }
