@@ -134,6 +134,7 @@ extension SelfTest {
         proEndedOnce(c)
         proForThisRun(c)
         keyInTheField(c)
+        backFromCheckout(c)
         theOtherAppsKey(c)
         deactivation(c)
         noUpdateCutoff(c)
@@ -178,6 +179,29 @@ extension SelfTest {
                 transport: LicenceStub(answers: [:], sent: pasted), vault: StubVault(), configured: true)
         }
         c.expect(pasted.value("activate", "key"), "MEETFACTS-\(uuid)", "a pasted email sends the key alone, not the email")
+    }
+
+    private func backFromCheckout(_ c: Checks) {
+        print("\nClipboardKey: the key from the email, offered after Buy")
+        let seen: [String?] = MainActor.assumeIsolated {
+            // A pasteboard of this run's own: the real clipboard is never read.
+            let board = NSPasteboard(name: NSPasteboard.Name("meetfacts.selftest.\(UUID().uuidString)"))
+            defer { board.releaseGlobally() }
+            let saved = ClipboardKey.boughtAt
+            defer { ClipboardKey.boughtAt = saved }
+            board.clearContents()
+            ClipboardKey.boughtAt = board.changeCount
+            let unchanged = ClipboardKey.peek(from: board)
+            board.clearContents()
+            board.setString("Your licence key: MEETFACTS-\(SelfTest.r6uuid).", forType: .string)
+            let copied = ClipboardKey.peek(from: board)
+            let taken = ClipboardKey.boughtAt.map(String.init)
+            let notAsked = board.accessBehavior == .alwaysAllow ? nil : ClipboardKey.peek(from: board)
+            return [unchanged, copied, taken, notAsked]
+        }
+        c.expect(seen, [nil, "MEETFACTS-\(SelfTest.r6uuid)", nil, nil],
+                 "nothing new copied since Buy: not read; the email copied: its key offered, once; "
+                    + "never read unasked, which would raise macOS's paste alert")
     }
 
     private func theOtherAppsKey(_ c: Checks) {
@@ -277,6 +301,9 @@ extension SelfTest {
         let sentence = LicenceStore.diagnostics(for: expired.record, now: expired.now).first ?? ""
         c.expect(sentence.contains("straight back"), false, "the pane no longer promises Pro the moment the Mac is online")
         c.expect(sentence.contains("one successful check"), true, "it says a successful check brings it back")
+        let reasons = SelfTest.r6states.flatMap { LicenceStore.diagnostics(for: $0.record, now: $0.now) }
+        c.expect(reasons.filter { $0.contains("Pro is off") }, [],
+                 "no reason in the pane says Pro is off: the run reading it may still have Pro until it restarts")
         c.expect(LicenceStore.couldNotReach("The Internet connection appears to be offline."),
                  "Could not reach Polar (The Internet connection appears to be offline). Nothing has changed — try "
                     + "again when this Mac is online.", "the reason's own full stop is not doubled")
@@ -298,7 +325,9 @@ extension SelfTest {
                  "with what still works, and Buy")
         c.expect(row(30.5, runsPro: true), ["Your trial has ended", "Pro stays on until Meetfacts restarts.", nil],
                  "ended with Pro still on in this run: no “buy to turn it back on” over working features")
-        c.expect(row(45, runsPro: true)?.first, "Your trial has ended", "said for as long as the run lasts")
+        c.expect(row(36.5, runsPro: true)?.first, "Your trial has ended", "said for the week")
+        c.expect(row(45, runsPro: true), nil,
+                 "then not: a run with Pro and no licence a week on is a licence removed, not news of the trial")
         c.expect(row(37.5), nil, "and, off, let go after a week")
         c.expect(LicenceStore.menuRow(
             record: SelfTest.r6record(), trialStarted: start - 31 * SelfTest.r6day, now: start + SelfTest.r6day),

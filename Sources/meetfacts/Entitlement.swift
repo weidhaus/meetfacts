@@ -387,7 +387,7 @@ enum LicenceMessage {
     static let revoked =
         "Polar no longer recognises this licence. That normally means it was refunded, revoked "
         + "or disabled — it can also mean this Mac's activation was removed from your customer "
-        + "portal. Pro is off until a working key is activated here again."
+        + "portal. Pro needs a working key activated here again."
 
     static let notActivated =
         "Polar will not accept this Mac's activation. If you removed it from your customer "
@@ -428,10 +428,11 @@ enum LicenceMessage {
 
     /// Not "Pro comes back when this Mac is online": being online does
     /// nothing until a check succeeds, and that check is what turns it back on.
+    /// Nor "Pro is off": the run that reads this may still have it (`RunPro`).
     static func graceExpired(lastGood: Date) -> String {
-        "Pro is off because Meetfacts has not been able to reach Polar since "
-            + "\(day(lastGood)). Nothing you have made is locked away. Pro comes back after one "
-            + "successful check with Polar: once this Mac is online, choose Check Now."
+        "Meetfacts has not been able to reach Polar since \(day(lastGood)), so this licence no "
+            + "longer turns Pro on. Nothing you have made is locked away, and one successful check "
+            + "with Polar brings Pro back."
     }
 
     /// Why a stored licence no longer turns Pro on, in one short line, or nil

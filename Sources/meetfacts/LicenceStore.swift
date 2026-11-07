@@ -589,10 +589,12 @@ extension LicenceStore {
         }
         guard record == nil, let trialStarted else { return nil }
         let ended = Trial.end(started: trialStarted)
+        // For a week after the trial ends. Past that, a run with Pro and no
+        // licence is one whose licence was removed, and the trial is old news.
+        guard now.timeIntervalSince(ended) < 7 * 86_400 else { return nil }
         if runsPro {
             return LicenceMenuRow(title: "Your trial has ended", detail: "Pro stays on until Meetfacts restarts.", trial: false)
         }
-        guard now.timeIntervalSince(ended) < 7 * 86_400 else { return nil }
         return LicenceMenuRow(
             title: "Pro trial ended on \(LicenceMessage.day(ended))",
             detail: "Recording and transcripts keep working. Buy Pro to turn summaries, meeting alerts and "
