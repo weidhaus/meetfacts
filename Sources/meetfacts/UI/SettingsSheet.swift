@@ -261,7 +261,7 @@ private struct GeneralSettings: View {
                             Text(option.label)
                         } icon: {
                             Image(systemName: "circle.fill")
-                                .foregroundStyle(Color(hex: option.fill))
+                                .foregroundStyle(Studio.Token(light: option.fillLight ?? option.fill, dark: option.fill).color)
                         }
                         .tag(option.id)
                     }

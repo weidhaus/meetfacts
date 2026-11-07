@@ -54,10 +54,10 @@ enum Studio {
     /// material language — graphite and satin silver — and swapping those
     /// would make four different apps rather than one app in four moods.
     static var accentInk: Color { dynamic(light: current.inkLight, dark: current.inkDark) }
-    /// The fill is one colour in both appearances, so text over it is always
-    /// the same dark ink.
-    static var accentFill: Color { Color(hex: current.fill) }
-    static let onAccentFill = Color(hex: 0x171A1B)
+    /// The fill is one colour in both appearances, under dark ink, unless the
+    /// theme gives light mode a deeper fill of its own (Amber, under white).
+    static var accentFill: Color { dynamic(light: current.fillLight ?? current.fill, dark: current.fill) }
+    static var onAccentFill: Color { dynamic(light: current.onFillLight, dark: current.onFillDark) }
 
     /// Read at every colour lookup rather than captured once, so changing it
     /// in Settings repaints without relaunching.
@@ -101,11 +101,19 @@ enum Studio {
         let inkLight: UInt32
         /// Ink on a dark background — light enough to read on graphite.
         let inkDark: UInt32
-        /// A fill, one value in both appearances, always under dark ink.
+        /// A fill, under `onFillDark`; in light mode too unless `fillLight` is set.
         let fill: UInt32
+        var fillLight: UInt32?
+        var onFillLight: UInt32 = 0x171A1B
+        var onFillDark: UInt32 = 0x171A1B
 
+        /// The brand: palette C's amber, #B85A00 under white in light mode and
+        /// #FFB547 under #14100A in dark. As text on the light surfaces it is
+        /// the palette's deeper #8A4B00, since #B85A00 reads at only 4.0–4.4:1
+        /// on the canvas, sidebar and surface.
         static let amber = Theme(
-            id: "amber", label: "Amber", inkLight: 0x805019, inkDark: 0xE6BA85, fill: 0xE6BA85)
+            id: "amber", label: "Amber", inkLight: 0x8A4B00, inkDark: 0xFFB547, fill: 0xFFB547,
+            fillLight: 0xB85A00, onFillLight: 0xFFFFFF, onFillDark: 0x14100A)
         static let graphite = Theme(
             id: "graphite", label: "Graphite", inkLight: 0x3A464C, inkDark: 0xC3CED3,
             fill: 0xC3CED3)
