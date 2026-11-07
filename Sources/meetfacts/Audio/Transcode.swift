@@ -42,7 +42,7 @@ enum Transcode {
 
     private static func encode(from url: URL, to temp: URL) throws {
         let source = try AVAudioFile(forReading: url)
-        guard source.length > 0 else { throw TranscodeError.empty }
+        guard source.holdsAudio else { throw TranscodeError.empty }
 
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -64,5 +64,16 @@ enum Transcode {
             if buffer.frameLength == 0 { break }
             try out.write(from: buffer)
         }
+    }
+}
+
+extension AVAudioFile {
+    /// Frames, at a sample rate something can divide by. A header that says
+    /// 0 Hz (or NaN) opens without complaint, and every length in seconds,
+    /// resampling ratio or frame count worked out from it is then infinite
+    /// or NaN — which traps the moment it becomes an `Int`.
+    var holdsAudio: Bool {
+        let rate = processingFormat.sampleRate
+        return length > 0 && rate > 0 && rate.isFinite
     }
 }

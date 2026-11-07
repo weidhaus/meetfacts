@@ -45,8 +45,61 @@ extension SelfTest {
         spokenAloud(c)
         seams(c)
         print("\nUX · shell, round 5")
+        try zeroRateAudio(c)
         speakerOverride(c)
         scratchDefaults(c)
+    }
+
+    /// A voice note whose header says 0 Hz trapped FluidAudio on
+    /// `Int(length * 16000 / 0)`, at every launch while it sat in the Inbox.
+    /// It, a NaN rate and no frames are unreadable audio now, to the engine
+    /// and to compression. (The diarizer asks the same probe once its models
+    /// are loaded, which a check without models cannot reach.)
+    private func zeroRateAudio(_ c: Checks) throws {
+        func le<T: FixedWidthInteger>(_ v: T) -> [UInt8] { withUnsafeBytes(of: v.littleEndian, Array.init) }
+        func be<T: FixedWidthInteger>(_ v: T) -> [UInt8] { withUnsafeBytes(of: v.bigEndian, Array.init) }
+        func wav(rate: UInt32, frames: Int) -> Data {
+            var b: [UInt8] = Array("RIFF".utf8) + le(UInt32(36 + frames * 2)) + Array("WAVE".utf8)
+            b += Array("fmt ".utf8) + le(UInt32(16)) + le(UInt16(1)) + le(UInt16(1)) + le(rate)
+            b += le(rate &* 2) + le(UInt16(2)) + le(UInt16(16))
+            b += Array("data".utf8) + le(UInt32(frames * 2)) + [UInt8](repeating: 1, count: frames * 2)
+            return Data(b)
+        }
+        func caf(rate: Double, frames: Int) -> Data {
+            var b: [UInt8] = Array("caff".utf8) + be(UInt16(1)) + be(UInt16(0))
+            b += Array("desc".utf8) + be(Int64(32))
+            b += be(rate.bitPattern) + Array("lpcm".utf8) + be(UInt32(2))
+            b += be(UInt32(2)) + be(UInt32(1)) + be(UInt32(1)) + be(UInt32(16))
+            b += Array("data".utf8) + be(Int64(4 + frames * 2)) + be(UInt32(0))
+            return Data(b + [UInt8](repeating: 1, count: frames * 2))
+        }
+        func unreadable(_ work: @escaping @Sendable () async throws -> Void) -> String {
+            do {
+                try runBlocking(work)
+                return "read"
+            } catch ParakeetEngine.EngineError.unreadableAudio {
+                return "unreadable"
+            } catch {
+                return "\(error)"
+            }
+        }
+        try scratch("rate0") { dir in
+            let files = [
+                ("rate0.wav", wav(rate: 0, frames: 48_000)), ("rate0-empty.wav", wav(rate: 0, frames: 0)),
+                ("rateNaN.caf", caf(rate: .nan, frames: 4_800)), ("rate0.caf", caf(rate: 0, frames: 4_800)),
+                ("ok.wav", wav(rate: 48_000, frames: 48_000)),
+            ].map { name, bytes in
+                let url = dir.appendingPathComponent(name)
+                try? bytes.write(to: url)
+                return url
+            }
+            c.expect(files.map { url in unreadable { try ParakeetEngine.probe(url) } },
+                     ["unreadable", "unreadable", "unreadable", "unreadable", "read"],
+                     "0 Hz: a 0 Hz, empty or NaN-rate header is unreadable audio to the engine, a 48 kHz one is read")
+            let before = try Data(contentsOf: files[0])
+            c.expect(Transcode.toAAC(files[0]), false, "0 Hz: compression declines it")
+            c.expect(try Data(contentsOf: files[0]) == before, true, "0 Hz: and leaves the file as it was")
+        }
     }
 
     /// MEETFACTS_SPEAKERS points the registry somewhere disposable, and
