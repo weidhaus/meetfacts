@@ -1848,7 +1848,7 @@ private struct SessionRow: View {
                     // Opaque, so the count is read against a known colour
                     // (6.2:1 light, 6.9:1 dark) rather than a translucent fill.
                     .background(inverted ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Studio.raised), in: Capsule())
-                    .help("\(matches) matches in this transcript")
+                    .help(matches == 1 ? "1 match in this transcript" : "\(matches) matches in this transcript")
                     // Occurrences, where the match bar counts paragraphs.
                     .accessibilityLabel(matches == 1 ? "1 occurrence" : "\(matches) occurrences")
             }
@@ -2830,7 +2830,7 @@ private struct SpeakerChip: View {
                 .font(.headline)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Also remembers the voice, so later meetings label them automatically.")
+            Text("Also remembers the voice, so later meetings use this name automatically.")
                 .font(.caption)
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3770,8 +3770,8 @@ struct ActionItems: View {
     /// Why a tick did not save. Either way the list is read again.
     static func tickFailure(_ error: Error) -> String {
         error is SessionStore.ActionItemChanged
-            ? "That summary was written again since this list was read, so nothing was ticked. "
-                + "Here it is as it is now."
+            ? "That summary was written again after this list was read, so nothing was ticked. "
+                + "The list now matches the new summary."
             : "That tick could not be saved, and the item is as it was. "
                 + "Check that the recording’s folder is still there, then try again."
     }
