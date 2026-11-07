@@ -969,9 +969,10 @@ extension SelfTest {
             "and nothing that would start a test or give up a permission")
     }
 
-    /// Item 5, after review: Controls › Play is ⌥⌘P and nothing in the menu
-    /// bar answers Space, which AppKit matched with Shift too and took from
-    /// every text field, and played with no window to see it by. Plain Space
+    /// Item 5, after review: Controls › Play has no key — it had ⌥⌘P, beside
+    /// ⇧⌘P, Pause Recording — and nothing in the menu bar answers Space,
+    /// which AppKit matched with Shift too and took from every text field,
+    /// and played with no window to see it by. Plain Space
     /// plays from the library window alone: while it is key, with nothing
     /// that types in focus, once a press.
     private func spaceRouting(_ c: Checks) {
@@ -1017,8 +1018,7 @@ extension SelfTest {
             seen.onSpace = all.filter {
                 $0.keyEquivalent == " " && $0.keyEquivalentModifierMask.isDisjoint(with: [.command, .control, .option])
             }.map(\.title)
-            seen.play = all.filter { $0.title == "Play" }
-                .map { "\($0.keyEquivalent) \($0.keyEquivalentModifierMask == [.command, .option])" }
+            seen.play = items(bar).filter { $0.title == "Play" }.map(\.keyEquivalent)
             let keys = all.map { "\($0.keyEquivalent) \($0.keyEquivalentModifierMask.rawValue)" }
             seen.clashes = all.filter { item in
                 keys.filter { $0 == "\(item.keyEquivalent) \(item.keyEquivalentModifierMask.rawValue)" }.count > 1
@@ -1046,7 +1046,7 @@ extension SelfTest {
             return seen
         }
         c.expect(seen.onSpace, [], "no menu item answers Space or ⇧Space")
-        c.expect(seen.play, ["p true"], "Controls › Play is ⌥⌘P")
+        c.expect(seen.play, [""], "Controls › Play has no key: ⌥⌘P was a slip away from ⇧⌘P, Pause Recording")
         c.expect(seen.clashes, [], "and no two menu items share a shortcut")
         c.expect(seen.menuTook, [false, false], "the menu bar takes neither ⇧Space nor Space: with no key window nothing plays")
         c.expect(seen.typed, "  ", "Space and ⇧Space in an editable text view type spaces")

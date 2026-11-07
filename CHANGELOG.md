@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.16 — 2026-11-07
+
+### New
+
+- Pause Recording and Resume Recording, in the menu, under Controls in the library window (⇧⌘P) and in Shortcuts. While paused nothing is recorded and the microphone indicator goes off; it stays one recording, with one transcript and summary, and the transcript marks each pause.
+
+### Changed
+
+- Meetfacts no longer suggests recording when WhatsApp plays sound or uses the microphone: its voice messages looked like calls. A WhatsApp call you record yourself is still named after it and still stops when the call ends.
+- After Meetfacts stops unexpectedly mid-recording, the notification's button says Start New Recording: it never carried on the old one.
+- Controls › Play in the library window no longer has ⌥⌘P, which sat beside ⇧⌘P, Pause Recording: replaying an old recording could pause the one being made. Space still plays.
+- Removed: pushing alerts to an ntfy server. Alerts stay on the Mac.
+
 ## 1.2.15 — 2026-11-07
 
 ### Your recordings are safer

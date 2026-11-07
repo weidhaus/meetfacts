@@ -163,33 +163,7 @@ struct NotifyCommand: ParsableCommand {
     @Flag(name: .long, help: "Send the meeting notification, with its Start Recording button.")
     var meeting: Bool = false
 
-    @Flag(name: .long, help: "Send a test push to the ntfy topic alerts go to.")
-    var push: Bool = false
-
     func run() throws {
-        if push {
-            if let url = Config.alertsNtfyURL(), !Push.allows(url) {
-                print("✗ \(Push.refusal(url))")
-                throw ExitCode(1)
-            }
-            guard let url = Config.alertsNtfyURL(),
-                  let request = Push.request(
-                    title: Push.title(urgent: false), body: "Alerts reach this device.", urgent: false,
-                    url: url, token: Config.alertsNtfyToken())
-            else {
-                print("✗ no alerts_ntfy_url — set one with: meetfacts config --alerts-ntfy-url https://host/topic")
-                throw ExitCode(1)
-            }
-            let status = try runBlocking {
-                ((try await Push.session.data(for: request)).1 as? HTTPURLResponse)?.statusCode ?? 0
-            }
-            guard (200..<300).contains(status) else {
-                print("✗ \(url.absoluteString) answered HTTP \(status)\(status == 401 || status == 403 ? " — check the token" : "")")
-                throw ExitCode(1)
-            }
-            print("✓ pushed to \(url.absoluteString)")
-            return
-        }
         guard test || meeting else {
             print("nothing to do — pass --test to send one")
             return
@@ -467,40 +441,10 @@ struct ConfigCommand: ParsableCommand {
     @Option(name: .long, help: "Set the recordings directory and save it to the config file.")
     var recordingsDir: String?
 
-    @Option(name: .long, help: "Also push every alert to this ntfy topic URL (https://host/topic); \"off\" removes it.")
-    var alertsNtfyUrl: String?
-
-    @Option(name: .long, help: "ntfy access token for that topic.")
-    var alertsNtfyToken: String?
-
     @Option(name: .long, help: "Transcribe audio dropped into ~/Transcribe/Inbox: on or off.")
     var voiceNotes: String?
 
     func run() throws {
-        if alertsNtfyUrl != nil || alertsNtfyToken != nil {
-            if let url = alertsNtfyUrl {
-                if url == "off" {
-                    try Config.remove("alerts_ntfy_url")
-                    try Config.remove("alerts_ntfy_token")
-                } else {
-                    if let parsed = URL(string: url), !Push.allows(parsed) {
-                        FileHandle.standardError.write(Data("\(Push.refusal(parsed))\n".utf8))
-                        throw ExitCode(1)
-                    }
-                    guard let parsed = URL(string: url),
-                          Push.request(title: "", body: "", urgent: true, url: parsed, token: nil) != nil
-                    else {
-                        FileHandle.standardError.write(Data("not an ntfy topic URL: \(url)\n".utf8))
-                        throw ExitCode(1)
-                    }
-                    try Config.set("alerts_ntfy_url", to: url)
-                }
-            }
-            if let token = alertsNtfyToken { try Config.set("alerts_ntfy_token", to: token) }
-            print("alerts → \(Config.alertsNtfyURL()?.absoluteString ?? "this Mac only")")
-            print("Check it with: meetfacts notify --push")
-            return
-        }
         if let voiceNotes {
             try setVoiceNotes(voiceNotes)
             return
@@ -549,7 +493,6 @@ struct ConfigCommand: ParsableCommand {
         }
         print("  on_stop            \(Config.onStop() ?? "—")")
         print("  voice notes        \(Config.voiceNotesEnabled() ? "on · \(Config.voiceNotesFolder().path)" : "off")")
-        print("  alerts             \(Config.alertsNtfyURL().map { "Mac + \($0.absoluteString)" } ?? "Mac only")")
         print()
         print("`--out` on `meetfacts run` overrides recordings_dir for that run.")
     }
@@ -636,8 +579,11 @@ final class AppController {
     private var ticker: Timer?
     /// A start is in flight: not recording yet, and not idle either.
     private var starting = false { didSet { libraryRecording() } }
-    /// Stop was pressed during that start: carried out once it is running,
-    /// and dropped if it fails, there being nothing then to stop.
+    /// Resume Recording is opening the devices again (`resume`).
+    private var resuming = false { didSet { libraryRecording() } }
+    /// Stop was pressed during that start, or that resume: carried out once
+    /// the devices are open, and dropped if a start fails, there being
+    /// nothing then to stop.
     private var stopOnceStarted = false
     /// The menu's Sound Check while nothing records.
     private let soundCheck = SoundCheck()
@@ -650,8 +596,7 @@ final class AppController {
     private let health = Health(deferring: { id in
         AppController.holdsAlert(id, onboarding: AppController.onboardingVisible(), undecided: Notifications.isUndecided)
     }) {
-        alertUser(title: $0.title, body: $0.body, push: $0.push, urgent: $0.urgent,
-                  userInfo: $0.link.map { [Notifications.linkKey: $0] } ?? [:])
+        notifyUser(title: $0.title, body: $0.body, userInfo: $0.link.map { [Notifications.linkKey: $0] } ?? [:])
     }
     /// The self-check and heartbeat, once a minute whether or not recording.
     private var healthTimer: Timer?
@@ -662,6 +607,8 @@ final class AppController {
     private var freeSpace: (bytes: Int?, root: URL, at: Date)?
     /// Said once per recording: a forgotten one ran 71 hours over a weekend.
     private var longRecordingNoted = false
+    /// Said once per pause (`longPause`).
+    private var longPauseNoted = false
     /// The Transcribe drop folder, while `voice_notes.enabled` is on.
     private var voiceNotes: VoiceNoteWatcher?
     /// What the menu, the heartbeat and notifications call the recording
@@ -689,17 +636,24 @@ final class AppController {
         // Every quit — the menu, ⌘Q, ^C, SIGTERM, logout, Sparkle — asks here
         // first, so each one stops and saves a recording in progress.
         appDelegate.shouldTerminate = { [weak self] in
-            self?.stopSession()
+            self?.stopSession(quitting: true)
             return .terminateNow
         }
         NSApp.delegate = appDelegate
         // A start in flight counts: a relaunch then would leave a session
         // folder with a header and nothing else; and the window's Stop
-        // Recording would read as a press that did nothing.
-        let isRecording = { [weak self] in self?.session != nil || self?.starting == true }
+        // Recording would read as a press that did nothing. A paused one
+        // counts too: it is the same recording, and carries on.
+        let isRecording = { [weak self] in self?.phase.busy == true }
         Updater.shared.isRecording = isRecording
         SessionsWindowController.shared.isRecording = isRecording
+        SessionsWindowController.shared.phase = { [weak self] in self?.phase ?? .idle }
+        SessionsWindowController.shared.onSetPaused = { [weak self] in self?.setPaused($0) }
         menuBar.onToggle = { [weak self] in self?.toggle() }
+        menuBar.onPause = { [weak self] in
+            guard let self else { return }
+            self.setPaused(self.phase != .paused)
+        }
         // The window's Controls › Start/Stop Recording (⌘R): the menu's own
         // path, consent step included.
         SessionsWindowController.shared.onToggleRecording = { [weak self] in self?.toggle() }
@@ -751,8 +705,12 @@ final class AppController {
         noteLastInstall()
         menuBar.update(recording: false, elapsed: nil)
         health.onChange = { [weak self] in self?.showHealth() }
-        // Picking a mic used to wait for the next recording, silently.
-        menuBar.onMicPicked = { [weak self] in self?.session?.useMic(Config.inputDeviceUID()) }
+        // Picking a mic used to wait for the next recording, silently. While
+        // a resume opens the devices, it is taken once they are (`resumed`).
+        menuBar.onMicPicked = { [weak self] in
+            guard let self, !self.resuming else { return }
+            self.session?.useMic(Config.inputDeviceUID())
+        }
         // A choice that failed to save used to reach stderr and nowhere else.
         menuBar.onSettingSaved = { [weak self] what, error in self?.settingSaved(what, error) }
         menuBar.onRetryTranscription = { [weak self] in
@@ -763,14 +721,13 @@ final class AppController {
         let lastBeat = Heartbeat.read()
         if let gone = Heartbeat.uncleanExit(lastBeat) {
             FileHandle.standardError.write(Data("\(Health.stamp()) previous run ended unexpectedly\n".utf8))
-            // A recording it cut short gets Resume Recording: a new one, through
-            // the normal start and its consent step. Never started by itself.
+            // A recording it cut short gets Start New Recording, through the
+            // normal start and its consent step. Never started by itself.
             let category = lastBeat?.recording == nil ? nil : Notifications.StoppedUnexpectedly.category
             // After Notifications.prepare has put its delegate in place, or
             // the banner is never shown.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                alertUser(title: "Meetfacts — Stopped unexpectedly", body: gone,
-                          push: "Meetfacts stopped unexpectedly", category: category)
+                notifyUser(title: "Meetfacts — Stopped unexpectedly", body: gone, category: category)
             }
         }
         Uninstall.removeLeftovers()
@@ -791,7 +748,9 @@ final class AppController {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.asleepSince = self?.session == nil ? nil : Date() }
+            // Not while paused: nothing records, so the sleep costs nothing,
+            // and waking neither resumes nor ends the recording.
+            MainActor.assumeIsolated { self?.asleepSince = self?.phase == .recording ? Date() : nil }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -849,7 +808,7 @@ final class AppController {
         Notifications.onAction { [weak self] action, info in self?.handleNotification(action, info) }
         // Always running: whether Pro allows it is asked at each tick, so a
         // trial or a licence applies without a restart.
-        meetingWatcher.isRecording = { [weak self] in self?.session != nil }
+        meetingWatcher.isRecording = { [weak self] in self?.phase.busy == true }
         meetingWatcher.onMeetingDetected = { context in
             let what = context?.title ?? context?.platform ?? "A meeting"
             notifyUser(
@@ -1106,12 +1065,6 @@ final class AppController {
         } else {
             health.clear("disk.space", resolved: "There’s enough disk space again")
         }
-        // Said, not dropped: a push the transport rule refuses would otherwise just never arrive.
-        if let url = Config.alertsNtfyURL(), !Push.allows(url) {
-            health.report("alerts.push", "Alerts aren’t reaching your phone", detail: Push.refusal(url))
-        } else {
-            health.clear("alerts.push")
-        }
     }
 
     /// Under this much free space, the menu says a long recording may not fit.
@@ -1193,14 +1146,22 @@ final class AppController {
     }
 
     private func beat(clean: Bool) {
-        Heartbeat.write(.init(at: Date(), clean: clean, recording: session.map { recordingTitle ?? $0.dir.lastPathComponent }))
+        Heartbeat.write(.init(
+            at: Date(), clean: clean, recording: session.map { recordingTitle ?? $0.dir.lastPathComponent },
+            paused: session?.isPaused == true ? true : nil))
     }
 
     /// A recording already has both devices open, so the meter reads those
     /// rather than opening a second pair; otherwise it opens its own.
     private func startSoundCheck() {
         if let session {
-            menuBar.soundCheckOpened(.init(mic: .success(session.micName), system: .success(())))
+            // Paused, the recording's devices are closed, and opening the
+            // meter's own would light the indicators it turned off. Resuming,
+            // they are opening on another thread, and nothing reads them.
+            let closed = resuming ? "recording is resuming" : session.isPaused ? "recording is paused" : nil
+            menuBar.soundCheckOpened(closed.map { SoundCheck.Failure(text: $0) }
+                .map { .init(mic: .failure($0), system: .failure($0)) }
+                ?? .init(mic: .success(session.micName), system: .success(())))
             return
         }
         guard !starting else {
@@ -1222,7 +1183,7 @@ final class AppController {
     }
 
     private func soundCheckLevels() -> (mic: Float, system: Float) {
-        if let session { return (session.micLevel, session.systemLevel) }
+        if let session { return phase == .recording ? (session.micLevel, session.systemLevel) : (0, 0) }
         guard soundCheckOwnsDevices else { return (0, 0) }
         return (soundCheck.micLevel, soundCheck.systemLevel)
     }
@@ -1233,7 +1194,7 @@ final class AppController {
     /// exit even then, rather than linger until launchd's SIGKILL — the
     /// recording is saved by this point.
     func shutdown(force: Bool = false) {
-        stopSession()
+        stopSession(quitting: true)
         NSApp.terminate(nil)
         // Reached only when AppKit refused.
         guard force else { return }
@@ -1244,7 +1205,35 @@ final class AppController {
     /// The library's empty state offers Start Recording; it greys out for a
     /// start in flight, and with it, the second press that would stop it.
     private func libraryRecording() {
-        SessionsWindowController.shared.model.recording = session != nil || starting
+        SessionsWindowController.shared.model.recording = phase.busy
+        SessionsWindowController.shared.model.paused = phase == .paused
+    }
+
+    /// Recording, paused, resuming, starting or idle, as every surface asks it.
+    enum Phase: Equatable {
+        /// `resuming`: Resume Recording is opening the devices again.
+        case idle, starting, recording, paused, resuming
+
+        /// A recording runs, is paused or is starting: updates wait for it,
+        /// Uninstall refuses, the meeting watcher nudges for no other.
+        var busy: Bool { self != .idle }
+        /// Capturing, so the once-a-second watches run: keep-alive, one
+        /// side missing, auto-stop. Paused, there is nothing to keep alive,
+        /// no side to miss and no quiet to stop for.
+        var watched: Bool { self == .recording }
+
+        /// Whether Pause (`pause` true) or Resume does anything now: Pause
+        /// only while recording — not during a start or a resume, nor twice
+        /// — and Resume only while paused. Stop works in each
+        /// (`toggling`), during a resume once it has opened the devices.
+        func acts(pausing pause: Bool) -> Bool { pause ? self == .recording : self == .paused }
+    }
+
+    private var phase: Phase {
+        if starting { return .starting }
+        guard let session else { return .idle }
+        if resuming { return .resuming }
+        return session.isPaused ? .paused : .recording
     }
 
     private func toggle() {
@@ -1372,11 +1361,7 @@ final class AppController {
                 // of the button, so it must not come back quietly.
                 self.health.clearAll("rec.start")
                 self.recordingTitle = SessionStore.load(dir: newSession.dir).title
-                self.autoStop = AutoStop.Facts(
-                    now: newSession.startedUptime, lastSound: newSession.startedUptime,
-                    callAppCapturing: false, micFault: false)
-                self.lastCallCheck = 0
-                self.oneSide = OneSideMissing.Facts()
+                self.startWatching(from: newSession.startedUptime)
                 self.menuBar.update(
                     recording: true, elapsed: "0:00", title: self.recordingTitle, mic: newSession.micName)
                 self.activityChanged()
@@ -1411,17 +1396,27 @@ final class AppController {
     }
 
     /// `automatically`: auto-stop ended it, and says so. `endedAt`: when it
-    /// really ended, if not now (`woke`).
+    /// really ended, if not now (`woke`). `quitting`: Meetfacts is quitting.
     ///
     /// Only the quick half runs here — the tracks closed, meta.json written —
     /// so a back-to-back meeting can start at once and a quit need not wait.
     /// Compressing (about 22 s per recorded hour, once on the main actor) is
     /// the queue's, before it transcribes (`compressIfPending`).
-    private func stopSession(automatically: Bool = false, endedAt: Date? = nil) {
+    ///
+    /// While a resume opens the devices, another thread has them: the stop
+    /// is carried out once it has (`resumed`), as during a start. A quit
+    /// cannot wait for that, so it writes meta.json now: the recording is
+    /// whole if the quit goes through, and stopped in full if it doesn't.
+    private func stopSession(automatically: Bool = false, endedAt: Date? = nil, quitting: Bool = false) {
         guard let session else { return }
+        if resuming {
+            stopOnceStarted = true
+            if quitting { session.writeMeta(endedAt: endedAt) }
+            return
+        }
         let shortfalls = session.shortfalls()
+        let lasted = session.captured(at: endedAt ?? Date())
         session.stop(endedAt: endedAt)
-        let lasted = (endedAt ?? Date()).timeIntervalSince(session.startedAt) - session.sleptSeconds
         let elapsed = Self.format(lasted)
         FileHandle.standardError.write(Data(
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
@@ -1441,14 +1436,13 @@ final class AppController {
         // Right as the meeting ends — not at the next look at the transcript.
         if !shortfalls.isEmpty {
             FileHandle.standardError.write(Data("  incomplete: \(shortfalls.joined(separator: " "))\n".utf8))
-            alertUser(title: "Meetfacts — \(title) is incomplete", body: shortfalls.joined(separator: " "),
-                      push: "A recording is incomplete", userInfo: opens)
+            notifyUser(title: "Meetfacts — \(title) is incomplete", body: shortfalls.joined(separator: " "), userInfo: opens)
         }
         if automatically {
-            // Replaces the countdown, under the same id; pushed like it.
-            alertUser(
+            // Replaces the countdown, under the same id.
+            notifyUser(
                 title: "Meetfacts — Recording stopped", body: "The meeting seemed over. \(title) is saved.",
-                push: "Recording stopped: the meeting seemed over", urgent: false, id: Notifications.AutoStop.id, userInfo: opens)
+                id: Notifications.AutoStop.id, userInfo: opens)
         } else if autoStop.promptedAt != nil {
             withdrawNotification(Notifications.AutoStop.id)
         }
@@ -1511,10 +1505,14 @@ final class AppController {
     }
 
     private func tick() {
-        guard let session else { return }
-        let elapsed = Date().timeIntervalSince(session.startedAt) - session.sleptSeconds
+        session?.touchLive()
+        // Resuming, the menu says so until the devices are open (`resumed`).
+        guard let session, !resuming else { return }
+        let elapsed = session.captured()
         let mic = session.micName
-        menuBar.update(recording: true, elapsed: Self.format(elapsed), title: recordingTitle, mic: mic)
+        menuBar.update(
+            recording: true, paused: session.isPaused, elapsed: Self.format(elapsed), title: recordingTitle, mic: mic)
+        guard phase.watched else { return longPause(session) }
         watchCall()
         watchRecording(session, mic: mic, elapsed: elapsed)
         watchForMeetingEnd(session)
@@ -1554,14 +1552,11 @@ final class AppController {
         case .prompt:
             autoStop.promptedAt = now
             FileHandle.standardError.write(Data("\(Health.stamp()) auto-stop: the meeting seems over\n".utf8))
-            // Pushed as well: with notifications off, the countdown would
-            // otherwise run out unseen.
-            alertUser(
+            notifyUser(
                 title: "Meetfacts — Meeting seems over, stopping in 60 s",
                 body: (AutoStop.quietLimit(autoStop) == AutoStop.quietAfterCall
                     ? "The call has ended and nothing has been heard for 2 minutes."
                     : "Nothing has been heard for 10 minutes.") + " Keep Recording if it’s still going.",
-                push: "Meeting seems over: stopping the recording in 60 s",
                 category: Notifications.AutoStop.category, id: Notifications.AutoStop.id,
                 userInfo: [Notifications.linkKey: AppLink.keepRecording])
         case .withdraw:
@@ -1572,6 +1567,91 @@ final class AppController {
         }
         menuBar.setAutoStop(autoStop.promptedAt.map { Int((AutoStop.grace - (now - $0)).rounded(.up)) })
     }
+
+    /// The watches start over: at the start, and at every resume, so a pause
+    /// is never taken for quiet, or for a side gone missing.
+    private func startWatching(from now: TimeInterval) {
+        (autoStop, oneSide) = Self.watches(from: now)
+        lastCallCheck = 0
+    }
+
+    /// Auto-stop's and the one-side-missing watch's facts, fresh at `now`.
+    nonisolated static func watches(from now: TimeInterval) -> (AutoStop.Facts, OneSideMissing.Facts) {
+        (AutoStop.Facts(now: now, lastSound: now, callAppCapturing: false, micFault: false), OneSideMissing.Facts())
+    }
+
+    /// Pause or Resume Recording: the menu's, the window's ⇧⌘P, an intent's.
+    /// One recording throughout. Paused, nothing is captured and nothing is
+    /// watched; what was wrong with the recording is dropped, and a "meeting
+    /// seems over" countdown taken back. A call ending meanwhile keeps the
+    /// pause: only Resume and Stop end one.
+    private func setPaused(_ pause: Bool) {
+        guard phase.acts(pausing: pause), let session else { return }
+        guard pause else { return resume(session) }
+        session.pause()
+        if autoStop.promptedAt != nil { withdrawNotification(Notifications.AutoStop.id) }
+        autoStop.promptedAt = nil
+        menuBar.setAutoStop(nil)
+        health.clearAll("rec.")
+        longPauseNoted = false
+        FileHandle.standardError.write(Data("\(Health.stamp()) ‖ paused · \(session.dir.path)\n".utf8))
+        menuBar.update(
+            recording: true, paused: true, elapsed: Self.format(session.captured()), title: recordingTitle,
+            mic: session.micName)
+        libraryRecording()
+        beat(clean: false)
+    }
+
+    /// Resume Recording. The pause ends now; the devices open again off the
+    /// main actor, as at a start (`openDevices`): the pause let a Bluetooth
+    /// headset's microphone go, and opening it again renegotiates its
+    /// profile inside `engine.start`, measured at up to 48 s — which, here,
+    /// froze the menu, Stop and the SIGTERM handler. Meanwhile the menu says
+    /// "Resuming…", nothing is watched, and Stop waits for the devices
+    /// (`stopSession`).
+    private func resume(_ session: RecordingSession) {
+        resuming = true
+        let gap = session.endPause(micUID: Config.inputDeviceUID())
+        menuBar.updateResuming()
+        FileHandle.standardError.write(Data("\(Health.stamp()) resuming · \(session.dir.path)\n".utf8))
+        Task { [weak self] in
+            await Task.detached { session.reopen(afterPause: gap) }.value
+            self?.resumed(session)
+        }
+    }
+
+    /// The devices are open again: watched from now, and a Stop pressed
+    /// meanwhile carried out.
+    private func resumed(_ session: RecordingSession) {
+        resuming = false
+        session.resumed()
+        startWatching(from: MicRecorder.uptime)
+        FileHandle.standardError.write(Data("\(Health.stamp()) ● resumed · \(session.dir.path)\n".utf8))
+        let stopPressed = stopOnceStarted
+        stopOnceStarted = false
+        if stopPressed { return stopSession() }
+        // A microphone picked while they opened (`onMicPicked`).
+        session.useMic(Config.inputDeviceUID())
+        menuBar.update(
+            recording: true, paused: false, elapsed: Self.format(session.captured()), title: recordingTitle,
+            mic: session.micName)
+        libraryRecording()
+        beat(clean: false)
+    }
+
+    /// Paused for `longPauseLimit`: said once, so a pause forgotten after
+    /// one meeting does not run on into the next. No limit beyond that.
+    private func longPause(_ session: RecordingSession) {
+        guard let since = session.pausedSince?.date, !longPauseNoted,
+              Date().timeIntervalSince(since) >= Self.longPauseLimit else { return }
+        longPauseNoted = true
+        notifyUser(
+            title: "Meetfacts is still paused",
+            body: "\(recordingTitle ?? "The recording") has been paused for 2 hours. Resume or stop it from the menu.",
+            userInfo: [Notifications.linkKey: AppLink.menu])
+    }
+
+    nonisolated static let longPauseLimit: TimeInterval = 2 * 3600
 
     /// "Keep Recording": no auto-stop for the next 15 minutes.
     private func keepRecording() {
@@ -1666,9 +1746,8 @@ final class AppController {
         // Kept beside auto-stop, which a meeting that never goes quiet never meets.
         if elapsed >= 3 * 3600, !longRecordingNoted {
             longRecordingNoted = true
-            alertUser(
-                title: "Meetfacts — Still recording after 3 hours",
-                body: "Stop it from the menu if the meeting is over.", push: "Still recording after 3 hours",
+            notifyUser(
+                title: "Meetfacts — Still recording after 3 hours", body: "Stop it from the menu if the meeting is over.",
                 userInfo: [Notifications.linkKey: AppLink.menu])
         }
     }
@@ -1697,10 +1776,7 @@ final class AppController {
             session.sleptSeconds += slept
         }
         if let notice = Self.sleepNotice(after, title: title) {
-            let push = if case .stopped = after { "Recording stopped while your Mac slept" } else {
-                "Recording paused while your Mac slept"
-            }
-            alertUser(title: notice.title, body: notice.body, push: push, category: notice.category, userInfo: opens)
+            notifyUser(title: notice.title, body: notice.body, category: notice.category, userInfo: opens)
         }
     }
 

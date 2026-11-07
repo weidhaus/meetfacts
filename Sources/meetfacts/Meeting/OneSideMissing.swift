@@ -17,7 +17,7 @@ enum OneSideMissing {
     /// A system track that carried signal and went quiet may only mean the
     /// others are muted, so it waits three minutes — and is never said while
     /// you are the one talking: when you present, their silence is expected,
-    /// and a push mid-presentation is worse than a late alarm. A track that
+    /// and an alert mid-presentation is worse than a late alarm. A track that
     /// never carried signal, on a Mac where system audio has worked, waits as
     /// long (a lobby), but talking does not quiet it: a permission macOS reset
     /// loses a normal two-way call, which is all talking.

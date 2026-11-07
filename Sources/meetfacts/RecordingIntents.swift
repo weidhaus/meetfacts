@@ -33,6 +33,32 @@ struct StopRecordingIntent: AppIntent {
     }
 }
 
+/// Pause and Resume, as the menu's: one recording throughout, and nothing
+/// captured while paused. Each fails, saying why, unless there is a
+/// recording to pause, or a paused one to resume (`RecordingIntents.refusal`).
+struct PauseRecordingIntent: AppIntent {
+    static let title: LocalizedStringResource = "Pause Recording"
+    static let description = IntentDescription(
+        "Pauses the recording Meetfacts is making. Nothing is recorded until it resumes, and it stays one recording.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try RecordingIntents.setPaused(true)
+        return .result()
+    }
+}
+
+struct ResumeRecordingIntent: AppIntent {
+    static let title: LocalizedStringResource = "Resume Recording"
+    static let description = IntentDescription("Resumes the paused recording, into the same recording.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try RecordingIntents.setPaused(false)
+        return .result()
+    }
+}
+
 struct RecordingShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -43,12 +69,25 @@ struct RecordingShortcuts: AppShortcutsProvider {
             intent: StopRecordingIntent(),
             phrases: ["Stop recording with \(.applicationName)", "Stop the \(.applicationName) recording"],
             shortTitle: "Stop Recording", systemImageName: "stop.circle")
+        AppShortcut(
+            intent: PauseRecordingIntent(),
+            phrases: ["Pause recording with \(.applicationName)", "Pause the \(.applicationName) recording"],
+            shortTitle: "Pause Recording", systemImageName: "pause.circle")
+        AppShortcut(
+            intent: ResumeRecordingIntent(),
+            phrases: ["Resume recording with \(.applicationName)", "Resume the \(.applicationName) recording"],
+            shortTitle: "Resume Recording", systemImageName: "play.circle")
     }
 }
 
 enum RecordingIntents {
     struct NotRunning: Error, CustomLocalizedStringResourceConvertible {
         var localizedStringResource: LocalizedStringResource { "Meetfacts isn’t running." }
+    }
+
+    struct Refused: Error, CustomLocalizedStringResourceConvertible {
+        let why: String
+        var localizedStringResource: LocalizedStringResource { .init(stringLiteral: why) }
     }
 
     /// Whether Start (`start`) or Stop presses the button: Start only while
@@ -65,6 +104,30 @@ enum RecordingIntents {
         let window = SessionsWindowController.shared
         guard let toggle = window.onToggleRecording, let isRecording = window.isRecording else { throw NotRunning() }
         if presses(start: start, recordingOrStarting: isRecording()) { toggle() }
+    }
+
+    /// The window's Pause or Resume Recording. Where it would do nothing, it
+    /// fails instead, saying why: a shortcut that reported success then had
+    /// paused nothing.
+    @MainActor
+    static func setPaused(_ paused: Bool) throws {
+        let window = SessionsWindowController.shared
+        guard let set = window.onSetPaused, let phase = window.phase else { throw NotRunning() }
+        if let why = refusal(pausing: paused, in: phase()) { throw Refused(why: why) }
+        set(paused)
+    }
+
+    /// Why Pause (`pausing`) or Resume does nothing in `phase`; nil when it
+    /// acts (`AppController.Phase.acts(pausing:)`).
+    nonisolated static func refusal(pausing: Bool, in phase: AppController.Phase) -> String? {
+        switch (pausing, phase) {
+        case (true, .recording), (false, .paused): return nil
+        case (_, .idle): return "Nothing is recording."
+        case (_, .starting): return "Recording is still starting."
+        case (_, .resuming): return "Recording is resuming."
+        case (true, .paused): return "Recording is already paused."
+        case (false, .recording): return "Recording isn’t paused."
+        }
     }
 }
 

@@ -835,7 +835,7 @@ private struct AboutPane: View {
                     }
                 }
 
-                Text("Recordings and transcripts stay on this Mac. Meetfacts goes online only to activate a licence (Polar), check for updates (Sparkle), download models (Hugging Face) and send alerts you set up (ntfy). A summary server you name under Summaries receives the transcripts it summarizes.")
+                Text("Recordings and transcripts stay on this Mac. Meetfacts goes online only to activate a licence (Polar), check for updates (Sparkle) and download models (Hugging Face). A summary server you name under Summaries receives the transcripts it summarizes.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

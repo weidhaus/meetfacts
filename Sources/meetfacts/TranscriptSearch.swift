@@ -69,9 +69,11 @@ actor TranscriptSearch {
                 DispatchQueue.concurrentPerform(iterations: slice.count) { index in
                     // The paragraphs the transcript pane searches, so the two
                     // agree: a phrase split across two of one speaker's
-                    // segments is one paragraph there, and a hit here too.
-                    let segments = SessionStore.transcript(in: slice[index].0.dir)?.segments ?? []
-                    let joined = SessionStore.blocks(from: segments).map(\.text).joined(separator: "\n")
+                    // segments is one paragraph there, and a hit here too,
+                    // unless a pause split them, as it splits the paragraph.
+                    let transcript = SessionStore.transcript(in: slice[index].0.dir)
+                    let joined = SessionStore.blocks(from: transcript?.segments ?? [], pauses: transcript?.pauses ?? [])
+                        .map(\.text).joined(separator: "\n")
                     (base + index).initialize(to: Array(SessionStore.searchFolded(joined).utf8))
                 }
                 count = slice.count

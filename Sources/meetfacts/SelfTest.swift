@@ -148,6 +148,7 @@ struct SelfTest: ParsableCommand {
             ("r6Life", r6Life),
             ("r7Data", r7Data),
             ("r7Privacy", r7Privacy),
+            ("pauseRecording", pauseRecording),
         ]
     }
 
@@ -2990,9 +2991,8 @@ struct SelfTest: ParsableCommand {
             for i in 0..<24_000 { half.floatChannelData![0][i] = 0.25 }
             try file.write(from: half)
             c.expect(file.length, 24_000, "length counts the frames written so far")
-            try MicRecorder.padSilence(file, to: 0.2)
-            c.expect(file.length, 24_000, "padding to before the end writes nothing")
-            try MicRecorder.padSilence(file, to: 2.5)
+            c.expect(try MicRecorder.padSilence(file, to: 0.2, written: 24_000), 0, "padding to before the end writes nothing")
+            try MicRecorder.padSilence(file, to: 2.5, written: 24_000)
             c.expect(file.length, 120_000, "a 2 s gap becomes 2 s of silence, in 1 s chunks")
             try file.write(from: half)
         }
@@ -3015,9 +3015,9 @@ struct SelfTest: ParsableCommand {
             func note(_ actual: Any?, _ expected: Any?, _ label: String) {
                 out.append(("\(actual.map { "\($0)" } ?? "nil")", "\(expected.map { "\($0)" } ?? "nil")", label))
             }
-            let health = Health { title, _, urgent in alerts.append((urgent ? "!" : "✓") + title) }
+            let health = Health { title, _ in alerts.append(title) }
             health.report("rec.mic.zeros", "Jabra is sending no signal")
-            note(alerts, ["!Meetfacts — Jabra is sending no signal"], "a new problem alerts once")
+            note(alerts, ["Meetfacts — Jabra is sending no signal"], "a new problem alerts once")
             health.report("rec.mic.zeros", "Jabra is sending no signal")
             health.report("rec.mic.zeros", "Jabra Link 390 is sending no signal")
             note(alerts.count, 1, "the same problem again, even reworded, does not alert again")
@@ -3033,16 +3033,6 @@ struct SelfTest: ParsableCommand {
             return out
         }
         for (actual, expected, label) in steps { c.expect(actual, expected, label) }
-
-        print("\nPush.request")
-        let topic = URL(string: "https://ntfy.example.org/monitoring")!
-        let request = Push.request(title: "Meetfacts — mic", body: "läuft nicht", urgent: true, url: topic, token: "tk_1")!
-        c.expect(request.url?.absoluteString, "https://ntfy.example.org/", "published as JSON to the server root")
-        c.expect(request.value(forHTTPHeaderField: "Authorization"), "Bearer tk_1", "with the token as a bearer token")
-        let json = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]
-        c.expect(json?["topic"] as? String, "monitoring", "the topic is the URL's last path component")
-        c.expect(json?["title"] as? String, "Meetfacts — mic", "a title with a dash survives, unlike in a header")
-        c.expect(Push.request(title: "", body: "", urgent: true, url: URL(string: "https://ntfy.example.org/")!, token: nil) == nil, true, "a URL without a topic is refused")
 
         print("\nHeartbeat")
         let beatURL = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-beat-\(UUID().uuidString).json")
@@ -3094,7 +3084,7 @@ struct SelfTest: ParsableCommand {
                 settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000.0, AVNumberOfChannelsKey: 2,
                            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false],
                 commonFormat: .pcmFormatFloat32, interleaved: true)
-            let padded = try MicRecorder.padSilence(file, to: 1.5)
+            let padded = try MicRecorder.padSilence(file, to: 1.5, written: 0)
             c.expect(padded, 72_000, "pads the interleaved stereo format the tap delivers")
         }
         let back = try AVAudioFile(forReading: stereoURL, commonFormat: .pcmFormatFloat32, interleaved: true)
@@ -3243,6 +3233,21 @@ struct SelfTest: ParsableCommand {
             MeetingDetector.signal(audibleBundleIDs: ["us.zoom.xos"], calendarMeeting: nil),
             .meetingApp("us.zoom.xos"),
             "a dedicated meeting app is enough on its own")
+
+        // The owner asked for no suggestions for WhatsApp: its voice messages
+        // hold the microphone and play sound, and read as calls.
+        let whatsApp = "net.whatsapp.WhatsApp"
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: [whatsApp], calendarMeeting: nil,
+                                   capturingBundleIDs: [whatsApp]) == nil, true,
+            "WhatsApp playing sound and holding the microphone is never suggested")
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: [whatsApp, "us.zoom.xos"], calendarMeeting: nil,
+                                   capturingBundleIDs: [whatsApp, "us.zoom.xos"]),
+            .callInProgress("us.zoom.xos"),
+            "and never hides a real call app beside it")
+        c.expect(MeetingDetector.callApps.contains(whatsApp), true,
+                 "a WhatsApp call recorded by hand is still named after it and stops when it ends")
 
         // The signal that catches Meet in a browser with no calendar at all.
         c.expect(

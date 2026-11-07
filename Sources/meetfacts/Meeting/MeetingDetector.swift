@@ -35,6 +35,14 @@ enum MeetingDetector {
     /// browser running one. Auto-stop watches these let go of it.
     static let callApps = dedicatedMeetingApps.union(browsers)
 
+    /// Call apps meetfacts never suggests recording for. WhatsApp plays voice
+    /// messages and holds the microphone to record them, so it read as a call
+    /// far more often than it was one, and the owner asked for no suggestions
+    /// (2026-11-07). A recording started by hand during a WhatsApp call is
+    /// still named after it and still stops when the call ends: only the
+    /// suggestion is gone.
+    static let neverSuggested: Set<String> = ["net.whatsapp.WhatsApp"]
+
     enum Signal: Equatable {
         /// A meeting-capable app is playing audio while the microphone is in
         /// use — the strongest signal, and the one that needs no calendar.
@@ -62,15 +70,17 @@ enum MeetingDetector {
         // is what keeps holdfn out of it: holdfn holds the microphone open for
         // its whole idle window, so a device-level check would report a meeting
         // most of the day.
-        if let app = callApps.first(where: { capturingBundleIDs.contains($0) }) {
+        let capturing = capturingBundleIDs.subtracting(neverSuggested)
+        let audible = audibleBundleIDs.subtracting(neverSuggested)
+        if let app = callApps.first(where: { capturing.contains($0) }) {
             return .callInProgress(app)
         }
-        if let app = dedicatedMeetingApps.first(where: { audibleBundleIDs.contains($0) }) {
+        if let app = dedicatedMeetingApps.first(where: { audible.contains($0) }) {
             return .meetingApp(app)
         }
         // A browser alone proves nothing — it is just as likely to be a video.
         if let meeting = calendarMeeting, meeting.platform != nil {
-            if let browser = browsers.first(where: { audibleBundleIDs.contains($0) }) {
+            if let browser = browsers.first(where: { audible.contains($0) }) {
                 return .browserDuringEvent(browser)
             }
             return .calendarOnly

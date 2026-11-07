@@ -3,78 +3,17 @@ import Foundation
 /// Round 7, privacy: what leaves the Mac, and what other apps can see.
 extension SelfTest {
     func r7Privacy(_ c: Checks) throws {
-        pushTransport(c)
-        pushText(c)
         try privacyManifest(c)
         try sessionFolders(c)
         try leftovers(c)
         try attendees(c)
         try consentWording(c)
         print("\nWhat other code is told")
-        c.expect([OMLXEngine.session, Push.session].map { $0.configuration.urlCache?.diskCapacity ?? 0 }, [0, 0],
-                 "oMLX and ntfy sessions cache nothing on disk (ephemeral)")
-        c.expect(Push.session.delegate is OMLXEngine.RefusesRedirects, true,
-                 "and a push follows no redirect to an address the rule never saw")
+        c.expect(OMLXEngine.session.configuration.urlCache?.diskCapacity ?? 0, 0,
+                 "the oMLX session caches nothing on disk (ephemeral)")
         let calendar = Bundle.main.infoDictionary?["NSCalendarsFullAccessUsageDescription"] as? String ?? ""
         c.expect(!calendar.contains("nothing leaves this Mac") && calendar.contains("summary server"), true,
                  "the calendar prompt says the title and names go to a summary server on another computer")
-    }
-
-    /// HTTPS anywhere; plain HTTP only to this Mac, the LAN or Tailscale.
-    private func pushTransport(_ c: Checks) {
-        print("\nPush transport")
-        let allowed = [
-            "https://ntfy.sh/alerts", "http://127.0.0.1/t", "http://127.8.9.10/t", "http://localhost:8080/t",
-            "http://[::1]:8080/t", "http://10.1.2.3/t", "http://172.16.0.1/t", "http://172.31.255.255/t",
-            "http://192.168.178.20/t", "http://100.64.0.1/t", "http://100.127.255.254/t", "http://nas/t",
-            "http://NAS.local/t", "http://nas.local./t", "http://box.tail1234.ts.net/t", "http://[fd7a:115c:a1e0::1]/t",
-            "http://[fc00::1]/t", "http://[::ffff:192.168.1.2]/t", "http://010.0.0.1/t",
-        ]
-        let refused = [
-            "http://ntfy.sh/alerts", "http://8.8.8.8/t", "http://172.32.0.1/t", "http://172.15.255.255/t",
-            "http://100.128.0.1/t", "http://100.63.255.255/t", "http://192.169.0.1/t", "http://[2001:db8::1]/t",
-            "http://[fe80::1]/t", "http://[::ffff:8.8.8.8]/t", "http://134744072/t", "http://ts.net/t",
-            "http://nas.local.example.com/t", "http://nas%2Eexample%2Ecom/t", "ftp://nas/t",
-            "http://012.0.0.1/t", "http://10.0.0.1%20.example.com/t",
-        ]
-        c.expect(allowed.filter { !Push.allows(URL(string: $0)!) }, [],
-                 "allowed: HTTPS, loopback (v4, v6), 10/8, 172.16/12, 192.168/16, 100.64/10, ULA, .local, .ts.net, one label")
-        c.expect(refused.filter { Push.allows(URL(string: $0)!) }, [],
-                 "refused: plain HTTP to a public name or address, however it is written")
-        let numbers = ["http://2130706433/t", "http://127.1/t", "http://0x7f000001/t", "http://0x0a000001/t"]
-        c.expect(numbers.filter { Push.allows(URL(string: $0)!) }, [],
-                 "refused: an address written as one number, in short or in hex, even one this Mac's")
-        c.expect(Push.request(title: "t", body: "b", urgent: true, url: URL(string: "http://ntfy.sh/alerts")!, token: "tk")
-                    == nil, true, "and no request is ever built for one")
-        c.expect(Push.request(title: "t", body: "b", urgent: true, url: URL(string: "http://nas.local/alerts")!, token: nil)?
-                    .url?.absoluteString, "http://nas.local/", "while a local ntfy keeps working over plain HTTP")
-        c.expect(Push.refusal(URL(string: "http://ntfy.sh/alerts")!).contains("https://"), true,
-                 "a refused address is said in words that name the fix")
-    }
-
-    /// The menu names the meeting and the mic; the phone hears only the kind of problem.
-    private func pushText(_ c: Checks) {
-        print("\nPush text")
-        let alerts: [Health.Alert] = MainActor.assumeIsolated {
-            var out: [Health.Alert] = []
-            var clock = Date(timeIntervalSince1970: 1_800_000_000)
-            let health = Health(deferring: { _ in false }, now: { clock }) { out.append($0) }
-            health.report("rec.mic.stopped", "Jabra Evolve2 stopped sending audio — you’re not being recorded",
-                          detail: "Nothing has come from Jabra Evolve2 for over 10 seconds.")
-            health.report("doctor.recordings folder", "Recordings folder isn’t working",
-                          detail: "~/Recordings/Board offsite is not writable.")
-            clock.addTimeInterval(120)
-            health.clear("rec.mic.stopped", resolved: "Jabra Evolve2 is recording again")
-            return out
-        }
-        c.expect(alerts.map(\.push), [
-            "Microphone not recording", "Check failed: recordings folder", "Resolved: Microphone not recording",
-        ], "pushes carry the kind of problem")
-        c.expect(alerts.filter { ($0.push + Push.title(urgent: $0.urgent)).contains("Jabra") || $0.push.contains("Board") },
-                 [], "never the microphone's name or anything from the menu's text")
-        c.expect(alerts.first?.title.contains("Jabra"), true, "while the Mac's own notification keeps its words")
-        c.expect([Push.title(urgent: true), Push.title(urgent: false)], ["Meetfacts needs attention", "Meetfacts"],
-                 "every push is titled Meetfacts")
     }
 
     private func privacyManifest(_ c: Checks) throws {
@@ -147,7 +86,7 @@ extension SelfTest {
         let licence = home.path + "/Library/Application Support/Meetfacts/licence.txt"
         c.expect(plan.paths.contains(licence) && plan.allows(licence), true, "and Uninstall removes it too")
         c.expect([plan.paths.contains(broken.path) && plan.allows(broken.path), plan.allows(voices.path)], [true, false],
-                 "a copy of settings that couldn’t be read goes, token and all; one of the voices stays, as they do")
+                 "a copy of settings that couldn’t be read goes; one of the voices stays, as they do")
         Uninstall.removeFiles(plan, fileManager: fm)
         c.expect([broken, voices].map { fm.fileExists(atPath: $0.path) }, [false, true], "and that is what Uninstall does")
         c.expect(Uninstall.kept(recordings: home.appendingPathComponent("Recordings"), earlier: 0, voiceNotes: nil,

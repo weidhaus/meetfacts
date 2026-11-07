@@ -253,10 +253,12 @@ actor TranscriptionCoordinator {
 
     /// Whether a folder without meta.json may still be recording: a
     /// recording holds its `RecordingSession.liveMarker` locked — in this
-    /// process or another — or a track was written within `liveWindow`.
+    /// process or another — or the marker was touched, or a track written,
+    /// within `liveWindow`. The marker is for a pause, which writes no track
+    /// (`RecordingSession.touchLive`).
     static func isLive(_ dir: URL, now: Date = Date()) -> Bool {
         if held(dir.appendingPathComponent(RecordingSession.liveMarker)) { return true }
-        return ["mic.caf", "system.caf"].contains { name in
+        return [RecordingSession.liveMarker, "mic.caf", "system.caf"].contains { name in
             let url = dir.appendingPathComponent(name)
             guard let written = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             else { return false }
@@ -425,11 +427,15 @@ actor TranscriptionCoordinator {
             .compactMap { $0 }
             .max() ?? started
 
+        // Its pauses, kept beside the tracks as it recorded.
+        let pauses = (try? Data(contentsOf: dir.appendingPathComponent(RecordingSession.pausesFile)))
+            .flatMap { try? JSONDecoder().decode([Transcript.Pause].self, from: $0) } ?? []
+
         let iso = ISO8601DateFormatter()
         var meta: [String: Any] = [
             "started": iso.string(from: started),
             "ended": iso.string(from: ended),
-            "duration_seconds": Int(ended.timeIntervalSince(started)),
+            "duration_seconds": max(0, Int(ended.timeIntervalSince(started)) - pauses.reduce(0) { $0 + $1.wall_seconds }),
             "files": files,
             "start_offset_ms": ["mic": 0, "system": 0],
             "recovered": true,
@@ -437,6 +443,7 @@ actor TranscriptionCoordinator {
             // here and now, so a crashed hour is not left at a gigabyte.
             "compressed": false,
         ]
+        if !pauses.isEmpty { meta["pauses"] = pauses.map { ["at_ms": $0.at_ms, "wall_seconds": $0.wall_seconds] } }
         meta["consent"] = Consent.stored(in: dir)
         guard
             let data = try? JSONSerialization.data(
@@ -646,7 +653,8 @@ actor TranscriptionCoordinator {
             engine: engine.name,
             model: engine.model,
             created_at: ISO8601DateFormatter().string(from: Date()),
-            segments: merged
+            segments: merged,
+            pauses: meta.pauses.isEmpty ? nil : meta.pauses
         )
         // Here only when there is none that reads (`transcribed`); one that
         // doesn't is kept beside it, never written over.
@@ -881,6 +889,9 @@ struct SessionMeta {
     }
 
     let tracks: [Track]
+    /// Where the recording was paused. The tracks hold no gap there, so one
+    /// start offset each still lines them up after every pause.
+    var pauses: [Transcript.Pause] = []
 
     enum MetaError: Error, CustomStringConvertible {
         case unreadable(URL)
@@ -927,7 +938,11 @@ struct SessionMeta {
                     file: try validated(system), speaker: "them",
                     offsetMs: offsets["system"] ?? 0))
         }
-        return SessionMeta(tracks: tracks)
+        let pauses = (json["pauses"] as? [[String: Any]] ?? []).compactMap { pause -> Transcript.Pause? in
+            guard let at = pause["at_ms"] as? Int, let wall = pause["wall_seconds"] as? Int else { return nil }
+            return Transcript.Pause(at_ms: at, wall_seconds: wall)
+        }
+        return SessionMeta(tracks: tracks, pauses: pauses)
     }
 }
 

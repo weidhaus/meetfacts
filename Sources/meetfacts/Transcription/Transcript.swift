@@ -10,10 +10,27 @@ struct Transcript: Codable {
         let text: String
     }
 
+    /// Where the recording was paused (meta.json's `pauses`): `at_ms` in the
+    /// segments' time, which has no gap there, and how long it lasted.
+    struct Pause: Codable, Hashable {
+        let at_ms: Int
+        let wall_seconds: Int
+
+        /// "— paused 4 min —", the line the transcript shows there.
+        var marker: String {
+            let s = max(1, wall_seconds), minutes = Int((Double(s) / 60).rounded())
+            let length = s < 60 ? "\(s) s" : minutes < 60 ? "\(minutes) min"
+                : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
+            return "— paused \(length) —"
+        }
+    }
+
     let engine: String
     let model: String
     let created_at: String
     var segments: [Segment]
+    /// None for a recording that was never paused.
+    var pauses: [Pause]?
 
     static func read(from dir: URL) throws -> Transcript {
         let data = try Data(contentsOf: dir.appendingPathComponent("transcript.json"))
@@ -39,10 +56,17 @@ struct Transcript: Codable {
     /// speaker-labelled transcript a person would read.
     func rendered(title: String) -> String {
         var lines = ["# \(title)", "", "engine: \(engine) (\(model))", ""]
+        // Each before the first segment starting at or after it; any left once
+        // nothing more was said, at the end.
+        var pauses = pauses ?? []
         for seg in segments {
+            while let pause = pauses.first, pause.at_ms <= seg.start_ms {
+                lines += [pauses.removeFirst().marker, ""]
+            }
             lines.append("**[\(Self.clock(seg.start_ms))] \(seg.speaker):** \(seg.text)")
             lines.append("")
         }
+        for pause in pauses { lines += [pause.marker, ""] }
         return lines.joined(separator: "\n")
     }
 

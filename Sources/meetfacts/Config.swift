@@ -105,18 +105,6 @@ enum Config {
         load()?["voice_notes"] as? [String: Any]
     }
 
-    /// An ntfy topic URL (https://host/topic) that every alert is also pushed
-    /// to, for the phone; nil keeps alerts on the Mac.
-    static func alertsNtfyURL() -> URL? {
-        guard let string = load()?["alerts_ntfy_url"] as? String, !string.isEmpty else { return nil }
-        return URL(string: string)
-    }
-
-    /// ntfy access token for that topic, sent as a bearer token.
-    static func alertsNtfyToken() -> String? {
-        load()?["alerts_ntfy_token"] as? String
-    }
-
     /// Preferred microphone uid, or nil to follow the system default.
     static func inputDeviceUID() -> String? {
         guard let uid = load()?["input_device"] as? String, !uid.isEmpty else { return nil }
@@ -296,7 +284,7 @@ enum Config {
         try ownerOnly()
     }
 
-    /// The file can hold an ntfy token, and an atomic write lands with the
+    /// Settings are this account's own, and an atomic write lands with the
     /// default umask — readable by every account on the Mac.
     private static func ownerOnly() throws {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
@@ -435,8 +423,8 @@ enum SetAside {
             n += 1
         }
         if let data {
-            // Settings can hold a token: owner-only from the first byte, as
-            // `Config` writes them, and never over a file already there.
+            // Owner-only from the first byte, as `Config` writes settings,
+            // and never over a file already there.
             let fd = open(dest.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)

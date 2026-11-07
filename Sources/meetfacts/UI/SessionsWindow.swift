@@ -33,6 +33,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// Controls › Start Recording, there only while something can record.
     private let recordItem = NSMenuItem(
         title: "Start Recording", action: #selector(toggleRecording), keyEquivalent: "r")
+    /// Controls › Pause Recording or Resume Recording, ⇧⌘P.
+    private let pauseItem = NSMenuItem(
+        title: "Pause Recording", action: #selector(togglePause), keyEquivalent: "P")
     /// The File and Controls menus' delegate: ⌘←, ⌘→ and ⌘⌫ go to text.
     private let lineKeys = LineEditingKeys()
 
@@ -61,6 +64,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         didSet { recordItem.isHidden = onToggleRecording == nil }
     }
     var isRecording: (() -> Bool)?
+    /// Pause (true) or resume (false) the recording: Controls › Pause or
+    /// Resume Recording, the intents. Set by the daemon, with `phase`.
+    var onSetPaused: ((Bool) -> Void)? {
+        didSet { pauseItem.isHidden = onSetPaused == nil }
+    }
+    var phase: (() -> AppController.Phase)?
 
     /// `model` for the selftest, one that never reads the licence.
     init(model: SessionsModel = SessionsModel()) {
@@ -320,10 +329,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     private func controlsMenu() -> NSMenu {
         let menu = NSMenu(title: "Controls")
         menu.delegate = lineKeys
-        // ⌥⌘P, as Keynote plays: a menu key without ⌘ is matched with Shift
-        // too and taken from every text field, even greyed out. Plain Space
-        // plays as well, from the window itself (`SessionsWindow.keyDown`).
-        menu.addItem(item("Play", #selector(playPause), "p", [.command, .option]))
+        // No key here: Space plays, from the window itself
+        // (`SessionsWindow.keyDown`), as a menu key without ⌘ is matched with
+        // Shift too and taken from every text field, even greyed out. ⌥⌘P,
+        // which it had, sat beside ⇧⌘P, Pause Recording: replaying an old
+        // session could pause the one being recorded.
+        menu.addItem(item("Play", #selector(playPause)))
         menu.addItem(item("Back 15 Seconds", #selector(skipBack), Self.key(NSLeftArrowFunctionKey)))
         menu.addItem(item("Forward 15 Seconds", #selector(skipForward), Self.key(NSRightArrowFunctionKey)))
         menu.addItem(.separator())
@@ -333,6 +344,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         recordItem.target = self
         recordItem.isHidden = onToggleRecording == nil
         menu.addItem(recordItem)
+        pauseItem.target = self
+        pauseItem.isHidden = onSetPaused == nil
+        menu.addItem(pauseItem)
         return menu
     }
 
@@ -384,6 +398,7 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     @objc private func muteMe() { model.player.youOn.toggle() }
     @objc private func muteThem() { model.player.themOn.toggle() }
     @objc private func toggleRecording() { onToggleRecording?() }
+    @objc private func togglePause() { onSetPaused?(phase?() != .paused) }
     @objc private func showActionItems() { model.showingActions = true }
     @objc private func showSpeakers() { model.showingSpeakers = true }
 
@@ -523,6 +538,11 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
             item.isHidden = onToggleRecording == nil
             item.title = isRecording?() == true ? "Stop Recording" : "Start Recording"
             return onToggleRecording != nil
+        case #selector(togglePause):
+            let phase = phase?() ?? .idle
+            item.isHidden = onSetPaused == nil
+            item.title = MenuBarController.pauseTitle(paused: phase == .paused || phase == .resuming)
+            return phase == .recording || phase == .paused
         case #selector(showActionItems), #selector(showSpeakers): return inLibrary
         case #selector(transcriptionCommand):
             let command = session.flatMap { model.transcriptionCommand?.for($0) }
@@ -705,6 +725,8 @@ final class SessionsModel {
     /// A recording runs or is starting, as the daemon last said: the empty
     /// library's Start Recording waits for it.
     var recording = false
+    /// That recording is paused.
+    var paused = false
     /// Transcript and summary text size (View › Bigger, Smaller, Actual
     /// Size), remembered between launches.
     var readingSize = ReadingSize.stored() {
@@ -1351,7 +1373,7 @@ private struct DetailColumn: View {
                 title: "No Recordings", symbol: "waveform",
                 message: "Start one here, or from the M in the menu bar."
             ) {
-                Button(model.recording ? "Starting…" : "Start Recording") {
+                Button(model.paused ? "Recording Paused" : model.recording ? "Starting…" : "Start Recording") {
                     try? RecordingIntents.press(start: true)
                 }
                 .buttonStyle(.borderedProminent)
@@ -1781,6 +1803,9 @@ private struct SessionRow: View {
     @ViewBuilder
     private var statusShape: some View {
         switch activity {
+        case .recording where model.paused:
+            Image(systemName: "pause.fill").font(.system(size: 8)).foregroundStyle(status)
+                .accessibilityHidden(true)
         case .recording:
             Circle().fill(status).frame(width: 6, height: 6)
         case .transcribing, .summarizing:
@@ -1806,7 +1831,8 @@ private struct SessionRow: View {
                     .lineLimit(1)
                 HStack(spacing: 4) {
                     statusShape
-                    Text(session.rowSubtitle(activity: activity, mark: mark))
+                    Text(activity == .recording && model.paused
+                        ? "Paused" : session.rowSubtitle(activity: activity, mark: mark))
                         .font(.system(size: 12))
                         .foregroundStyle(status)
                         .lineLimit(1)
@@ -2035,6 +2061,8 @@ private struct TranscriptPane: View {
     /// kilobytes of JSON and SwiftUI re-evaluates `body` freely — reading the
     /// file there parses it again on every scroll and resize.
     @State private var blocks: [TranscriptBlock] = []
+    /// Pauses after the last paragraph, with nothing said after them.
+    @State private var trailingPauses: [Transcript.Pause] = []
     /// Worked out from `blocks` when they are read, not in `body`, which
     /// runs on every frame of a fast scroll: a three-hour meeting is
     /// sixteen hundred turns to walk each time.
@@ -2224,6 +2252,7 @@ private struct TranscriptPane: View {
         let match = currentMatch
         return LazyVStack(alignment: .leading, spacing: 20) {
             ForEach(blocks) { block in
+                ForEach(block.pausesBefore, id: \.self) { PauseMarker(pause: $0) }
                 BlockView(
                     block: block,
                     slot: slots[block.speaker],
@@ -2247,6 +2276,7 @@ private struct TranscriptPane: View {
                 )
                 .id(block.id)
             }
+            ForEach(trailingPauses, id: \.self) { PauseMarker(pause: $0) }
         }
         .scrollTargetLayout()
         .padding(.horizontal, layout.padding)
@@ -2288,7 +2318,9 @@ private struct TranscriptPane: View {
 
     private func load() {
         let transcript = SessionStore.transcript(in: session.dir)
-        blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+        let pauses = transcript?.pauses ?? []
+        blocks = SessionStore.blocks(from: transcript?.segments ?? [], pauses: pauses)
+        trailingPauses = Array(pauses.dropFirst(blocks.map(\.pausesBefore.count).reduce(0, +)))
         speakerOrder = SessionStore.speakerOrder(in: blocks)
         slots = SpeakerPalette.slots(for: speakerOrder)
         rotorLabels = blocks.map { "\($0.speaker), \(Format.clock($0.startMs))" }
@@ -2517,6 +2549,15 @@ struct NoTranscriptView: View {
     @ViewBuilder
     private var content: some View {
         switch shown {
+        case .recording where model.paused:
+            Empty(
+                title: "Recording Paused", symbol: "pause.circle",
+                message: "Nothing is being recorded until you resume, and it stays one recording. Its transcript "
+                    + "starts when you stop it."
+            ) {
+                Button("Resume Recording") { SessionsWindowController.shared.onSetPaused?(false) }
+                    .help("Resume Recording (⇧⌘P)")
+            }
         case .recording:
             Empty(
                 title: "Recording…", symbol: "record.circle",
@@ -2854,6 +2895,22 @@ private struct SpeakerChip: View {
         }
         .frame(maxWidth: 280, alignment: .leading)
         .padding(14)
+    }
+}
+
+/// "— paused 4 min —" where the recording was paused, between the paragraphs
+/// either side of it: their timestamps run on without a gap there.
+struct PauseMarker: View {
+    let pause: Transcript.Pause
+
+    @Environment(\.readingSize) private var readingSize
+
+    var body: some View {
+        Text(pause.marker)
+            .font(.system(size: ReadingSize.scaled(12, at: readingSize)))
+            .foregroundStyle(Studio.textSecondary)
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel("Recording paused for \(MenuAnnouncer.spoken(TimeInterval(pause.wall_seconds)))")
     }
 }
 

@@ -26,6 +26,9 @@ final class MenuBarController: NSObject {
     /// going off with nothing having said it was going to.
     private let licenceHint: NSMenuItem
     private let toggleItem: NSMenuItem
+    /// Pause Recording or Resume Recording, under Stop while there is a recording.
+    private let pauseItem = NSMenuItem(
+        title: "Pause Recording", action: #selector(MenuBarController.pauseClicked), keyEquivalent: "p")
     private let micMenu = NSMenu()
     private let systemAudioMenu = NSMenu()
     /// Only shown while calendar lookup is on (Pro, and switched on in
@@ -82,10 +85,14 @@ final class MenuBarController: NSObject {
     private let liveMeterItem = NSMenuItem()
     private let liveMeter = SoundCheckView(rows: 2)
     private var liveMeterTimer: Timer?
+    /// The menu is open, so the live meter runs while there is anything to meter.
+    private var menuOpen = false
     /// What VoiceOver has been told, so it hears changes and never a tick.
     private var spoken = MenuAnnouncer()
 
     var onToggle: (() -> Void)?
+    /// Pause Recording, or Resume Recording while paused.
+    var onPause: (() -> Void)?
     var onRetryTranscription: (() -> Void)?
     var onKeepRecording: (() -> Void)?
     /// A choice made in this menu was written to the config, or failed to be
@@ -93,6 +100,7 @@ final class MenuBarController: NSObject {
     var onSettingSaved: ((_ what: String, _ error: Error?) -> Void)?
     /// What the menu-bar glyph shows (`BrandMark.State(recording:transcribing:)`).
     private var recording = false
+    private var paused = false
     private var transcribing = false
     /// The badge for the most severe problem, and the words for it.
     private var badge: BrandMark.Badge?
@@ -211,6 +219,10 @@ final class MenuBarController: NSObject {
         super.init()
 
         menu.addItem(toggleItem)
+        // ⇧⌘P, as in the window's Controls menu.
+        pauseItem.keyEquivalentModifierMask = [.command, .shift]
+        pauseItem.isHidden = true
+        menu.addItem(pauseItem)
 
         let micItem = NSMenuItem(title: "Microphone", action: nil, keyEquivalent: "")
         micItem.submenu = micMenu
@@ -282,7 +294,7 @@ final class MenuBarController: NSObject {
         menu.addItem(quit)
 
         for item in [
-            toggleItem, calendarItem, notificationsItem, retryItem, keepRecordingItem, updateItem, sessions, settings,
+            toggleItem, pauseItem, calendarItem, notificationsItem, retryItem, keepRecordingItem, updateItem, sessions, settings,
             quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove, licenceHint, setupItem,
             failedUpdateItem,
         ] {
@@ -398,25 +410,53 @@ final class MenuBarController: NSObject {
         say(spoken.phase(.starting))
     }
 
+    /// Resume Recording pressed, the devices not open yet (`AppController.resume`):
+    /// the state line says so, and Resume greys out. Stop stays.
+    func updateResuming() {
+        stateLabel.title = "Resuming…"
+        pauseItem.title = "Resuming…"
+        pauseItem.isEnabled = false
+    }
+
     /// Reflect recording state in the glyph and menu item titles. The menu
     /// bar shows only the mark (heavy and red while recording); the elapsed
     /// counter lives in the menu's state label. Call once a second while
     /// recording.
     /// `title` is the meeting's, shown under the state while recording, and
     /// `mic` the microphone's, over its meter. `lasted`, as a recording
-    /// stops: how long it ran, which VoiceOver hears.
+    /// stops: how long it ran, which VoiceOver hears. `paused`: the
+    /// recording is paused, and `elapsed` stands still.
     func update(
-        recording: Bool, elapsed: String?, title: String? = nil, mic: String? = nil, lasted: TimeInterval? = nil
+        recording: Bool, paused: Bool = false, elapsed: String?, title: String? = nil, mic: String? = nil,
+        lasted: TimeInterval? = nil
     ) {
-        say(spoken.phase(recording ? .recording : .idle, lasted: lasted))
+        say(spoken.phase(recording ? (paused ? .paused : .recording) : .idle, lasted: lasted))
         toggleItem.isEnabled = true
-        stateLabel.title = recording ? "Recording · \(elapsed ?? "0:00")" : "Idle"
+        stateLabel.title = recording ? Self.stateTitle(paused: paused, elapsed: elapsed ?? "0:00") : "Idle"
         stateLabel.subtitle = recording ? title : nil
         toggleItem.title = recording ? "Stop Recording" : "Start Recording"
-        liveMeterItem.isHidden = !recording
+        pauseItem.isHidden = !recording
+        pauseItem.title = Self.pauseTitle(paused: paused)
+        pauseItem.isEnabled = true
+        // Paused, nothing is captured, so there is nothing to meter; resumed
+        // with the menu open, the meter runs again.
+        liveMeterItem.isHidden = !recording || paused
+        if paused { liveMeterTimer?.invalidate(); liveMeterTimer = nil }
         if let mic { liveMeter.setLabel("You · \(mic)", row: 0) }
         self.recording = recording
+        self.paused = recording && paused
+        if menuOpen { startLiveMeter() }
         showState()
+    }
+
+    /// The state line while there is a recording: "Recording · 12:34", or
+    /// "Paused · 12:34" with the time recorded so far.
+    nonisolated static func stateTitle(paused: Bool, elapsed: String) -> String {
+        "\(paused ? "Paused" : "Recording") · \(elapsed)"
+    }
+
+    nonisolated static func pauseTitle(paused: Bool) -> String {
+        paused ? "Resume Recording" : "Pause Recording"
     }
 
     /// Show transcription progress/failure as a second status line in the
@@ -436,7 +476,7 @@ final class MenuBarController: NSObject {
     /// red adds to it while recording (`isRed`). The image is set before the
     /// tint because assigning an image drops contentTintColor.
     private func showState() {
-        let state = BrandMark.State(recording: recording, transcribing: transcribing)
+        let state = BrandMark.State(recording: recording, paused: paused, transcribing: transcribing)
         guard var image = Self.glyphs[GlyphKey(state: state, badge: badge)] else { return }
         if let alertText, let named = image.copy() as? NSImage {
             named.accessibilityDescription = "\(image.accessibilityDescription ?? "Meetfacts"), \(alertText)"
@@ -444,11 +484,11 @@ final class MenuBarController: NSObject {
         }
         statusItem?.button?.image = image
         statusItem?.button?.toolTip = alertText.map { "Meetfacts — \($0)" }
-        statusItem?.button?.contentTintColor = Self.isRed(recording: recording, badge: badge) ? .systemRed : nil
+        statusItem?.button?.contentTintColor = Self.isRed(recording: recording && !paused, badge: badge) ? .systemRed : nil
     }
 
-    /// Red means you are being recorded, so it goes the moment you are not: a
-    /// critical problem while recording shows the heavy M in the menu bar's
+    /// Red means you are being recorded, so it goes the moment you are not —
+    /// paused, too, is not red: a critical problem while recording shows the heavy M in the menu bar's
     /// own colour with the filled badge. Left red, the badge was red on red
     /// and the failure differed from a working recording by a 3.8 pt dot.
     nonisolated static func isRed(recording: Bool, badge: BrandMark.Badge?) -> Bool {
@@ -491,6 +531,7 @@ final class MenuBarController: NSObject {
         image.accessibilityDescription = switch state {
         case .idle: "Meetfacts"
         case .recording: "Meetfacts, recording"
+        case .paused: "Meetfacts, recording paused"
         case .transcribing: "Meetfacts, transcribing"
         }
         return image
@@ -711,6 +752,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func toggleClicked() { onToggle?() }
+    @objc private func pauseClicked() { onPause?() }
     /// Opened here rather than behind a callback: the window reads the
     /// recordings directory itself and needs nothing from the daemon, so
     /// routing it through Meetfacts.swift would only add a hop.
@@ -767,7 +809,7 @@ final class MenuBarController: NSObject {
     /// The recording's own levels, at the Sound Check's rate, while the menu is
     /// open on a recording. Reads the devices the recording already holds.
     private func startLiveMeter() {
-        guard recording, liveMeterTimer == nil else { return }
+        guard recording, !paused, liveMeterTimer == nil else { return }
         liveMeter.reset()
         let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -801,6 +843,7 @@ extension MenuBarController: NSMenuDelegate {
             return
         }
         guard menu === self.menu else { return }
+        menuOpen = true
         onMenuOpen?()
         refreshSetupItem()
         startLiveMeter()
@@ -834,6 +877,7 @@ extension MenuBarController: NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         if menu === soundCheckMenu || menu === problemSoundCheckMenu { stopSoundCheck() }
         if menu === self.menu {
+            menuOpen = false
             liveMeterTimer?.invalidate()
             liveMeterTimer = nil
         }
@@ -1042,7 +1086,7 @@ extension MenuBarController: NSMenuDelegate {
 /// short: the once-a-second updates in between say nothing, and whatever is
 /// said can end up in the recording of the other side.
 struct MenuAnnouncer {
-    enum Phase { case idle, starting, recording }
+    enum Phase { case idle, starting, recording, paused }
 
     private(set) var phase = Phase.idle
     private var countingDown = false
@@ -1055,8 +1099,11 @@ struct MenuAnnouncer {
         guard new != phase else { return nil }
         switch new {
         case .starting: return "Starting recording"
-        case .recording: return "Recording"
-        case .idle: return phase == .recording ? "Recording stopped" + (lasted.map { ", \(Self.spoken($0))" } ?? "") : nil
+        case .recording: return phase == .paused ? "Recording resumed" : "Recording"
+        case .paused: return "Recording paused"
+        case .idle:
+            return phase == .recording || phase == .paused
+                ? "Recording stopped" + (lasted.map { ", \(Self.spoken($0))" } ?? "") : nil
         }
     }
 
