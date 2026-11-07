@@ -2035,6 +2035,8 @@ private struct TranscriptPane: View {
     /// kilobytes of JSON and SwiftUI re-evaluates `body` freely — reading the
     /// file there parses it again on every scroll and resize.
     @State private var blocks: [TranscriptBlock] = []
+    /// Pauses after the last paragraph, with nothing said after them.
+    @State private var trailingPauses: [Transcript.Pause] = []
     /// Worked out from `blocks` when they are read, not in `body`, which
     /// runs on every frame of a fast scroll: a three-hour meeting is
     /// sixteen hundred turns to walk each time.
@@ -2224,6 +2226,7 @@ private struct TranscriptPane: View {
         let match = currentMatch
         return LazyVStack(alignment: .leading, spacing: 20) {
             ForEach(blocks) { block in
+                ForEach(block.pausesBefore, id: \.self) { PauseMarker(pause: $0) }
                 BlockView(
                     block: block,
                     slot: slots[block.speaker],
@@ -2247,6 +2250,7 @@ private struct TranscriptPane: View {
                 )
                 .id(block.id)
             }
+            ForEach(trailingPauses, id: \.self) { PauseMarker(pause: $0) }
         }
         .scrollTargetLayout()
         .padding(.horizontal, layout.padding)
@@ -2288,7 +2292,9 @@ private struct TranscriptPane: View {
 
     private func load() {
         let transcript = SessionStore.transcript(in: session.dir)
-        blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+        let pauses = transcript?.pauses ?? []
+        blocks = SessionStore.blocks(from: transcript?.segments ?? [], pauses: pauses)
+        trailingPauses = Array(pauses.dropFirst(blocks.map(\.pausesBefore.count).reduce(0, +)))
         speakerOrder = SessionStore.speakerOrder(in: blocks)
         slots = SpeakerPalette.slots(for: speakerOrder)
         rotorLabels = blocks.map { "\($0.speaker), \(Format.clock($0.startMs))" }
@@ -2854,6 +2860,22 @@ private struct SpeakerChip: View {
         }
         .frame(maxWidth: 280, alignment: .leading)
         .padding(14)
+    }
+}
+
+/// "— paused 4 min —" where the recording was paused, between the paragraphs
+/// either side of it: their timestamps run on without a gap there.
+struct PauseMarker: View {
+    let pause: Transcript.Pause
+
+    @Environment(\.readingSize) private var readingSize
+
+    var body: some View {
+        Text(pause.marker)
+            .font(.system(size: ReadingSize.scaled(12, at: readingSize)))
+            .foregroundStyle(Studio.textSecondary)
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel("Recording paused for \(MenuAnnouncer.spoken(TimeInterval(pause.wall_seconds)))")
     }
 }
 

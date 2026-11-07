@@ -586,7 +586,8 @@ actor TranscriptionCoordinator {
             engine: engine.name,
             model: engine.model,
             created_at: ISO8601DateFormatter().string(from: Date()),
-            segments: merged
+            segments: merged,
+            pauses: meta.pauses.isEmpty ? nil : meta.pauses
         )
         // Here only when there is none that reads (`transcribed`); one that
         // doesn't is kept beside it, never written over.
@@ -821,6 +822,9 @@ struct SessionMeta {
     }
 
     let tracks: [Track]
+    /// Where the recording was paused. The tracks hold no gap there, so one
+    /// start offset each still lines them up after every pause.
+    var pauses: [Transcript.Pause] = []
 
     enum MetaError: Error, CustomStringConvertible {
         case unreadable(URL)
@@ -867,7 +871,11 @@ struct SessionMeta {
                     file: try validated(system), speaker: "them",
                     offsetMs: offsets["system"] ?? 0))
         }
-        return SessionMeta(tracks: tracks)
+        let pauses = (json["pauses"] as? [[String: Any]] ?? []).compactMap { pause -> Transcript.Pause? in
+            guard let at = pause["at_ms"] as? Int, let wall = pause["wall_seconds"] as? Int else { return nil }
+            return Transcript.Pause(at_ms: at, wall_seconds: wall)
+        }
+        return SessionMeta(tracks: tracks, pauses: pauses)
     }
 }
 

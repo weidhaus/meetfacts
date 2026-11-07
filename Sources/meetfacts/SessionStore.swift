@@ -226,6 +226,8 @@ struct TranscriptBlock: Identifiable, Equatable {
     /// correction typed against the merged paragraph can be written back to
     /// the segments it actually came from.
     let segments: Range<Int>
+    /// The pauses just before this paragraph, each shown as a line above it.
+    var pausesBefore: [Transcript.Pause] = []
 
     var text: String { lines.joined(separator: " ") }
 }
@@ -501,22 +503,27 @@ enum SessionStore {
         }
     }
 
-    /// Merge each speaker's consecutive segments into one block.
-    static func blocks(from segments: [Transcript.Segment]) -> [TranscriptBlock] {
+    /// Merge each speaker's consecutive segments into one block. A pause
+    /// ends a block and goes with the next (`pausesBefore`), as the
+    /// Markdown has it (`Transcript.rendered`).
+    static func blocks(from segments: [Transcript.Segment], pauses: [Transcript.Pause] = []) -> [TranscriptBlock] {
         var out: [TranscriptBlock] = []
+        var pauses = pauses[...]
         for (index, segment) in segments.enumerated() {
             let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { continue }
-            if let last = out.last, last.speaker == segment.speaker {
+            let before = pauses.prefix { $0.at_ms <= segment.start_ms }
+            pauses.removeFirst(before.count)
+            if before.isEmpty, let last = out.last, last.speaker == segment.speaker {
                 out[out.count - 1] = TranscriptBlock(
                     id: last.id, speaker: last.speaker, startMs: last.startMs,
                     lines: last.lines + [text],
-                    segments: last.segments.lowerBound..<(index + 1))
+                    segments: last.segments.lowerBound..<(index + 1), pausesBefore: last.pausesBefore)
             } else {
                 out.append(
                     TranscriptBlock(
                         id: out.count, speaker: segment.speaker, startMs: segment.start_ms,
-                        lines: [text], segments: index..<(index + 1)))
+                        lines: [text], segments: index..<(index + 1), pausesBefore: Array(before)))
             }
         }
         return out
