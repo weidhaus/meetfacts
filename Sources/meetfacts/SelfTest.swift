@@ -3245,6 +3245,21 @@ struct SelfTest: ParsableCommand {
             .meetingApp("us.zoom.xos"),
             "a dedicated meeting app is enough on its own")
 
+        // The owner asked for no suggestions for WhatsApp: its voice messages
+        // hold the microphone and play sound, and read as calls.
+        let whatsApp = "net.whatsapp.WhatsApp"
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: [whatsApp], calendarMeeting: nil,
+                                   capturingBundleIDs: [whatsApp]) == nil, true,
+            "WhatsApp playing sound and holding the microphone is never suggested")
+        c.expect(
+            MeetingDetector.signal(audibleBundleIDs: [whatsApp, "us.zoom.xos"], calendarMeeting: nil,
+                                   capturingBundleIDs: [whatsApp, "us.zoom.xos"]),
+            .callInProgress("us.zoom.xos"),
+            "and never hides a real call app beside it")
+        c.expect(MeetingDetector.callApps.contains(whatsApp), true,
+                 "a WhatsApp call recorded by hand is still named after it and stops when it ends")
+
         // The signal that catches Meet in a browser with no calendar at all.
         c.expect(
             MeetingDetector.signal(

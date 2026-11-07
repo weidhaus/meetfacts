@@ -6,6 +6,10 @@
 
 - Pause Recording and Resume Recording, in the menu, under Controls in the library window (⇧⌘P) and in Shortcuts. While paused nothing is recorded and the microphone indicator goes off; it stays one recording, with one transcript and summary, and the transcript marks each pause.
 
+### Changed
+
+- Meetfacts no longer suggests recording when WhatsApp plays sound or uses the microphone: its voice messages looked like calls. A WhatsApp call you record yourself is still named after it and still stops when the call ends.
+
 ## 1.2.15 — 2026-11-07
 
 ### Your recordings are safer
