@@ -45,7 +45,7 @@ Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
 |---|---|
 | `mic.caf` | your side (LPCM while recording, AAC once stopped) |
 | `system.caf` | everything the Mac played — the other side of the call (same) |
-| `meta.json` | start/end timestamps, duration, per-track start offsets |
+| `meta.json` | start/end timestamps, duration, per-track start offsets, pauses |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
 | `meeting.json` | title, platform, organiser and attendees, when known |
@@ -627,7 +627,7 @@ licensee.
   "parakeet-v2"` pins the English-only v2 model.
 - The binary embeds its Info.plist (`__TEXT,__info_plist`) so TCC can
   attribute permissions to meetfacts itself when running as a LaunchAgent.
-- Start Recording and Stop Recording (Shortcuts, Siri, Spotlight) act only on a
+- Start, Stop, Pause and Resume Recording (Shortcuts, Siri, Spotlight) act only on a
   running Meetfacts. With the LaunchAgent installed and Meetfacts not running,
   the copy macOS launches hands over to the agent and exits first: the shortcut
   fails, the agent starts, and running it again works.
