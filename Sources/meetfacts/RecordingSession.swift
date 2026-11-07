@@ -30,18 +30,78 @@ final class RecordingSession: @unchecked Sendable {
     var systemScope: SystemAudioRecorder.Scope { system.scope }
     /// Uptime at record start, the reference for "silent since".
     let startedUptime = MicRecorder.uptime
+    /// Since when both tracks capture: the start, then each resume. A pause
+    /// is never silence (`keepAlive`).
+    private var capturingSince = MicRecorder.uptime
 
     /// Once a second while recording: restarts whichever track has stalled
     /// and says how long each has gone without buffers, and how long each has
-    /// carried nothing but exact zeros (or nothing at all) since its last signal.
+    /// carried nothing but exact zeros (or nothing at all) since its last
+    /// signal, or since capture last began.
     func keepAlive() -> (
         micStalled: TimeInterval, micZeros: TimeInterval, systemStalled: TimeInterval, systemZeros: TimeInterval
     ) {
         let micStalled = mic.keepAlive()
         let systemStalled = system.keepAlive()
         let now = MicRecorder.uptime
-        return (micStalled, now - (mic.level.lastSignalUptime ?? startedUptime),
-                systemStalled, now - (system.level.lastSignalUptime ?? startedUptime))
+        return (micStalled, now - max(mic.level.lastSignalUptime ?? 0, capturingSince),
+                systemStalled, now - max(system.level.lastSignalUptime ?? 0, capturingSince))
+    }
+
+    // MARK: - Pause
+
+    /// The pause running now: when it began, by uptime and by the clock, and
+    /// where it falls in the recording, in seconds (`Transcript.Pause.at_ms`).
+    /// Main actor only, like `stop()`.
+    private(set) var pausedSince: (uptime: TimeInterval, date: Date, at: TimeInterval)?
+    var isPaused: Bool { pausedSince != nil }
+    /// The pauses that have ended, in order: meta.json's `pauses`.
+    private(set) var pauses: [Transcript.Pause] = []
+    /// Their length by the clock, and by uptime, which the tracks run on.
+    private(set) var pausedSeconds: TimeInterval = 0
+    private var pausedUptime: TimeInterval = 0
+
+    /// Stop capturing, both tracks, and keep the session: the microphone and
+    /// the system-audio indicators go off. Nothing is captured until
+    /// `resume`, and the gap is left out of the tracks.
+    func pause(now: TimeInterval = MicRecorder.uptime, date: Date = Date()) {
+        guard pausedSince == nil else { return }
+        mic.pause()
+        system.pause()
+        let at = Self.position(
+            of: now, trackStarts: [mic.firstBufferUptime, system.firstBufferUptime],
+            fallback: startedUptime + pausedUptime)
+        pausedSince = (now, date, at)
+    }
+
+    /// Where `uptime` falls in the tracks' shared time, the transcript's:
+    /// from the earlier track's first buffer, which each recorder moves on
+    /// by every pause (`MicRecorder.resume(afterPause:)`), or from
+    /// `fallback` before either track has had one.
+    static func position(of uptime: TimeInterval, trackStarts: [TimeInterval?], fallback: TimeInterval) -> TimeInterval {
+        max(0, uptime - (trackStarts.compactMap { $0 }.min() ?? fallback))
+    }
+
+    /// Capture again, into the same tracks: the microphone first, then the
+    /// tap (`start`), each with the pause left out, so the two line up after
+    /// it as they did at the start. The microphone is chosen as at a start.
+    func resume(now: TimeInterval = MicRecorder.uptime, date: Date = Date()) {
+        guard let since = pausedSince else { return }
+        pausedSince = nil
+        let gap = max(0, now - since.uptime), wall = max(0, date.timeIntervalSince(since.date))
+        pausedUptime += gap
+        pausedSeconds += wall
+        pauses.append(Transcript.Pause(at_ms: Int(since.at * 1000), wall_seconds: Int(wall.rounded())))
+        capturingSince = now
+        mic.preferredDeviceUID = Config.inputDeviceUID()
+        mic.resume(afterPause: gap)
+        system.resume(afterPause: gap)
+    }
+
+    /// How long this recording has captured: the clock since it started,
+    /// less sleep and pauses; it stands still while paused.
+    func captured(at now: Date = Date()) -> TimeInterval {
+        (pausedSince?.date ?? now).timeIntervalSince(startedAt) - sleptSeconds - pausedSeconds
     }
 
     var writeError: String? { mic.writeError ?? system.writeError }
@@ -57,7 +117,8 @@ final class RecordingSession: @unchecked Sendable {
     /// nothing is. Read before `stop()` resets the levels.
     func shortfalls(endingAt end: TimeInterval = MicRecorder.uptime) -> [String] {
         Self.shortfalls(
-            duration: end - startedUptime,
+            // Stopped while paused, it ended where the pause began.
+            duration: min(end, pausedSince?.uptime ?? end) - startedUptime - pausedUptime,
             micHeard: mic.level.heardSignal,
             // A stall still running at stop was never padded, so add it here.
             micMissing: mic.paddedSeconds + mic.level.zeroSeconds
@@ -265,12 +326,13 @@ final class RecordingSession: @unchecked Sendable {
     /// and a compression a quit cut short is done at the next launch.
     ///
     /// `endedAt`: when the recording really ended, if not now — the moment
-    /// the Mac went to sleep, for a session stopped at wake.
+    /// the Mac went to sleep, for a session stopped at wake. Stopped while
+    /// paused, it ended where the pause began.
     func stop(endedAt: Date? = nil) {
         mic.stop()
         system.stop()
 
-        let ended = endedAt ?? Date()
+        let ended = endedAt ?? pausedSince?.date ?? Date()
         let iso = ISO8601DateFormatter()
 
         // The tracks don't start on the same buffer; record how far each
@@ -282,8 +344,8 @@ final class RecordingSession: @unchecked Sendable {
         var meta: [String: Any] = [
             "started": iso.string(from: startedAt),
             "ended": iso.string(from: ended),
-            // Sleep recorded nothing, so it is not part of the meeting's length.
-            "duration_seconds": Int(max(0, ended.timeIntervalSince(startedAt) - sleptSeconds)),
+            // Sleep and pauses recorded nothing, so they are not part of its length.
+            "duration_seconds": Int(max(0, ended.timeIntervalSince(startedAt) - sleptSeconds - pausedSeconds)),
             "files": ["mic": "mic.caf", "system": "system.caf"],
             "start_offset_ms": [
                 "mic": Int(micStart.timeIntervalSince(earliest) * 1000),
@@ -292,6 +354,7 @@ final class RecordingSession: @unchecked Sendable {
             "compressed": false,
         ]
         if sleptSeconds > 0 { meta["slept_seconds"] = Int(sleptSeconds) }
+        if !pauses.isEmpty { meta["pauses"] = pauses.map { ["at_ms": $0.at_ms, "wall_seconds": $0.wall_seconds] } }
         meta["consent"] = Consent.stored(in: dir)
         if let data = try? JSONSerialization.data(
             withJSONObject: meta,

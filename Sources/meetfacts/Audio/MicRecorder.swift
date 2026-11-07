@@ -30,6 +30,8 @@ final class MicRecorder: @unchecked Sendable {
     private var engine = AVAudioEngine()
     private var url: URL?
     private(set) var isRecording = false
+    /// Paused (`pause()`): still recording, with nothing captured.
+    private(set) var paused = false
 
     /// Loudness of the latest buffer, for the menu's Sound Check.
     let level = AudioLevel()
@@ -83,7 +85,9 @@ final class MicRecorder: @unchecked Sendable {
         set { lock.lock(); defer { lock.unlock() }; _lastBufferUptime = newValue }
     }
 
-    private var firstBufferUptime: TimeInterval? {
+    /// The uptime the track's first buffer came at, later by every pause
+    /// since (`resume(afterPause:)`): where the track's timeline starts.
+    var firstBufferUptime: TimeInterval? {
         lock.lock(); defer { lock.unlock() }; return _firstBufferUptime
     }
 
@@ -129,7 +133,7 @@ final class MicRecorder: @unchecked Sendable {
 
     /// How long the microphone has gone without a buffer right now.
     var stalledSeconds: TimeInterval {
-        guard isRecording, let last = lastBufferUptime else { return 0 }
+        guard isRecording, !paused, let last = lastBufferUptime else { return 0 }
         return Self.uptime - last
     }
 
@@ -214,8 +218,12 @@ final class MicRecorder: @unchecked Sendable {
         isRecording = false
         if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = nil
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        // Paused, the engine is already let go; its stand-in has no input to stop.
+        if !paused {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        paused = false
         file = nil
         level.reset()
     }
@@ -226,7 +234,7 @@ final class MicRecorder: @unchecked Sendable {
     /// interval, which catches any stop the configuration-change notification
     /// did not announce.
     func keepAlive(now: TimeInterval = MicRecorder.uptime) -> TimeInterval {
-        guard isRecording, url != nil, let last = lastBufferUptime else { return 0 }
+        guard isRecording, !paused, url != nil, let last = lastBufferUptime else { return 0 }
         if last > attachedAt { failedRestarts = 0 }
         if now - max(last, attachedAt) > Self.retryInterval(afterFailures: failedRestarts) {
             failedRestarts += 1
@@ -247,12 +255,58 @@ final class MicRecorder: @unchecked Sendable {
         restart("microphone changed in the menu")
     }
 
+    /// Stop capturing but keep the track: the engine is let go, so the
+    /// microphone indicator goes off. `resume(afterPause:)` carries on.
+    func pause() {
+        guard isRecording, !paused else { return }
+        paused = true
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        // Released, not only stopped, so nothing of it holds the input open.
+        engine = AVAudioEngine()
+        // Paused before the first buffer: the track starts here, so its
+        // offset to the other track is not counted from after the pause.
+        lock.lock()
+        if _firstBufferAt == nil, url != nil {
+            _firstBufferAt = Date()
+            _firstBufferUptime = Self.uptime
+        }
+        lock.unlock()
+    }
+
+    /// Capture again, onto the same track, after a pause `gap` seconds of
+    /// uptime long. The pause is left out of the track, not padded: its
+    /// timeline starts `gap` later, so the only silence padded in is the
+    /// engine's start-up (`padIfPending`), and what is said next lines up
+    /// with the system track, which does the same. The microphone is chosen
+    /// again (`attach`), the system default if it has gone, as at a start.
+    /// Raw, as a restart is: the voice-processing check deletes the track.
+    func resume(afterPause gap: TimeInterval) {
+        guard isRecording, paused else { return }
+        paused = false
+        let now = Self.uptime
+        lock.lock()
+        _firstBufferUptime = _firstBufferUptime.map { $0 + gap }
+        _lastBufferUptime = now
+        _padPending = true
+        lock.unlock()
+        attachedAt = now
+        failedRestarts = 0
+        do {
+            try attach(voiceProcessing: false)
+        } catch {
+            // keepAlive tries again, as after a failed restart.
+            FileHandle.standardError.write(Data("mic resume failed: \(error) — retrying\n".utf8))
+        }
+    }
+
     /// Rebuild capture onto the same track. Main thread only.
     ///
     /// Always raw: the voice-processing liveness check deletes the track when
     /// it hears zeros, which on a restart would throw away the whole meeting.
     private func restart(_ why: String) {
-        guard isRecording, url != nil else { return }
+        // Paused, nothing reopens: a device picked meanwhile is used at resume.
+        guard isRecording, !paused, url != nil else { return }
         FileHandle.standardError.write(Data(
             "\(Health.stamp()) warning: \(why) — restarting mic capture\n".utf8))
         attachedAt = Self.uptime
@@ -632,7 +686,7 @@ final class MicRecorder: @unchecked Sendable {
     /// tear the engine down and restart raw, discarding the silent prefix so
     /// the track's timestamps start at real audio.
     private func fallBackToRaw() {
-        guard isRecording else { return }
+        guard isRecording, !paused else { return }
         FileHandle.standardError.write(Data(
             "warning: voice processing delivered silence — restarting mic raw\n".utf8
         ))

@@ -34,6 +34,8 @@ final class SystemAudioRecorder {
     private var procID: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "com.meetfacts.Meetfacts.system-tap")
     private(set) var isRecording = false
+    /// Paused (`pause()`): still recording, with the tap closed.
+    private(set) var paused = false
 
     /// Loudness of the latest buffer, for the menu's Sound Check.
     let level = AudioLevel()
@@ -63,7 +65,8 @@ final class SystemAudioRecorder {
     }
 
     /// Uptime of the first and latest buffers; see `MicRecorder.uptime`.
-    private var firstBufferUptime: TimeInterval? {
+    /// The first is later by every pause since (`resume(afterPause:)`).
+    var firstBufferUptime: TimeInterval? {
         lock.lock(); defer { lock.unlock() }; return _firstBufferUptime
     }
 
@@ -137,7 +140,7 @@ final class SystemAudioRecorder {
     }
 
     func resume() {
-        guard isRecording, tapID == kAudioObjectUnknown else { return }
+        guard isRecording, !paused, tapID == kAudioObjectUnknown else { return }
         reopenedAt = MicRecorder.uptime
         do {
             try open(creatingFileAt: nil)
@@ -150,7 +153,7 @@ final class SystemAudioRecorder {
     /// interval it reopens the tap. Opening a tap opens no input device, so
     /// unlike the microphone this is always the fast path. Once a second.
     func keepAlive(now: TimeInterval = MicRecorder.uptime) -> TimeInterval {
-        guard isRecording, file != nil, let last = lastBufferUptime else { return 0 }
+        guard isRecording, !paused, file != nil, let last = lastBufferUptime else { return 0 }
         if last > reopenedAt { failedReopens = 0 }
         if now - max(last, reopenedAt) > MicRecorder.retryInterval(afterFailures: failedReopens) {
             failedReopens += 1
@@ -161,6 +164,33 @@ final class SystemAudioRecorder {
             resume()
         }
         return now - last
+    }
+
+    /// Close the tap for a pause, so the recording indicator goes off, and
+    /// keep the track for `resume(afterPause:)`.
+    func pause() {
+        guard isRecording, !paused else { return }
+        suspend()
+        paused = true
+        // As `MicRecorder.pause`: a track paused before its first buffer starts here.
+        lock.lock()
+        if _firstBufferAt == nil, _file != nil {
+            _firstBufferAt = Date()
+            _firstBufferUptime = MicRecorder.uptime
+        }
+        lock.unlock()
+    }
+
+    /// Reopen after a pause `gap` seconds of uptime long, with the pause left
+    /// out of the track (`MicRecorder.resume(afterPause:)`).
+    func resume(afterPause gap: TimeInterval) {
+        guard isRecording, paused else { return }
+        paused = false
+        lock.lock()
+        _firstBufferUptime = _firstBufferUptime.map { $0 + gap }
+        _lastBufferUptime = MicRecorder.uptime
+        lock.unlock()
+        resume()
     }
 
     /// Tap, aggregate device and IO proc. A resume keeps writing the track it
@@ -230,6 +260,7 @@ final class SystemAudioRecorder {
     func stop() {
         guard isRecording else { return }
         isRecording = false
+        paused = false
         if let procID, aggregateID != kAudioObjectUnknown {
             AudioDeviceStop(aggregateID, procID)
         }
