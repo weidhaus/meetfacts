@@ -154,6 +154,10 @@ actor TranscriptionCoordinator {
     /// never queued either way. `rescan`: a folder that looked live is looked
     /// at once more, `liveWindow` later.
     func resumePending(roots: [URL], recover: Bool = true, skipping: [URL] = [], rescan: Bool = true) {
+        // Once a launch: tracks a full disk left uncompressed, now there is room.
+        if recover, rescan {
+            for dir in roots.flatMap({ Self.compressionRetries(in: $0, skipping: skipping) }) { Self.compressIfPending(in: dir) }
+        }
         guard Config.transcriptionEnabled() else {
             // Nothing to queue, but a recording a quit stopped before its
             // enqueue still has LPCM tracks and an on_stop hook to run.
@@ -332,6 +336,40 @@ actor TranscriptionCoordinator {
         }
     }
 
+    /// How often a session's tracks are tried before those that fail are
+    /// left as LPCM for good (`compress_attempts`).
+    static let compressAttempts = 3
+
+    /// Sessions whose tracks failed to compress (`compress_failed`), tried
+    /// fewer than `compressAttempts` times, on a volume with twice those
+    /// tracks' size free: tried again at launch (`resumePending`). A full disk
+    /// that left an hour at a gigabyte may have room by then; one that still
+    /// hasn't is not filled up trying. `free` is the bytes free where a folder is.
+    static func compressionRetries(
+        in root: URL, skipping: [URL], free: (URL) -> Int? = { TranscriptionCoordinator.freeBytes(at: $0) }
+    ) -> [URL] {
+        let skipped = Set(skipping.map(key))
+        let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        return entries.filter { dir in
+            guard !skipped.contains(key(dir)),
+                let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
+                let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let failed = meta["compress_failed"] as? [String],
+                (meta["compress_attempts"] as? Int ?? 0) < compressAttempts
+            else { return false }
+            let bytes = failed.reduce(0) {
+                $0 + ((try? dir.appendingPathComponent($1).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+            return (free(dir) ?? 0) >= 2 * bytes
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// Bytes free on the volume holding `url`: really free, not counting
+    /// purgeable space, which the encoder can't write into before it is purged.
+    static func freeBytes(at url: URL) -> Int? {
+        (try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity
+    }
+
     /// Compress a stopped session's tracks if its meta.json says they are
     /// still LPCM, then say they are not. Before transcribing, so nothing
     /// reads a track while it is rewritten; on the queue, so stopping never
@@ -342,11 +380,13 @@ actor TranscriptionCoordinator {
             var meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             meta["compressed"] as? Bool == false
         else { return }
-        // Per track: one that failed stays LPCM, named in `compress_failed`,
-        // and is tried again the next time the queue takes this session.
+        // Per track: one that failed stays LPCM, named in `compress_failed`
+        // and counted in `compress_attempts`; it is tried again the next time
+        // the queue takes this session, and at launch (`compressionRetries`).
         let failed = RecordingSession.compressTracks(in: dir)
         meta["compressed"] = failed.isEmpty
         meta["compress_failed"] = failed.isEmpty ? nil : failed
+        meta["compress_attempts"] = failed.isEmpty ? nil : (meta["compress_attempts"] as? Int ?? 0) + 1
         if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: url, options: .atomic)
         }

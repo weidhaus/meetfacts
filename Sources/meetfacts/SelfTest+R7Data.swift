@@ -417,12 +417,28 @@ extension SelfTest {
             c.expect(r7MetaRead(dir)?["compress_failed"] as? [String], ["system.caf"], "tracks: naming the one that failed")
             c.expect(TranscriptionCoordinator.uncompressed(in: root, skipping: []), [],
                      "tracks: with transcription off, it is not taken up (and its hook run) again at every launch")
+            c.expect(r7MetaRead(dir)?["compress_attempts"] as? Int, 1, "tracks: counting the attempt")
             let encoded = try Data(contentsOf: mic)
+            func retried(free: Int) -> [String] {
+                TranscriptionCoordinator.compressionRetries(in: root, skipping: [], free: { _ in free }).map(\.lastPathComponent)
+            }
+            c.expect([retried(free: 8_192), retried(free: 8_191)], [["2026.11.07-1200"], []],
+                     "tracks: tried again at launch, only with twice the failed track's size free")
+            c.expect((TranscriptionCoordinator.freeBytes(at: dir) ?? 0) > 0, true, "tracks: as the volume says it is")
+            var launches: [Int] = []
+            while !retried(free: .max).isEmpty, launches.count < 5 {
+                TranscriptionCoordinator.compressIfPending(in: dir)
+                launches.append(r7MetaRead(dir)?["compress_attempts"] as? Int ?? 0)
+            }
+            c.expect(launches, [2, 3], "tracks: three attempts in all, then it is left as LPCM")
+            c.expect([try Data(contentsOf: system) == Data(repeating: 9, count: 4096), try Data(contentsOf: mic) == encoded],
+                     [true, true], "tracks: the one that fails kept byte for byte, the one compressed never encoded twice")
             try r7Track(system, seconds: 0.5)
             TranscriptionCoordinator.compressIfPending(in: dir)
             c.expect([r7IsAAC(system), r7MetaRead(dir)?["compressed"] as? Bool == true,
-                      r7MetaRead(dir)?["compress_failed"] == nil, (try? Data(contentsOf: mic)) == encoded],
-                     [true, true, true, true], "tracks: the next time, the other is compressed, and the first left alone")
+                      r7MetaRead(dir)?["compress_failed"] == nil, r7MetaRead(dir)?["compress_attempts"] == nil,
+                      (try? Data(contentsOf: mic)) == encoded],
+                     [true, true, true, true, true], "tracks: the next time, the other is compressed, and the first left alone")
         }
     }
 
