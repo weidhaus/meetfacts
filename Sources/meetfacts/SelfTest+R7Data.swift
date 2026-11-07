@@ -1,7 +1,125 @@
+import AVFoundation
 import Foundation
 
 /// Round 7, data safety: writes that survive, and corrupt files set aside
 /// rather than overwritten.
 extension SelfTest {
-    func r7Data(_ c: Checks) throws {}
+    func r7Data(_ c: Checks) throws {
+        try compressionOnAFullDisk(c)
+    }
+
+    /// A folder of the check's own, gone when it ends.
+    private func r7Scratch(_ name: String, _ body: (URL) throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("meetfacts-r7-\(name)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try body(dir)
+    }
+
+    /// A track as MicRecorder writes it: 16-bit LPCM in CAF, 48 kHz mono.
+    private func r7Track(_ url: URL, seconds: Double) throws {
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000.0, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let frames = AVAudioFrameCount(48_000 * seconds)
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
+        buffer.frameLength = frames
+        // Noise, not a tone: it compresses like speech does, not to nothing.
+        var seed: UInt32 = 7
+        for i in 0..<Int(frames) {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            buffer.floatChannelData![0][i] = 0.2 * (Float(seed >> 8) / Float(1 << 24) - 0.5)
+        }
+        try file.write(from: buffer)
+    }
+
+    private func r7Meta(_ dir: URL, _ extra: [String: Any] = [:]) throws {
+        let meta = ["files": ["mic": "mic.caf"], "compressed": false].merging(extra) { $1 }
+        try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("meta.json"))
+    }
+
+    private func r7MetaRead(_ dir: URL) -> [String: Any]? {
+        (try? Data(contentsOf: dir.appendingPathComponent("meta.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    private func r7IsAAC(_ url: URL) -> Bool {
+        ((try? AVAudioFile(forReading: url))?.fileFormat.settings[AVFormatIDKey] as? NSNumber)?.uint32Value
+            == kAudioFormatMPEG4AAC
+    }
+
+    /// Runs `body` with every file this process writes capped at `bytes` —
+    /// a disk that fills up at that size — and SIGXFSZ ignored, as a full
+    /// disk kills nobody. Both are put back before it returns.
+    private func r7Capped<T>(_ bytes: Int, _ body: () throws -> T) rethrows -> T {
+        var was = rlimit()
+        getrlimit(RLIMIT_FSIZE, &was)
+        var capped = was
+        capped.rlim_cur = rlim_t(bytes)
+        let handler = signal(SIGXFSZ, SIG_IGN)
+        setrlimit(RLIMIT_FSIZE, &capped)
+        defer {
+            setrlimit(RLIMIT_FSIZE, &was)
+            signal(SIGXFSZ, handler)
+        }
+        return try body()
+    }
+
+    /// P1-1: the encoder writes its packet table as the file closes and
+    /// does not report a failure there — the encode "succeeded", the result
+    /// was unreadable, and it replaced the only copy of the track.
+    private func compressionOnAFullDisk(_ c: Checks) throws {
+        print("\nR7 data: compression on a full disk")
+        try r7Scratch("aac") { dir in
+            let fm = FileManager.default
+            let source = dir.appendingPathComponent("source.caf")
+            try r7Track(source, seconds: 20)
+            let original = try Data(contentsOf: source)
+            let probe = dir.appendingPathComponent("probe.caf")
+            try Transcode.encode(from: source, to: probe)
+            let full = try fm.attributesOfItem(atPath: probe.path)[.size] as! Int
+            try fm.removeItem(at: probe)
+
+            var reproduced = 0, lost: [Int] = [], compressedAtFull = false
+            let track = dir.appendingPathComponent("mic.caf")
+            for back in stride(from: 4096, through: 0, by: -256) {
+                let cap = full - back
+                try? fm.removeItem(at: track)
+                try fm.copyItem(at: source, to: track)
+                let (bug, compressed): (Bool, Bool) = r7Capped(cap) {
+                    let returned = (try? Transcode.encode(from: source, to: probe)) != nil
+                    let bug = returned && (try? Transcode.verify(probe, against: source)) == nil
+                    try? fm.removeItem(at: probe)
+                    return (bug, Transcode.toAAC(track))
+                }
+                if bug { reproduced += 1 }
+                if back == 0 { compressedAtFull = compressed }
+                let kept = compressed
+                    ? (try? Transcode.verify(track, against: source)) != nil
+                    : (try? Data(contentsOf: track)) == original
+                if !kept { lost.append(cap) }
+            }
+            let leftovers = try fm.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".tmp") }
+            c.expect(reproduced > 0, true,
+                     "full disk: reproduced — the disk fills as the file closes, encode returns, the file can't be read")
+            c.expect(lost, [], "full disk: the track is never lost — kept as it was, or replaced by AAC that reads back")
+            c.expect(leftovers, [], "full disk: no half-written copy is left behind")
+            c.expect(compressedAtFull, true, "full disk: with just enough room, it compresses")
+        }
+    }
+
+}
+
+private extension CheckStatus {
+    var isFail: Bool { if case .fail = self { true } else { false } }
+    var isWarn: Bool { if case .warn = self { true } else { false } }
+    var text: String {
+        switch self {
+        case .ok: "ok"
+        case .warn(let s), .fail(let s): s
+        }
+    }
 }

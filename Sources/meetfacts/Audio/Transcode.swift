@@ -13,7 +13,7 @@ import Foundation
 /// larger but perfectly usable. Losing the recording to a failed compression
 /// would defeat the point of recording durably in the first place.
 enum Transcode {
-    enum TranscodeError: Error { case empty, bufferAllocationFailed }
+    enum TranscodeError: Error { case empty, bufferAllocationFailed, unreadableResult(String) }
 
     /// Rewrite `url` as AAC. Returns false and leaves the original untouched
     /// if anything goes wrong.
@@ -29,6 +29,12 @@ enum Transcode {
             // while the writer is still open would reproduce exactly the bug
             // this whole change exists to fix.
             try encode(from: url, to: temp)
+            // AVAudioFile writes the AAC packet table as it closes and says
+            // nothing when that write fails: on a disk filling up, `encode`
+            // returned normally and left a file nothing can read — a
+            // 10-minute track with 2.5 MB free. So the copy is read back
+            // before it may take the place of the only one.
+            try verify(temp, against: url)
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
             return true
         } catch {
@@ -40,7 +46,30 @@ enum Transcode {
         }
     }
 
-    private static func encode(from url: URL, to temp: URL) throws {
+    /// Throws unless `encoded` opens as AAC at the source's rate, is as
+    /// long as the source to within 2048 frames (the encoder's priming and
+    /// padding), and its last frames decode — where a short write shows.
+    static func verify(_ encoded: URL, against source: URL) throws {
+        let original = try AVAudioFile(forReading: source)
+        let file = try AVAudioFile(forReading: encoded)
+        guard file.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC, file.holdsAudio,
+            file.fileFormat.sampleRate == original.fileFormat.sampleRate,
+            abs(file.length - original.length) <= 2048
+        else {
+            throw TranscodeError.unreadableResult(
+                "\(file.length) frames at \(file.fileFormat.sampleRate) Hz for \(original.length) "
+                    + "at \(original.fileFormat.sampleRate) Hz")
+        }
+        let tail = AVAudioFrameCount(min(file.length, 4096))
+        file.framePosition = file.length - AVAudioFramePosition(tail)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: tail)
+        else { throw TranscodeError.bufferAllocationFailed }
+        try file.read(into: buffer)
+        guard buffer.frameLength > 0 else { throw TranscodeError.unreadableResult("its end does not decode") }
+    }
+
+    /// Internal so the selftest can show `verify` catching what this lets through.
+    static func encode(from url: URL, to temp: URL) throws {
         let source = try AVAudioFile(forReading: url)
         guard source.holdsAudio else { throw TranscodeError.empty }
 
