@@ -62,7 +62,7 @@ POST https://api.polar.sh/v1/customer-portal/license-keys/validate
 |---|---|
 | `products` | `benefit_id`, checked against the constants in `PolarConfig`: this app's benefit and the bundle's. |
 | `edition: "pro"` | Implied by any granted key with an accepted benefit. |
-| `updatesUntil` | The licence key's `created_at` + 365 days, computed on this Mac. |
+| `updatesUntil` | Gone (round 6, owner decision): updates never stop, and nothing shows, stores or acts on a cut-off. `created_at` is still stored, only so older builds can open the record. |
 | `majorVersion` | The accepted benefit set is per major version. v2 gets new Polar products with new benefits, and the v2 build ships only those. |
 | `name`, `email` | `customer.name` / `customer.email` from the validate response. |
 | `id` | Gone. The order reference lives in the customer portal. |
@@ -98,9 +98,8 @@ later revocation. The window is measured against this Mac's own clock instead.
    confirmation window cost nothing.
 4. **Never block the UI.** 10-second timeout, background task, the pane
    renders the cached entitlement immediately.
-5. **`lapsed` still permits everything.** A licence past its update year keeps
-   every Pro feature; only new releases stop, and security fixes always
-   install.
+5. **No update year.** There is no `lapsed` state and no `mayInstall`: a
+   licence of any age is Pro and gets every update.
 
 ## Clocks
 

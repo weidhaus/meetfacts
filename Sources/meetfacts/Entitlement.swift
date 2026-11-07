@@ -24,15 +24,13 @@ enum Entitlement: Equatable {
     case free
     /// Inside the 30-day trial. Pro features, and how long is left.
     case trial(daysLeft: Int)
-    /// Paid, and within the update year.
+    /// Paid. Updates come with it for as long as there are any: no update
+    /// year, no cut-off date (owner decision, round 6).
     case pro
-    /// Paid, update year over. Pro features keep working — this only affects
-    /// whether new releases are offered.
-    case lapsed
 
     var allowsPro: Bool {
         switch self {
-        case .trial, .pro, .lapsed: return true
+        case .trial, .pro: return true
         case .free: return false
         }
     }
@@ -85,8 +83,10 @@ struct LicenceRecord: Codable, Equatable {
     var customerName: String
     var customerEmail: String
 
-    /// The licence key's `created_at`, from Polar. The update year runs 365
-    /// days from here, computed on this Mac.
+    /// The licence key's `created_at`, from Polar. Nothing reads it any more
+    /// — it dated the update year, which is gone — but it stays: a build from
+    /// before round 6 decodes it as required, so a record written without it
+    /// would open as nil there, and a downgrade would cost Pro (rule 1 above).
     var licenceCreated: Date
 
     /// This Mac's clock at the moment Polar last answered `granted`. The grace
@@ -300,13 +300,9 @@ extension Entitlement {
         trialStarted: Date?,
         trialDays: Int = Trial.days,
         graceDays: Int = PolarConfig.graceDays,
-        updateYearDays: Int = PolarConfig.updateYearDays,
         now: Date
     ) -> Entitlement {
-        if let record, record.grantsPro(now: now, accepted: accepted, graceDays: graceDays) {
-            let age = Elapsed.days(from: record.licenceCreated, to: max(now, record.clockAnchor))
-            return age < updateYearDays ? .pro : .lapsed
-        }
+        if let record, record.grantsPro(now: now, accepted: accepted, graceDays: graceDays) { return .pro }
         // A licence that has stopped granting Pro falls back to the trial,
         // which is almost always over by then. It is not a lockout either
         // way: the free tier keeps everything already made.

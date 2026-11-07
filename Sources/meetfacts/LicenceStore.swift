@@ -242,25 +242,6 @@ enum LicenceStore {
         Entitlement.resolve(record: vault.read(), trialStarted: Trial.started(), now: now)
     }
 
-    /// May an update published on this date be installed?
-    ///
-    /// Security fixes are always allowed, for every version and every
-    /// entitlement, for as long as the app is supported. A machine left on a
-    /// known-vulnerable build helps nobody, least of all us.
-    static func mayInstall(
-        publishedOn date: Date, securityFix: Bool, now: Date = Date(),
-        in vault: LicenceVault = keychain
-    ) -> Bool {
-        if securityFix { return true }
-        guard let stored = vault.read(), stored.grantsPro(now: now) else {
-            // No working licence: the free tier tracks the newest build.
-            // Nothing is being withheld from somebody who has not bought an
-            // update year.
-            return true
-        }
-        return Elapsed.days(from: stored.licenceCreated, to: date) < PolarConfig.updateYearDays
-    }
-
     /// Everything worth saying about the current state, in the order a
     /// support email would want it. Empty when there is nothing wrong.
     static func diagnostics(now: Date = Date(), in vault: LicenceVault = keychain) -> [String] {

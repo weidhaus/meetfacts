@@ -100,10 +100,6 @@ enum PolarConfig {
     /// delay.
     static let refusalConfirmationHours = 48
 
-    /// Updates are included for a year from the licence key's `created_at`,
-    /// computed on this Mac. Not Polar's `expires_at` — see `LicenceRecord`.
-    static let updateYearDays = 365
-
     /// Long enough for a slow hotel network, short enough that nothing waits
     /// on it. Validation never runs on the path to the UI anyway.
     static let timeout: TimeInterval = 10

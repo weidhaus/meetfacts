@@ -109,7 +109,8 @@ struct PolarValidation: Equatable {
     let benefitID: String
     let customerName: String
     let customerEmail: String
-    /// The licence key's `created_at`. The update year is measured from here.
+    /// The licence key's `created_at`. Kept for the record's sake only — see
+    /// `LicenceRecord.licenceCreated`.
     let licenceCreated: Date
     /// Polar's own expiry. Read only so it can be complained about — see
     /// `LicenceRecord.expiresAt`.
@@ -251,8 +252,9 @@ struct PolarClient {
     /// we did not expect makes that one field nil instead of throwing the
     /// whole response away — losing a customer's name is not a reason to
     /// treat a granted licence as unreadable. The two fields that *are*
-    /// required, `benefit_id` and the key's `created_at`, decide entitlement
-    /// and the update year, so their absence is unreadable and fails soft.
+    /// required are `benefit_id`, which decides entitlement, and the key's
+    /// `created_at`, which the stored record must carry for older builds to
+    /// open it; their absence is unreadable and fails soft.
     static func validation(from data: Data) -> PolarValidation? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let benefitID = object["benefit_id"] as? String, !benefitID.isEmpty,

@@ -123,6 +123,7 @@ struct SelfTest: ParsableCommand {
             ("loginItemPlist", loginItemPlist),
             ("licence", licenceGate),
             ("licenceRemoval", licenceRemoval),
+            ("r6Licence", roundSixLicence),
             ("keychainVault", keychainVault),
             ("brandMark", brandMark),
             ("updaterRelaunchOwnership", updaterRelaunchOwnership),
@@ -1696,29 +1697,6 @@ struct SelfTest: ParsableCommand {
             LicenceStore.product, "meetfacts",
             "this build asks about itself, not about the other app")
 
-        print("\nThe update year")
-        var old = grantedRecord()
-        old.lastValidated = t0 + 400 * day
-        old.clockAnchor = t0 + 400 * day
-        c.expect(
-            Entitlement.resolve(record: old, trialStarted: nil, now: t0 + 400 * day), .lapsed,
-            "past the update year the licence lapses")
-        c.expect(Entitlement.lapsed.allowsPro, true, "which still allows every Pro feature")
-        let licensed = MemoryVault()
-        licensed.write(good)
-        c.expect(
-            LicenceStore.mayInstall(
-                publishedOn: t0 + 400 * day, securityFix: false, now: t0, in: licensed),
-            false, "a release published after the update year is not offered")
-        c.expect(
-            LicenceStore.mayInstall(
-                publishedOn: t0 + 400 * day, securityFix: true, now: t0, in: licensed), true,
-            "but a security fix always is")
-        c.expect(
-            LicenceStore.mayInstall(
-                publishedOn: t0 + 400 * day, securityFix: false, now: t0, in: MemoryVault()),
-            true, "and the free tier tracks the newest build, since it bought no update year")
-
         print("\nPolar's expires_at")
         // Never used as the licence end. The terms say "yours to keep", so a
         // date here is a misconfigured product on our side.
@@ -2612,7 +2590,6 @@ struct SelfTest: ParsableCommand {
             Entitlement.resolve(
                 record: grantedRecord(), trialStarted: start, now: SelfTest.t0),
             .pro, "a licence outranks an expired trial")
-        c.expect(Entitlement.lapsed.allowsPro, true, "because lapsed is not revoked")
 
         print("\nAudioDevices.isPlumbing")
         c.expect(
@@ -2709,25 +2686,6 @@ struct SelfTest: ParsableCommand {
         c.expect(
             Config.defaultMuted.contains("com.google.Chrome"), false,
             "a browser is never muted by default — every call happens in one")
-
-        print("\nLicenceStore.mayInstall")
-        // The update year now runs 365 days from the licence key's created_at,
-        // computed here rather than read off a signed field.
-        let licensed = MemoryVault()
-        licensed.write(grantedRecord())
-        let after = SelfTest.t0.addingTimeInterval(400 * 86_400)
-        c.expect(
-            LicenceStore.mayInstall(
-                publishedOn: after, securityFix: false, now: SelfTest.t0, in: licensed),
-            false, "a feature release past the update year is not offered")
-        c.expect(
-            LicenceStore.mayInstall(
-                publishedOn: after, securityFix: true, now: SelfTest.t0, in: licensed),
-            true, "a security fix always is")
-        c.expect(
-            LicenceStore.mayInstall(
-                publishedOn: after, securityFix: false, now: SelfTest.t0, in: MemoryVault()),
-            true, "and with no licence at all the free tier tracks the newest build")
 
         print("\nGates")
         // Every Pro feature routes through one predicate. Checking it here is
