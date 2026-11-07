@@ -3273,13 +3273,16 @@ private struct SummaryPane: View {
         guard var current = summary, current.actionItems.indices.contains(index) else { return }
         let now = !current.actionItems[index].done
         do {
-            try SessionStore.setActionItem(at: index, done: now, in: session.dir)
+            try SessionStore.setActionItem(
+                at: index, task: current.actionItems[index].task, done: now, in: session.dir)
             current.actionItems[index].done = now
             summary = current
             saveFailure = nil
         } catch {
-            saveFailure = ActionItems.tickFailure
-            AccessibilityNotification.Announcement(ActionItems.tickFailure).post()
+            // Written again underneath this page, perhaps: show what is there.
+            reread()
+            saveFailure = ActionItems.tickFailure(error)
+            AccessibilityNotification.Announcement(ActionItems.tickFailure(error)).post()
         }
     }
 
@@ -3619,8 +3622,14 @@ struct ActionItems: View {
     /// the context that produced it.
     let onOpen: (Session.ID) -> Void
 
-    static let tickFailure = "That tick could not be saved, and the item is as it was. "
-        + "Check that the recording’s folder is still there, then try again."
+    /// Why a tick did not save. Either way the list is read again.
+    static func tickFailure(_ error: Error) -> String {
+        error is SessionStore.ActionItemChanged
+            ? "That summary was written again since this list was read, so nothing was ticked. "
+                + "Here it is as it is now."
+            : "That tick could not be saved, and the item is as it was. "
+                + "Check that the recording’s folder is still there, then try again."
+    }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(SessionsModel.self) private var model
@@ -3630,6 +3639,9 @@ struct ActionItems: View {
     @State private var loading = true
     @State private var showingDone = false
     @State private var failure: String?
+    /// Moves with every read started: a read that finishes after a later
+    /// one began, or after a tick, is out of date and gives way.
+    @State private var generation = 0
     /// Speaker colours per session, read once for the sessions listed.
     @State private var slots: [Session.ID: [String: Int]] = [:]
     /// The checkbox VoiceOver and the keyboard go to after a tick takes
@@ -3776,6 +3788,8 @@ struct ActionItems: View {
     /// Every summary's items, and the speaker colours of the sessions they
     /// came from, read off the main thread.
     private func load() async {
+        generation += 1
+        let mine = generation
         loading = true
         let sessions = sessions
         let done = showingDone
@@ -3791,7 +3805,7 @@ struct ActionItems: View {
             }
             return (items, slots)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, mine == generation else { return }
         items = read.0
         slots.merge(read.1) { old, _ in old }
         loading = false
@@ -3801,8 +3815,11 @@ struct ActionItems: View {
         let was = items.map(\.id)
         do {
             try SessionStore.setActionItem(
-                at: tracked.index, done: !tracked.item.done, in: tracked.session.dir)
+                at: tracked.index, task: tracked.item.task, done: !tracked.item.done, in: tracked.session.dir)
             failure = nil
+            // A read still running (Show completed) began before this tick
+            // and would put the item back as it was: read again instead.
+            if loading { Task { await load() } }
             // The list as it now is on disk, without reading every summary
             // again: the tick leaves it, or with completed items shown,
             // changes in place.
@@ -3825,8 +3842,9 @@ struct ActionItems: View {
                 focused = next
             }
         } catch {
-            failure = Self.tickFailure
-            AccessibilityNotification.Announcement(Self.tickFailure).post()
+            failure = Self.tickFailure(error)
+            AccessibilityNotification.Announcement(Self.tickFailure(error)).post()
+            Task { await load() }
         }
     }
 }

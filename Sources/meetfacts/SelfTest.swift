@@ -2421,20 +2421,32 @@ struct SelfTest: ParsableCommand {
         defer { try? FileManager.default.removeItem(at: dir) }
         try summary.write(to: dir, title: "Jour-Fixe")
 
-        try SessionStore.setActionItem(at: 1, done: true, in: dir)
+        try SessionStore.setActionItem(at: 1, task: "Book the room", done: true, in: dir)
         c.expect(
             SessionStore.summary(in: dir)?.actionItems.map(\.done), [true, true],
             "ticking one leaves the other alone")
-        try SessionStore.setActionItem(at: 0, done: false, in: dir)
+        try SessionStore.setActionItem(at: 0, task: "Send the deck", done: false, in: dir)
         c.expect(
             SessionStore.summary(in: dir)?.actionItems.map(\.done), [false, true],
             "and a tick can be taken back")
-        // An index past the end is what a stale list hands you; it must not
-        // throw or rewrite the file.
-        try SessionStore.setActionItem(at: 9, done: true, in: dir)
+        // What a stale list hands you once the summary is written again: an
+        // index past the end, or another item at the same place. Neither may
+        // rewrite the file, and both say so, for the list to be read again.
+        let written = try Data(contentsOf: dir.appendingPathComponent("summary.json"))
+        func refused(_ index: Int, _ task: String) -> Bool {
+            do {
+                try SessionStore.setActionItem(at: index, task: task, done: true, in: dir)
+                return false
+            } catch {
+                return error is SessionStore.ActionItemChanged
+            }
+        }
         c.expect(
-            SessionStore.summary(in: dir)?.actionItems.count, 2,
-            "an index that no longer exists changes nothing")
+            [refused(9, "Book the room"), refused(0, "Book the room")], [true, true],
+            "a stale tick — an index that no longer exists, or another item there now — is refused")
+        c.expect(
+            try Data(contentsOf: dir.appendingPathComponent("summary.json")) == written, true,
+            "and changes nothing")
 
         print("\nSessionStore.actionItems")
         let session = SessionStore.load(dir: dir)

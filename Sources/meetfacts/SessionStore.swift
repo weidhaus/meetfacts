@@ -442,15 +442,24 @@ enum SessionStore {
     /// list. The item came out of that meeting and belongs with it: a tracker
     /// kept somewhere else outlives the recording it refers to, and then
     /// nobody can tell what the line meant.
-    static func setActionItem(at index: Int, done: Bool, in dir: URL) throws {
-        guard var summary = summary(in: dir), summary.actionItems.indices.contains(index)
-        else { return }
+    ///
+    /// `task` is the item as the list showed it. A summary written again
+    /// since may hold another item at `index`, and ticking that ticks
+    /// something nobody did: then nothing is written, and this throws
+    /// `ActionItemChanged` for the list to be read again.
+    static func setActionItem(at index: Int, task: String, done: Bool, in dir: URL) throws {
+        guard var summary = summary(in: dir), summary.actionItems.indices.contains(index),
+            summary.actionItems[index].task == task
+        else { throw ActionItemChanged() }
         summary.actionItems[index].done = done
         // Tick it in Reminders too, when it was pushed there. One direction
         // only — Meetfacts never reads Reminders back.
         RemindersExport.complete(summary.actionItems[index], done: done)
         try summary.write(to: dir, title: summaryTitle(in: dir))
     }
+
+    /// The item ticked is not where the list said it was.
+    struct ActionItemChanged: Error {}
 
     /// One action item, and the recording it came out of.
     struct TrackedAction: Identifiable {
