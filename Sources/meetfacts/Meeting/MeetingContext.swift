@@ -8,9 +8,10 @@ import Synchronization
 /// recording with no calendar event and no recognised app is still a perfectly
 /// good recording, so nothing here is allowed to block one.
 struct MeetingContext: Codable, Equatable {
+    /// No email address: nothing used it. An older meeting.json that has one
+    /// still reads, and is left as it is.
     struct Attendee: Codable, Equatable {
         let name: String
-        let email: String?
         let isOrganizer: Bool
     }
 
@@ -196,14 +197,17 @@ enum CalendarLookup {
 
         let organizerName = event.organizer?.name
         context.attendees = (event.attendees ?? []).compactMap { participant in
-            let mailto = participant.url.absoluteString
-                .replacingOccurrences(of: "mailto:", with: "")
-            let name = participant.name ?? mailto
+            let name = participant.name ?? Self.nameless(participant.url)
             guard !name.isEmpty else { return nil }
-            let email = participant.url.scheme == "mailto" ? mailto : nil
-            return MeetingContext.Attendee(
-                name: name, email: email, isOrganizer: name == organizerName)
+            return MeetingContext.Attendee(name: name, isOrganizer: name == organizerName)
         }
         return context
+    }
+
+    /// An invitee with no name: what is before the @ of their address, so
+    /// there is still someone to label a speaker with, and no address kept.
+    static func nameless(_ url: URL) -> String {
+        let address = url.absoluteString.replacingOccurrences(of: "mailto:", with: "")
+        return String(address.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
     }
 }

@@ -416,7 +416,7 @@ struct MeetingCommand: ParsableCommand {
         } else {
             print("attendees:")
             for a in context.attendees {
-                print("  \(a.name)\(a.isOrganizer ? " (organizer)" : "")\(a.email.map { " <\($0)>" } ?? "")")
+                print("  \(a.name)\(a.isOrganizer ? " (organizer)" : "")")
             }
         }
     }
