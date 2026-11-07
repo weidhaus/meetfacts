@@ -47,14 +47,15 @@ final class ModelInstaller {
     func isDownloading(_ model: LocalModel) -> Bool { received[model] != nil }
 
     /// `retryWhenOnline`: the welcome window's, which goes again once by
-    /// itself if the network cuts it off. A download that cannot fit is not
-    /// started: it would fail minutes in, with the disk full for everything
-    /// else as well.
+    /// itself if the network cuts it off; any other download of the model
+    /// does not. A download that cannot fit is not started: it would fail
+    /// minutes in, with the disk full for everything else as well. Nothing
+    /// starts after Uninstall, which removed the models' folder.
     func download(_ model: LocalModel, retryWhenOnline: Bool = false) {
-        guard downloads[model] == nil else { return }
+        guard downloads[model] == nil, !Uninstall.done else { return }
         waitingForNetwork.remove(model)
         failedDownloads.remove(model)
-        if retryWhenOnline { self.retryWhenOnline.insert(model) }
+        if retryWhenOnline { self.retryWhenOnline.insert(model) } else { self.retryWhenOnline.remove(model) }
         if let available = Self.availableSpace(at: store.root), !DownloadTrouble.fits(model, available: available) {
             generation += 1
             failedDownloads.insert(model)
@@ -129,7 +130,10 @@ final class ModelInstaller {
             .volumeAvailableCapacityForImportantUsage
     }
 
+    /// Cancelled on purpose: it does not go again by itself either.
     func cancel(_ model: LocalModel) {
+        retryWhenOnline.remove(model)
+        waitingForNetwork.remove(model)
         downloads[model]?.cancel()
     }
 
