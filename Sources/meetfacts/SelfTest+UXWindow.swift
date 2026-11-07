@@ -8,6 +8,7 @@ extension SelfTest {
     func uxWindow(_ c: Checks) throws {
         print("\nUX · window")
         speakerPalette(c)
+        paletteC(c)
         searchHighlight(c)
         purchaseLinks(c)
         noTranscriptReasons(c)
@@ -398,6 +399,35 @@ extension SelfTest {
             ["me": 0, "them 1": 1],
             "a speaker seen twice keeps the first slot")
         c.expect(SpeakerPalette.pair(nil), SpeakerPalette.neutral, "no session, no identity colour")
+    }
+
+    /// Palette C: the amber's text and fills, and the two tracks' inks on
+    /// their own 14 % tint over the player's raised strip, all at 4.5:1.
+    private func paletteC(_ c: Checks) {
+        let amber = Studio.Theme.amber, tokens = Studio.Tokens.self
+        func over(_ fg: UInt32, _ bg: UInt32) -> UInt32 {
+            [16, 8, 0].reduce(0) { sum, shift in
+                let mixed = 0.14 * Double((fg >> shift) & 0xFF) + 0.86 * Double((bg >> shift) & 0xFF)
+                return sum | UInt32(mixed.rounded()) << shift
+            }
+        }
+        let pairs: [(String, UInt32, UInt32)] = [
+            ("white on the light amber fill", amber.onFillLight, amber.fillLight ?? amber.fill),
+            ("dark ink on the dark amber fill", amber.onFillDark, amber.fill),
+            ("light amber ink on the canvas", amber.inkLight, tokens.canvas.light),
+            ("light amber ink on the sidebar", amber.inkLight, tokens.sidebar.light),
+            ("light amber ink on the surface", amber.inkLight, tokens.surface.light),
+            ("dark amber ink on the surface", amber.inkDark, tokens.surface.dark),
+            ("dark amber ink on raised", amber.inkDark, tokens.raised.dark),
+            ("Me, light", tokens.trackYouInk.light, over(tokens.trackYou.light, tokens.raised.light)),
+            ("Them, light", tokens.trackThemInk.light, over(tokens.trackThem.light, tokens.raised.light)),
+            ("Me, dark", tokens.trackYouInk.dark, over(tokens.trackYou.dark, tokens.raised.dark)),
+            ("Them, dark", tokens.trackThemInk.dark, over(tokens.trackThem.dark, tokens.raised.dark)),
+        ]
+        for (what, ink, ground) in pairs {
+            let ratio = Contrast.ratio(ink, ground)
+            c.expect(ratio >= 4.5, true, "palette C: \(what) at " + String(format: "%.2f", ratio) + ":1")
+        }
     }
 
     private func searchHighlight(_ c: Checks) {

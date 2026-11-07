@@ -111,8 +111,8 @@ enum OneSideMissing {
         if heardThisRecording {
             return Words(
                 id: "rec.system.silent", text: "No sound from your call is being recorded",
-                detail: "Nothing from other apps for minutes while a call is on. Check Record System Audio "
-                    + "From includes your call app; Sound Check shows what is playing.",
+                detail: "Nothing from other apps for minutes while a call is on. Check that your call app is "
+                    + "included in Record System Audio From; Sound Check shows what is playing.",
                 link: AppLink.soundCheck)
         }
         if workedOnThisMac {

@@ -257,7 +257,7 @@ struct LicencePane: View {
                         row(field.0, field.1)
                     }
                     Text(
-                        "Nothing else. No recordings, no transcripts, no text you have dictated, "
+                        "Nothing else. No recordings, no transcripts, no meeting titles, "
                             + "no filenames, no usage counts. Afterwards Meetfacts re-checks the "
                             + "same key with Polar about once a week.")
                         .font(.system(size: 12))

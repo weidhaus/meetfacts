@@ -31,7 +31,10 @@ final class SoundCheckView: NSView {
             bar.levelIndicatorStyle = .continuousCapacity
             bar.minValue = 0
             bar.maxValue = 1
-            // Green while speaking, amber when loud, red only near clipping.
+            // The track's own colour while speaking (row 0 is always your
+            // microphone, row 1 the call), the system's warning colour when
+            // loud, red only near clipping.
+            if rows == 2 { bar.fillColor = (row == 0 ? Studio.Tokens.trackYou : Studio.Tokens.trackThem).nsColor }
             bar.warningValue = 0.85
             bar.criticalValue = 0.97
             bar.isEditable = false

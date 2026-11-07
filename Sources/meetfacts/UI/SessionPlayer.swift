@@ -344,20 +344,21 @@ struct PlayerBar: View {
     /// "me" there and the call is "them", so the player says the same.
     private var tracks: some View {
         HStack(spacing: Studio.Space.xs) {
-            track("Me", on: $player.youOn)
-            track("Them", on: $player.themOn)
+            track("Me", on: $player.youOn, ink: Studio.Tokens.trackYouInk, fill: Studio.Tokens.trackYou)
+            track("Them", on: $player.themOn, ink: Studio.Tokens.trackThemInk, fill: Studio.Tokens.trackThem)
         }
     }
 
-    private func track(_ name: String, on: Binding<Bool>) -> some View {
+    /// On, in the track's own colour: your microphone amber, the call blue.
+    private func track(_ name: String, on: Binding<Bool>, ink: Studio.Token, fill: Studio.Token) -> some View {
         Button { on.wrappedValue.toggle() } label: {
             Text(name)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(on.wrappedValue ? Studio.accentInk : Studio.textSecondary)
+                .foregroundStyle(on.wrappedValue ? ink.color : Studio.textSecondary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(
-                    on.wrappedValue ? Studio.accentInk.opacity(0.12) : .clear, in: Capsule())
+                    on.wrappedValue ? fill.color.opacity(0.14) : .clear, in: Capsule())
                 // Muted is an outline in the full control ink: 4.5:1 on the
                 // raised strip in light, 4.1:1 in dark. At 60% it was 2.2:1.
                 .overlay(

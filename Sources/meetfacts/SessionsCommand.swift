@@ -9,7 +9,7 @@ import ArgumentParser
 struct SessionsCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "sessions",
-        abstract: "Open the sessions window."
+        abstract: "Open the library window."
     )
 
     func run() throws {

@@ -21,6 +21,14 @@ enum Studio {
         static let textSecondary = Token(light: 0x53636B, dark: 0xB5BEC2, lightHC: 0x3A464C, darkHC: 0xD5DCDF)
         static let lineSubtle = Token(light: 0xCFD7DA, dark: 0x3C484E, lightHC: 0x56666F, darkHC: 0x95A6AE)
         static let controlBorder = Token(light: 0x687A84, dark: 0x80929B, lightHC: 0x56666F, darkHC: 0x95A6AE)
+
+        /// The two sides of a call (palette C, "Sister pair"): your
+        /// microphone amber, everyone else blue. The fills are for bars and
+        /// tints; the inks, from the same hues, for text over them.
+        static let trackYou = Token(light: 0xE08A00, dark: 0xFFB547)
+        static let trackThem = Token(light: 0x2F5BFF, dark: 0x7FA2FF)
+        static let trackYouInk = Token(light: 0x8A4B00, dark: 0xFFC977)
+        static let trackThemInk = Token(light: 0x1F3FB8, dark: 0xADC2FF)
     }
 
     // MARK: Surfaces
@@ -54,10 +62,10 @@ enum Studio {
     /// material language — graphite and satin silver — and swapping those
     /// would make four different apps rather than one app in four moods.
     static var accentInk: Color { dynamic(light: current.inkLight, dark: current.inkDark) }
-    /// The fill is one colour in both appearances, so text over it is always
-    /// the same dark ink.
-    static var accentFill: Color { Color(hex: current.fill) }
-    static let onAccentFill = Color(hex: 0x171A1B)
+    /// The fill is one colour in both appearances, under dark ink, unless the
+    /// theme gives light mode a deeper fill of its own (Amber, under white).
+    static var accentFill: Color { dynamic(light: current.fillLight ?? current.fill, dark: current.fill) }
+    static var onAccentFill: Color { dynamic(light: current.onFillLight, dark: current.onFillDark) }
 
     /// Read at every colour lookup rather than captured once, so changing it
     /// in Settings repaints without relaunching.
@@ -101,11 +109,19 @@ enum Studio {
         let inkLight: UInt32
         /// Ink on a dark background — light enough to read on graphite.
         let inkDark: UInt32
-        /// A fill, one value in both appearances, always under dark ink.
+        /// A fill, under `onFillDark`; in light mode too unless `fillLight` is set.
         let fill: UInt32
+        var fillLight: UInt32?
+        var onFillLight: UInt32 = 0x171A1B
+        var onFillDark: UInt32 = 0x171A1B
 
+        /// The brand: palette C's amber, #B85A00 under white in light mode and
+        /// #FFB547 under #14100A in dark. As text on the light surfaces it is
+        /// the palette's deeper #8A4B00, since #B85A00 reads at only 4.0–4.4:1
+        /// on the canvas, sidebar and surface.
         static let amber = Theme(
-            id: "amber", label: "Amber", inkLight: 0x805019, inkDark: 0xE6BA85, fill: 0xE6BA85)
+            id: "amber", label: "Amber", inkLight: 0x8A4B00, inkDark: 0xFFB547, fill: 0xFFB547,
+            fillLight: 0xB85A00, onFillLight: 0xFFFFFF, onFillDark: 0x14100A)
         static let graphite = Theme(
             id: "graphite", label: "Graphite", inkLight: 0x3A464C, inkDark: 0xC3CED3,
             fill: 0xC3CED3)

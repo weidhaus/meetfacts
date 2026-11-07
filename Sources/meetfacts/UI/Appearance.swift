@@ -26,7 +26,7 @@ enum SpeakerPalette {
     }
 
     static let pairs: [Pair] = [
-        Pair(name: "amber", inkLight: 0x805019, inkDark: 0xE6BA85, tintLight: 0xF3E2CC, tintDark: 0x4A3826),
+        Pair(name: "amber", inkLight: 0x8A4B00, inkDark: 0xFFC977, tintLight: 0xFFF0D9, tintDark: 0x3D372B),
         Pair(name: "sage", inkLight: 0x355B47, inkDark: 0xB9D8C5, tintLight: 0xDCEBE1, tintDark: 0x2E4538),
         Pair(name: "slate", inkLight: 0x3B5577, inkDark: 0xB3C7E6, tintLight: 0xDEE5EE, tintDark: 0x2F3C52),
         Pair(name: "mauve", inkLight: 0x6B4566, inkDark: 0xDDB8D6, tintLight: 0xEEDFEB, tintDark: 0x47334A),

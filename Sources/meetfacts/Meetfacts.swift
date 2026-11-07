@@ -232,7 +232,7 @@ struct NotifyCommand: ParsableCommand {
 struct SummarizeCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "summarize",
-        abstract: "Summarize a session's transcript on this machine."
+        abstract: "Summarize a session's transcript with Apple's on-device model or your chosen oMLX model."
     )
 
     @Argument(help: "Session folder. Defaults to the most recent.")
@@ -313,7 +313,7 @@ struct SummarizeCommand: ParsableCommand {
 struct MeetingCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "meeting",
-        abstract: "Show what meetfacts can tell about the meeting happening now."
+        abstract: "Show what Meetfacts can tell about the meeting happening now."
     )
 
     @Flag(name: .long, help: "Grant calendar access and turn on calendar lookup.")
@@ -1701,7 +1701,7 @@ final class AppController {
         if systemStalled >= 10 {
             health.report(
                 "rec.system.stopped", "Other apps’ audio stopped recording",
-                detail: "Nothing has come from other apps for over 10 seconds; Meetfacts keeps reopening it. "
+                detail: "Nothing has come from other apps for over 10 seconds; Meetfacts keeps retrying. "
                     + "Sound Check shows whether anything is playing.",
                 settingsURL: AppLink.soundCheck)
         } else {
@@ -1740,7 +1740,7 @@ final class AppController {
         if session.writeError != nil {
             health.report(
                 "rec.write", "Part of this recording isn’t being saved",
-                detail: "Writing it to disk failed. Check the disk with the recordings folder has space.",
+                detail: "Writing it to disk failed. Check that the disk with the recordings folder has space.",
                 settingsURL: "x-apple.systempreferences:com.apple.settings.Storage")
         }
         // Kept beside auto-stop, which a meeting that never goes quiet never meets.

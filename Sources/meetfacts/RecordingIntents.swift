@@ -50,7 +50,7 @@ struct PauseRecordingIntent: AppIntent {
 
 struct ResumeRecordingIntent: AppIntent {
     static let title: LocalizedStringResource = "Resume Recording"
-    static let description = IntentDescription("Resumes the paused recording, into the same recording.")
+    static let description = IntentDescription("Resumes the paused recording without starting a new one.")
 
     @MainActor
     func perform() async throws -> some IntentResult {
