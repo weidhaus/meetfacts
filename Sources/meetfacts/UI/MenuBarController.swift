@@ -349,6 +349,7 @@ final class MenuBarController: NSObject {
 
     /// A file error as something to do about it, never the NSError text.
     static func sentence(for error: Error, writing folder: URL) -> String {
+        if let unreadable = error as? Config.Unreadable { return unreadable.description }
         let place = (folder.path as NSString).abbreviatingWithTildeInPath
         switch (error as? CocoaError)?.code {
         case .fileWriteOutOfSpace?: return "The disk is full."

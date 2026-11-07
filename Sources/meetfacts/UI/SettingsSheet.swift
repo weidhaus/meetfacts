@@ -94,7 +94,11 @@ struct SettingFailure: Equatable {
 /// These used to be `try?` after the fact: a consent switch whose write
 /// failed showed "on" while recordings started without asking.
 enum SettingSave {
-    static let failed = "Meetfacts could not save this, so it is back as it was. Try again in a moment."
+    static var failed: String {
+        Config.isUnreadable()
+            ? Config.Unreadable().description
+            : "Meetfacts could not save this, so it is back as it was. Try again in a moment."
+    }
 
     /// Write `value`, then hand it to `commit`. A write that throws commits
     /// nothing and returns false.

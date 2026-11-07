@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Optional user config at ~/.config/meetfacts/config.json:
 ///
@@ -287,7 +288,7 @@ enum Config {
     static func appearanceMode() -> String? { load()?["appearance"] as? String }
 
     static func remove(_ key: String) throws {
-        guard var object = load() else { return }
+        guard var object = try settings() else { return }
         object.removeValue(forKey: key)
         let data = try JSONSerialization.data(
             withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
@@ -303,7 +304,7 @@ enum Config {
 
     /// Write a single top-level key, preserving everything else in the file.
     static func set(_ key: String, to value: Any) throws {
-        var object = load() ?? [:]
+        var object = try settings() ?? [:]
         object[key] = value
         try FileManager.default.createDirectory(
             at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -333,25 +334,50 @@ enum Config {
         load()?["mic_voice_processing"] as? Bool ?? false
     }
 
+    /// config.json exists but can't be read or doesn't parse. Meetfacts
+    /// then runs on its defaults, `set` and `remove` refuse, and a copy is
+    /// kept (`load`). Consent fails closed while it is true.
+    static func isUnreadable() -> Bool {
+        FileManager.default.fileExists(atPath: path.path) && load() == nil
+    }
+
+    /// Why `set` and `remove` refuse while the file can't be read: a file
+    /// written from nothing but the one key would replace every other
+    /// setting in it — the recordings folder, the hook, the summary server.
+    struct Unreadable: LocalizedError, CustomStringConvertible {
+        var description: String {
+            "Meetfacts can’t read its settings file, \((Config.path.path as NSString).abbreviatingWithTildeInPath), "
+                + "so it changes nothing in it. Fix the file or move it away, then try again."
+        }
+        var errorDescription: String? { description }
+    }
+
+    /// What `set` and `remove` start from: nil when there is no file.
+    private static func settings() throws -> [String: Any]? {
+        guard FileManager.default.fileExists(atPath: path.path) else { return nil }
+        guard let object = load() else { throw Unreadable() }
+        return object
+    }
+
+    /// The broken contents already reported, so a file read every second
+    /// is warned about, and copied, once.
+    private static let reported = Mutex<Data?>(nil)
+
     /// Parse the config file. A malformed config is reported on stderr rather
     /// than silently ignored — recordings landing in an unexpected place is
-    /// worse than a warning.
-    /// config.json exists but does not parse (round 7 contract; stub until
-    /// the data side lands). Consent fails closed while it is true.
-    static func isUnreadable() -> Bool { false }
-
+    /// worse than a warning — and a copy is kept beside it
+    /// (`config.json.broken-<date>`), in case anything does write over it.
     static func load() -> [String: Any]? {
         guard FileManager.default.fileExists(atPath: path.path) else { return nil }
-        guard
-            let data = try? Data(contentsOf: path),
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            FileHandle.standardError.write(Data(
-                "warning: \(path.path) is not valid JSON — ignoring config\n".utf8
-            ))
-            return nil
-        }
-        return json
+        let data = try? Data(contentsOf: path)
+        if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { return json }
+        let bytes = data ?? Data()
+        guard reported.withLock({ last in defer { last = bytes }; return last != bytes }) else { return nil }
+        let copy = data.flatMap { try? SetAside.keep(path, "broken", copying: $0) }
+        FileHandle.standardError.write(Data(
+            ("warning: \(path.path) can’t be read — using defaults, changing nothing in it"
+                + (copy.map { "; a copy is kept as \($0.lastPathComponent)" } ?? "") + "\n").utf8))
+        return nil
     }
 
     /// Recordings folders to finish sessions in: `current` first, then those
@@ -385,5 +411,44 @@ enum Config {
             )
         }
         return recordingsDir() ?? defaultRoot
+    }
+}
+
+/// A file Meetfacts could not read, kept beside itself under a dated name
+/// (`speakers.json.corrupt-2026-11-07-134512`) rather than written over: it
+/// may be the only copy of settings or voices someone could still mend.
+enum SetAside {
+    /// Move `url` aside — or, given its bytes, keep a copy of them — never
+    /// over an existing file. A copy of bytes already kept is not made again.
+    @discardableResult
+    static func keep(_ url: URL, _ label: String, copying data: Data? = nil, now: Date = Date()) throws -> URL {
+        let fm = FileManager.default
+        if let data, let same = kept(url, label).first(where: { (try? Data(contentsOf: $0)) == data }) { return same }
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd-HHmmss"
+        let base = "\(url.lastPathComponent).\(label)-\(stamp.string(from: now))"
+        var dest = url.deletingLastPathComponent().appendingPathComponent(base)
+        var n = 2
+        while fm.fileExists(atPath: dest.path) {
+            dest = url.deletingLastPathComponent().appendingPathComponent("\(base)-\(n)")
+            n += 1
+        }
+        if let data {
+            // Settings can hold a token: owner-only, as `Config` writes them.
+            try data.write(to: dest, options: .withoutOverwriting)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+        } else {
+            try fm.moveItem(at: url, to: dest)
+        }
+        return dest
+    }
+
+    /// What `keep` has kept of `url`, oldest first.
+    static func kept(_ url: URL, _ label: String) -> [URL] {
+        let prefix = "\(url.lastPathComponent).\(label)-"
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        return entries.filter { $0.lastPathComponent.hasPrefix(prefix) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 }

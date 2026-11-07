@@ -24,9 +24,24 @@ enum DoctorReport {
             checkMicrophone(),
             checkSystemAudio(),
             checkRecordingsRoot(recordingsRoot),
+            checkSettings(),
             checkTranscription(),
             checkDiarization(),
         ]
+    }
+
+    /// A settings file Meetfacts can't read: everything runs on defaults —
+    /// recordings land in ~/Recordings, consent asks — and nothing can be
+    /// changed until it is mended. It is never written over (`Config.set`).
+    static func checkSettings() -> Check {
+        guard Config.isUnreadable() else { return Check(name: "settings file", status: .ok, remediation: nil) }
+        let file = (Config.path.path as NSString).abbreviatingWithTildeInPath
+        let copy = SetAside.kept(Config.path, "broken").last.map { " A copy is kept as \($0.lastPathComponent)." } ?? ""
+        return Check(
+            name: "settings file",
+            status: .fail("Meetfacts can’t read \(file), so it is using its defaults and won’t save any change."),
+            remediation: "fix the file, or move it away to start again from the defaults.\(copy)",
+            settingsURL: Config.path.deletingLastPathComponent().absoluteString)
     }
 
     static func checkMicrophone() -> Check {

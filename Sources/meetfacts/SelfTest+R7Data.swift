@@ -6,6 +6,7 @@ import Foundation
 extension SelfTest {
     func r7Data(_ c: Checks) throws {
         try compressionOnAFullDisk(c)
+        try unreadableSettings(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -108,6 +109,47 @@ extension SelfTest {
             c.expect(lost, [], "full disk: the track is never lost — kept as it was, or replaced by AAC that reads back")
             c.expect(leftovers, [], "full disk: no half-written copy is left behind")
             c.expect(compressedAtFull, true, "full disk: with just enough room, it compresses")
+        }
+    }
+
+    /// P2-4: a config that didn't parse read as no settings, and the next
+    /// change wrote a file holding only that one key.
+    private func unreadableSettings(_ c: Checks) throws {
+        print("\nR7 data: a settings file that can't be read is never written over")
+        try r7Scratch("config") { dir in
+            let url = dir.appendingPathComponent("config.json")
+            let restore = Self.setEnv("MEETFACTS_CONFIG", url.path)
+            defer { restore() }
+            c.expect([Config.isUnreadable(), DoctorReport.checkSettings().status.isFail], [false, false],
+                     "settings: no file is not an unreadable one")
+            let broken = Data("{\"recordings_dir\": \"/Volumes/NAS/Meetings\", \"on_stop\": \"hook-\(UUID())\"".utf8)
+            try broken.write(to: url)
+            c.expect(Config.isUnreadable(), true, "settings: a file that doesn't parse is unreadable")
+            var refused: [String] = []
+            let writes: [() throws -> Void] = [{ try Config.set("theme", to: "teal") }, { try Config.remove("on_stop") }]
+            for write in writes {
+                do { try write() } catch is Config.Unreadable { refused.append("refused") } catch { refused.append("\(error)") }
+            }
+            c.expect(refused, ["refused", "refused"], "settings: set and remove refuse rather than write a new file over it")
+            c.expect(try Data(contentsOf: url), broken, "settings: the file is as it was")
+            _ = Config.load()
+            let kept = SetAside.kept(url, "broken")
+            c.expect(kept.count, 1, "settings: a copy is kept beside it, once however often it is read")
+            c.expect(kept.first.flatMap { try? Data(contentsOf: $0) }, broken, "settings: byte for byte")
+            let mode = kept.first.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.posixPermissions] }
+            c.expect((mode as? NSNumber)?.intValue, 0o600, "settings: owner-only, as it may hold a token")
+            let doctor = DoctorReport.checkSettings()
+            c.expect(doctor.status.isFail, true, "settings: doctor fails")
+            print("    doctor: \(doctor.status.text)  → \(doctor.remediation ?? "")")
+            c.expect(SettingSave.failed.contains("can’t read its settings file"), true,
+                     "settings: Settings says why nothing saves")
+            let menu = MainActor.assumeIsolated { MenuBarController.sentence(for: Config.Unreadable(), writing: dir) }
+            c.expect(menu.contains("Fix the file"), true, "settings: and so does the menu")
+
+            try Data("{\"theme\": \"amber\"}".utf8).write(to: url)
+            try Config.set("auto_stop", to: false)
+            c.expect([Config.isUnreadable(), DoctorReport.checkSettings().status.isFail, Config.theme() == "amber"],
+                     [false, false, true], "settings: mended, it reads and saves again, keeping what was in it")
         }
     }
 
