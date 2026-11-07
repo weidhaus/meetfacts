@@ -232,7 +232,7 @@ struct NotifyCommand: ParsableCommand {
 struct SummarizeCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "summarize",
-        abstract: "Summarize a session's transcript on this machine."
+        abstract: "Summarize a session's transcript with Apple's on-device model or your chosen oMLX model."
     )
 
     @Argument(help: "Session folder. Defaults to the most recent.")
