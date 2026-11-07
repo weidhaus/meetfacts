@@ -174,6 +174,8 @@ extension SelfTest {
         c.expect(reads.count, 2, "licence cache: a licence or trial written is read at the next ask")
         _ = cache.entitlement(now: t0.addingTimeInterval(210 + LicenceCache.lifetime))
         c.expect(reads.count, 3, "licence cache: and anything changed outside the app within \(Int(LicenceCache.lifetime)) s")
+        _ = cache.entitlement(now: t0)
+        c.expect(reads.count, 4, "licence cache: a clock set back reads again, rather than never")
     }
 
     /// The look moved off the main thread and after the Pro check, and the

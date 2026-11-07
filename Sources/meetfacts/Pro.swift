@@ -95,7 +95,10 @@ final class LicenceCache: Sendable {
 
     func stored(now: Date = Date()) -> Stored {
         let (cached, generation) = state.withLock { state in
-            (now.timeIntervalSince(state.readAt) < Self.lifetime ? state.stored : nil, state.generation)
+            // A clock set back makes the age negative, which would keep
+            // the entry for ever: that is expired too.
+            ((0..<Self.lifetime).contains(now.timeIntervalSince(state.readAt)) ? state.stored : nil,
+             state.generation)
         }
         if let cached { return cached }
         let fresh = read()
