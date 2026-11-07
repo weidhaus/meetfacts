@@ -115,8 +115,10 @@ extension SelfTest {
     private func comeback(_ c: Checks) {
         let agent = Updater.comeback(agent: true, after: 2, uid: 501, pid: 77, bundle: "/Applications/Meetfacts.app",
                                      build: "24")
-        c.expect(agent[2], "/bin/sleep 2; /bin/launchctl kickstart gui/501/com.meetfacts.Meetfacts; "
-                 + "/bin/launchctl remove com.meetfacts.Meetfacts.relaunch", "with the agent: a kickstart, as before")
+        c.expect(agent[2].hasPrefix("/bin/sleep 2; ") && agent[2].contains("/bin/launchctl kickstart gui/501/com.meetfacts.Meetfacts; }")
+                 && !agent[2].contains("open -g"), true, "with the agent: a kickstart, once the install is done")
+        c.expect(agent[2].contains("/usr/bin/pgrep -x Autoupdate >/dev/null") && agent[2].contains(#"[ "$gone" -ge 2 ] && break"#),
+                 true, "done means Sparkle's installer is gone (seen twice), so a refused install is back in seconds, not a minute")
         let odd = "/Users/x/My \"Apps\"; rm -rf ~/Meetfacts.app"
         let open = Updater.comeback(agent: false, after: 60, uid: 501, pid: 77, bundle: odd, build: "24; reboot")
         c.expect(Array(open.suffix(4)), ["sh", "77", odd, "24; reboot"],
@@ -125,7 +127,7 @@ extension SelfTest {
                  "never part of the script")
         c.expect(open[2].contains(#"/usr/bin/open -g "$2""#), true, "it opens the bundle with Launch Services")
         c.expect(open[2].contains(#"[ "$i" -lt 30 ]"#), true, "after waiting 30 s at most for this copy to go")
-        c.expect(open[2].contains(#"/bin/kill -0 "$1" 2>/dev/null || { while"#), true,
+        c.expect(open[2].contains(#"/bin/kill -0 "$1" 2>/dev/null || { /bin/sleep 3; gone=0; while"#), true,
                  "and opens nothing if it never went: a quit refused must not reopen after a quit meant")
         c.expect(open[2].contains(#"[ "$i" -lt 60 ]"#)
                  && open[2].contains(#"plutil -extract CFBundleVersion raw -o - "$2/Contents/Info.plist" 2>/dev/null) || v=;"#)
