@@ -42,6 +42,12 @@ final class MenuBarController: NSObject {
     /// anything to say.
     private let notificationsItem: NSMenuItem
     private let updateItem: NSMenuItem
+    /// The welcome window was closed before its end (`OnboardingWindow.isNeeded`).
+    private let setupItem = NSMenuItem(
+        title: "Finish Setting Up Meetfacts…", action: #selector(MenuBarController.setupClicked), keyEquivalent: "")
+    /// Finish Setting Up Meetfacts…: the welcome window again, where it was
+    /// left. Set by the app; nil keeps the item hidden.
+    var onFinishSetup: (() -> Void)?
     /// Every active problem, one row each, straight under the state line:
     /// what is wrong as the title, what to do as the subtitle, and clicking
     /// it opens the fix (`open(link:)`). A failing startup check used to exit
@@ -147,6 +153,10 @@ final class MenuBarController: NSObject {
         // Problem rows go in here, at the top of this section (`setProblems`).
         alertsSeparator.isHidden = true
         menu.addItem(alertsSeparator)
+
+        setupItem.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
+        setupItem.isHidden = true
+        menu.addItem(setupItem)
 
         notificationsItem = NSMenuItem(
             title: "Notifications are off",
@@ -260,7 +270,7 @@ final class MenuBarController: NSObject {
 
         for item in [
             toggleItem, calendarItem, notificationsItem, retryItem, keepRecordingItem, updateItem, sessions, settings,
-            quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove, licenceHint,
+            quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove, licenceHint, setupItem,
         ] {
             item.target = self
         }
@@ -552,6 +562,7 @@ final class MenuBarController: NSObject {
     /// The alerts' section shows while any of its rows does.
     private func showAlertsSection() {
         alertsSeparator.isHidden = problemItems.isEmpty && notificationsItem.isHidden && licenceHint.isHidden
+            && setupItem.isHidden
     }
 
     /// Visible titles of every section, in `menu` or any submenu, whose
@@ -609,6 +620,14 @@ final class MenuBarController: NSObject {
     func setUpdateAvailable(_ version: String) {
         updateItem.title = "Update to Meetfacts \(version)…"
         updateItem.isHidden = false
+    }
+
+    @objc private func setupClicked() { onFinishSetup?() }
+
+    /// Shown while the welcome window is unfinished and not on screen.
+    private func refreshSetupItem() {
+        setupItem.isHidden = onFinishSetup == nil || OnboardingWindow.shared.isOpen || !OnboardingWindow.isNeeded
+        showAlertsSection()
     }
 
     @objc private func enableCalendarClicked() {
@@ -719,6 +738,7 @@ extension MenuBarController: NSMenuDelegate {
         }
         guard menu === self.menu else { return }
         onMenuOpen?()
+        refreshSetupItem()
         startLiveMeter()
         rebuildAudioMenus()
         refreshVoiceNotes()

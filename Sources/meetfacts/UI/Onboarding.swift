@@ -6,14 +6,35 @@ import SwiftUI
 /// audio, speech models, notifications, and a Sound Check to finish. Each
 /// Continue does that screen's one thing — the system prompt, the download,
 /// the test — and then moves on.
-/// Shown once, at the first launch that finds the speech model missing;
-/// after that the menu's "Speech models not installed" item and Settings ›
-/// Models are the way back.
+/// Shown at the first launch that finds the speech model missing, and
+/// closed before its end, again — where it was left — at the next launch and
+/// from Finish Setting Up Meetfacts… in the menu. Only its last button
+/// finishes it.
 struct OnboardingView: View {
-    enum Page: Int, CaseIterable { case welcome, microphone, systemAudio, models, notifications, tryIt }
+    enum Page: Int, CaseIterable {
+        case welcome, microphone, systemAudio, models, notifications, tryIt
+
+        /// What the config keeps for a window left unfinished: a name, which
+        /// survives pages being added or moved in a later version.
+        var key: String { String(describing: self) }
+
+        static func named(_ key: String?) -> Page? { allCases.first { $0.key == key } }
+    }
 
     @State var page: Page = .welcome
     var onDone: () -> Void
+    /// Told each page as it opens, so a window closed before its end opens
+    /// there again (`OnboardingWindow.reached`).
+    var onPage: (Page) -> Void = { _ in }
+    /// The trial's days left, for the welcome; nil once it is not running.
+    var trialDaysLeft: Int?
+    /// Pro is on: the last page offers summaries.
+    var showsSummaries = false
+    /// The last page offers to open Meetfacts at login
+    /// (`OnboardingWindow.offersLogin`).
+    var offersLogin = false
+    /// Where recordings are saved, as the last page says it.
+    var recordingsFolder = (Config.resolveRoot(cliOverride: nil).path as NSString).abbreviatingWithTildeInPath
 
     private var installer: ModelInstaller { .shared }
     @State private var asking = false
@@ -24,6 +45,8 @@ struct OnboardingView: View {
     @State private var summaryFailure: SettingFailure?
     /// The closing Sound Check: owned here so it stops when the window does.
     @State private var check = OnboardingSoundCheck()
+    /// The last page's "Open Meetfacts when you log in", applied by `finish`.
+    @State private var openAtLogin = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// VoiceOver on the new page's title once it slides in: the button it
     /// was on stays put, and would otherwise be all it said.
@@ -41,11 +64,13 @@ struct OnboardingView: View {
         }
         .padding(.horizontal, Studio.Space.xxl)
         .padding(.bottom, Studio.Space.xl)
-        // Tall enough for the last page with its verdict and the summaries
-        // choice, so nothing there is squeezed.
-        .frame(width: 560, height: 580)
+        // Tall enough for the last page with its verdict, the summaries
+        // choice and open at login, so nothing there is squeezed.
+        .frame(width: 560, height: 640)
         .background(Studio.canvas)
         .onDisappear { check.stop() }
+        .onAppear { onPage(page) }
+        .onChange(of: page) { _, new in onPage(new) }
         // A finished download moves on by itself.
         .onChange(of: modelsInstalled) { _, installed in
             if installed, page == .models { advance() }
@@ -66,7 +91,8 @@ struct OnboardingView: View {
             screen(
                 Image(decorative: BrandMark.icon(256), scale: 2).resizable().frame(width: 96, height: 96),
                 "Welcome to Meetfacts",
-                "Keep the conversation. Meetfacts records your meetings and turns them into searchable transcripts on your Mac.")
+                "Keep the conversation. Meetfacts records your meetings and turns them into searchable transcripts on your Mac."
+                    + (Self.trialLine(trialDaysLeft).map { " " + $0 } ?? ""))
         case .microphone:
             screen(
                 symbol("mic.fill"),
@@ -133,9 +159,10 @@ struct OnboardingView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 400)
             }
-            if LicenceStore.allowsPro { summariesChoice }
+            if showsSummaries { summariesChoice }
             VStack(spacing: Studio.Space.xs) {
                 Text("To record, click the M in the menu bar and choose Start Recording. Your recordings, transcripts and summaries are under Open Meetfacts… in the same menu.")
+                Text("Recordings are saved in \(recordingsFolder) on this Mac. Settings › General changes the folder.")
                 Text("Recordings stop on their own once a meeting seems over. Consent before each one can be turned on in Settings › Meetings.")
             }
             .font(.system(size: 12))
@@ -143,7 +170,21 @@ struct OnboardingView: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 420)
+            if offersLogin {
+                Toggle("Open Meetfacts when you log in", isOn: $openAtLogin)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Studio.textPrimary)
+            }
         }
+    }
+
+    /// The welcome's word on the trial, while it runs. Pure.
+    nonisolated static func trialLine(_ daysLeft: Int?) -> String? {
+        guard let daysLeft, daysLeft > 0 else { return nil }
+        return daysLeft >= Trial.days
+            ? "Pro features are free for \(Trial.days) days."
+            : "Pro features are free for \(daysLeft) more \(daysLeft == 1 ? "day" : "days")."
     }
 
     /// The trial's main work, offered where it starts rather than left in
@@ -300,6 +341,13 @@ struct OnboardingView: View {
 
     private func finish() {
         check.stop()
+        if offersLogin, openAtLogin {
+            do {
+                try LoginItem.set(enabled: true)
+            } catch {
+                FileHandle.standardError.write(Data("open at login was not set up: \(error.localizedDescription)\n".utf8))
+            }
+        }
         onDone()
     }
 
@@ -626,17 +674,39 @@ final class OnboardingWindow {
 
     var isOpen: Bool { window?.isVisible ?? false }
 
-    /// Once per install: marked as seen the moment it opens, so quitting
-    /// halfway does not bring it back on every launch.
+    /// The config key for the page an unfinished window was left on.
+    nonisolated static let stepKey = "onboarding_step"
+
+    /// The page it was last on, while it is unfinished.
+    static var reached: OnboardingView.Page? {
+        OnboardingView.Page.named(Config.load()?[stepKey] as? String)
+    }
+
+    /// Never finished, and the speech model is missing — or it was begun and
+    /// left before its end (`reached`). An install that works and never saw
+    /// this window is left alone after an update.
+    static var isNeeded: Bool {
+        guard !Config.onboarded() else { return false }
+        return reached != nil || (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) == nil
+    }
+
+    /// The last page offers to open at login: not set up already, an app
+    /// bundle, and not one running from its disk image (`AppLocation`).
+    static var offersLogin: Bool {
+        !LoginItem.isEnabled && !AppLocation.isTemporary && Bundle.main.bundlePath.hasSuffix(".app")
+    }
+
     func showIfNeeded() {
-        guard !Config.onboarded(),
-              (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) == nil
-        else { return }
-        try? Config.set("onboarded", to: true)
+        guard Self.isNeeded else { return }
         show()
     }
 
+    /// Open, where it was left. Done finishes it; closed, it is still needed.
     func show() {
+        if let window, window.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            return window.makeKeyAndOrderFront(nil)
+        }
         let window = self.window ?? NSWindow(
             contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered, defer: false)
@@ -644,9 +714,19 @@ final class OnboardingWindow {
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
+        let entitlement = LicenceCache.shared.entitlement()
+        let view = OnboardingView(
+            page: Self.reached ?? .welcome,
+            onDone: { [weak window] in
+                try? Config.set("onboarded", to: true)
+                try? Config.remove(Self.stepKey)
+                window?.close()
+            },
+            onPage: { try? Config.set(Self.stepKey, to: $0.key) },
+            trialDaysLeft: { if case .trial(let left) = entitlement { return left } else { return nil } }(),
+            showsSummaries: entitlement.allowsPro, offersLogin: Self.offersLogin)
         let host = NSHostingView(
-            rootView: OnboardingView { [weak window] in window?.close() }
-                .preferredColorScheme(AppearanceMode.named(Config.appearanceMode()).colorScheme))
+            rootView: view.preferredColorScheme(AppearanceMode.named(Config.appearanceMode()).colorScheme))
         window.contentView = host
         window.setContentSize(host.fittingSize)
         window.center()

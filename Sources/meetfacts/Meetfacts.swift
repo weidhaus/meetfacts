@@ -815,6 +815,7 @@ final class AppController {
         } else {
             OnboardingWindow.shared.showIfNeeded()
         }
+        menuBar.onFinishSetup = { OnboardingWindow.shared.show() }
         refreshProblem()
         watchSpeechDownload()
 
@@ -919,9 +920,9 @@ final class AppController {
 
     /// The welcome window will open at this launch, and ask about
     /// notifications itself, in context (`Notifications.ask`). The same test
-    /// `OnboardingWindow.showIfNeeded` makes, read before it marks itself seen.
+    /// `OnboardingWindow.showIfNeeded` makes.
     static func onboardingPending() -> Bool {
-        !Config.onboarded() && (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) == nil
+        OnboardingWindow.isNeeded
     }
 
     /// The welcome window is open. Onboarding.swift keeps its window private,
