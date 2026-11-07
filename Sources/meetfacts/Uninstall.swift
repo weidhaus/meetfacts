@@ -11,7 +11,8 @@ import AppKit
 /// settings and the preferences, which say where the recordings are — only
 /// "onboarded" is taken out, so a reinstall gets the welcome and the model
 /// download again. A copy of a settings file it couldn't read
-/// (`config.json.broken-…`) goes: it may hold a token. Never touched:
+/// (`config.json.broken-…`) goes: nothing reads it, and it is still a
+/// settings file. Never touched:
 /// FluidAudio's folder and the Hub's ~/Documents/huggingface, which HoldFn
 /// shares, and anything in Downloads.
 ///

@@ -406,9 +406,9 @@ extension SelfTest {
         for (actual, expected, label) in steps { c.expect(actual, expected, label) }
     }
 
-    /// The round's seams: warnings push as warnings, a lobby's end is not
-    /// news, a recording sleep ended offers the next, a session in an old
-    /// folder opens in Finder, and every Start/Stop is the menu's button.
+    /// The round's seams: a lobby's end is not news, a recording sleep
+    /// ended offers the next, a session in an old folder opens in Finder,
+    /// and every Start/Stop is the menu's button.
     private func seams(_ c: Checks) {
         let steps: [(String, String, String)] = MainActor.assumeIsolated {
             var out: [(String, String, String)] = []
@@ -424,8 +424,6 @@ extension SelfTest {
                                ("doctor.microphone", "Meetfacts can’t use the microphone")] {
                 health.report(id, text)
             }
-            note(alerts.map(\.urgent), [false, true, false, true],
-                 "urgent: only what loses the meeting; a lobby's “no sound yet” and a disk filling up push as warnings")
             clock.addTimeInterval(120)
             alerts = []
             AppController.otherSideHeard(health)
@@ -512,7 +510,6 @@ extension SelfTest {
         tick(60)
         health.clear(mic, resolved: back)
         note(alerts.last?.title, "Meetfacts — \(back)", "policy: active 60 s and announced, resolved is said")
-        note(alerts.last?.urgent, false, "policy: and is not urgent")
 
         tick(4 * 60)
         health.report(mic, jabra)
@@ -582,7 +579,7 @@ extension SelfTest {
     /// "You are not being recorded" first; within a severity, oldest first.
     @MainActor
     private func problemOrder(_ note: (Any?, Any?, String) -> Void) {
-        let health = Health { _, _, _ in }
+        let health = Health { _, _ in }
         health.report("disk.space", "Only 1.2 GB of disk space left")
         health.report("doctor.transcription", "The speech model isn’t installed")
         health.report("rec.mic.stopped", "Jabra stopped sending audio")
