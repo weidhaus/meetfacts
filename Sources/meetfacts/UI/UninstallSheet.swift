@@ -4,8 +4,9 @@ import SwiftUI
 /// takes, what stays — recordings first — and, should the app not go to the
 /// Trash, what to do instead.
 struct UninstallSheet: View {
-    /// `Uninstall.present`, worked out as the sheet opened.
-    let rows: [(title: String, bytes: Int64)]
+    /// `Uninstall.present`, worked out after the sheet opened; nil while it
+    /// is, when the sheet says Measuring… and Uninstall waits.
+    let rows: [(title: String, bytes: Int64)]?
     /// `Uninstall.kept`, recordings first, given whether the licence stays.
     let kept: (_ licence: Bool) -> [String]
     /// A licence is stored: the sheet offers to free this Mac's activation.
@@ -94,7 +95,7 @@ struct UninstallSheet: View {
                             }
                         }
                     }
-                    .disabled(working || recording)
+                    .disabled(working || recording || rows == nil)
                 }
             }
             .padding(.top, Studio.Space.xs)
@@ -114,13 +115,24 @@ struct UninstallSheet: View {
     /// What goes, with its size; the licence too, without one, when its
     /// activation is to be freed.
     private var lines: [(title: String, size: String?)] {
-        rows.map { ($0.title, ByteCountFormatter.string(fromByteCount: $0.bytes, countStyle: .file)) }
+        (rows ?? []).map { ($0.title, ByteCountFormatter.string(fromByteCount: $0.bytes, countStyle: .file)) }
             + (hasLicence && freeActivation ? [("Your licence, and this Mac’s activation", nil)] : [])
     }
 
     private var table: some View {
         let lines = lines
         return VStack(spacing: 0) {
+            if rows == nil {
+                HStack {
+                    Text("Measuring…")
+                        .foregroundStyle(Studio.textSecondary)
+                    Spacer(minLength: Studio.Space.m)
+                    ProgressView().controlSize(.small)
+                }
+                .font(.system(size: 13))
+                .padding(.vertical, 6)
+                if !lines.isEmpty { Divider().overlay(Studio.lineSubtle) }
+            }
             ForEach(lines.indices, id: \.self) { i in
                 HStack {
                     Text(lines[i].title)

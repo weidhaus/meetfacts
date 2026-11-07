@@ -217,7 +217,8 @@ private struct GeneralSettings: View {
     @State private var failure: SettingFailure?
     /// Uninstall Meetfacts…'s confirmation, while it is up.
     @State private var uninstall: Uninstall.Plan?
-    @State private var uninstallRows: [(title: String, bytes: Int64)] = []
+    /// What goes, measured off the main thread; nil while it is.
+    @State private var uninstallRows: [(title: String, bytes: Int64)]?
     @State private var hasLicence = false
 
     var body: some View {
@@ -329,9 +330,14 @@ private struct GeneralSettings: View {
             ) {
                 Button("Uninstall Meetfacts…") {
                     let plan = Uninstall.live()
-                    uninstallRows = Uninstall.present(plan, fileManager: .default)
+                    uninstallRows = nil
                     hasLicence = LicenceStore.record() != nil
                     uninstall = plan
+                    // Gigabytes of models, walked file by file.
+                    Task {
+                        let rows = await Task.detached { Uninstall.present(plan, fileManager: FileManager()) }.value
+                        if uninstall == plan { uninstallRows = rows }
+                    }
                 }
             }
         }
