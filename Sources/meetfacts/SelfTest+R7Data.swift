@@ -282,11 +282,17 @@ extension SelfTest {
             func voices(_ names: [String]) -> Data {
                 try! JSONEncoder().encode(names.map { SpeakerRegistry.Profile(name: $0, embedding: [0.5, 0.5]) })
             }
-            func retired(legacy old: Data, current new: Data?) throws -> Bool {
+            /// `newer`: the new file was saved after the legacy one (an edit
+            /// since the copy) or before it.
+            func retired(legacy old: Data, current new: Data?, newer: Bool = false) throws -> Bool {
                 try old.write(to: legacy)
                 if let new {
                     try fm.createDirectory(at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try new.write(to: current)
+                    let now = Date()
+                    try fm.setAttributes([.modificationDate: now], ofItemAtPath: legacy.path)
+                    try fm.setAttributes([.modificationDate: now.addingTimeInterval(newer ? 60 : -60)],
+                                         ofItemAtPath: current.path)
                 } else {
                     try? fm.removeItem(at: current)
                 }
@@ -298,7 +304,11 @@ extension SelfTest {
                      "legacy: copied forward, and removed once the copy reads with every voice")
             c.expect(SpeakerRegistry.profiles(at: current)?.count, 2, "legacy: the voices are in the new file")
             c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"])), false,
-                     "legacy: kept while the new file has fewer voices")
+                     "legacy: kept while the new file has fewer voices and no edit since")
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"]), newer: true), true,
+                     "legacy: removed when the new file was edited since: a voice forgotten stays forgotten")
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices([]), newer: true), false,
+                     "legacy: kept when the new file is empty")
             c.expect(try retired(legacy: voices(["Ada"]), current: Data("[{".utf8)), false,
                      "legacy: kept while the new file can't be read")
             c.expect(try retired(legacy: Data("[{".utf8), current: voices(["Ada"])), false,

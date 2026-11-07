@@ -72,14 +72,24 @@ struct SpeakerRegistry {
     }
 
     /// Delete the legacy copy once `current` reads and holds at least as
-    /// many voices. Left behind, it brought a forgotten voice back the
-    /// moment the new registry went (`init` copies it forward again) — and
-    /// a voice print is biometric data someone asked to be rid of. Kept
-    /// while either file can't be read, or the new one has fewer voices.
+    /// many voices — or has voices and was saved after the legacy copy, so
+    /// fewer means voices forgotten (or merged) since the copy was made. Left
+    /// behind, it brought a forgotten voice back the moment the new registry
+    /// went (`init` copies it forward again) — and a voice print is biometric
+    /// data someone asked to be rid of. Kept while either file can't be read,
+    /// or the new one is empty and was never edited.
     @discardableResult
     static func retireLegacy(_ legacy: URL, current: URL) -> Bool {
-        guard let old = profiles(at: legacy), let new = profiles(at: current), new.count >= old.count else { return false }
+        guard let old = profiles(at: legacy), let new = profiles(at: current) else { return false }
+        let edited = !new.isEmpty && (modified(current) ?? .distantPast) > (modified(legacy) ?? .distantFuture)
+        guard new.count >= old.count || edited else { return false }
         return (try? FileManager.default.removeItem(at: legacy)) != nil
+    }
+
+    /// From the file system each time: `URL.resourceValues` caches on the
+    /// URL, and a stale date would decide whether voice prints are deleted.
+    private static func modified(_ url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
     /// Copy the registry forward from an older location, once.
@@ -168,6 +178,12 @@ struct SpeakerRegistry {
     mutating func forget(_ name: String) throws {
         profiles.removeAll { $0.name == name }
         try save()
+        // Forgetting is the owner asking for a voice print to be gone, and the
+        // legacy copy still holds it: it goes too, once the saved one reads.
+        // Never under an override (`migrationSource`), so never in a selftest.
+        if let legacy = Self.migrationSource(), Self.profiles(at: Self.url) != nil {
+            try? FileManager.default.removeItem(at: legacy)
+        }
     }
 
     /// A file that could not be read when this loaded — or still can't —

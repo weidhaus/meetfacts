@@ -1167,6 +1167,10 @@ final class AppController {
             return ("Recordings can’t be saved",
                     "Meetfacts can’t write to \(place). Make it writable, or choose another folder in Settings › General.")
         case ("transcription", nil): return ("The speech model is ready", nil)
+        case ("settings file", nil): return ("Meetfacts can read its settings again", nil)
+        case ("settings file", let d?): return ("Meetfacts can’t read its settings", d)
+        case ("voice profile file", nil): return ("Voice profiles can be read again", nil)
+        case ("voice profile file", let d?): return ("Voice profiles can’t be read", d)
         case (let name, nil): return ("\(name.prefix(1).uppercased() + name.dropFirst()) is OK again", nil)
         case (let name, let detail?): return ("\(name.prefix(1).uppercased() + name.dropFirst()) isn’t working", detail)
         }
@@ -1183,7 +1187,8 @@ final class AppController {
         let folder = Config.path.deletingLastPathComponent()
         health.report(
             "settings.save", "Your \(what) choice wasn’t saved",
-            detail: "Meetfacts can’t write its settings in \((folder.path as NSString).abbreviatingWithTildeInPath).",
+            detail: (error as? Config.Unreadable)?.description
+                ?? "Meetfacts can’t write its settings in \((folder.path as NSString).abbreviatingWithTildeInPath).",
             settingsURL: folder.absoluteString)
     }
 
