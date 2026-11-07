@@ -47,6 +47,8 @@ final class MicRecorder: @unchecked Sendable {
     private var _lastBufferUptime: TimeInterval?
     private var _writeError: String?
     private var _padPending = false
+    /// The pending pad is a resume's: not counted in `paddedSeconds`.
+    private var _padAfterPause = false
     private var _padded: TimeInterval = 0
     /// Frames handed to the track, written and padded: what a pad counts
     /// from (`padSilence`), as `AVAudioFile.length` lags behind it.
@@ -134,7 +136,9 @@ final class MicRecorder: @unchecked Sendable {
     private var failedRestarts = 0
     private var configObserver: NSObjectProtocol?
 
-    /// Total silence written into gaps, for the after-meeting check.
+    /// Total silence written into gaps, for the after-meeting check. A
+    /// resume's start-up is none of it: the microphone was opening, not
+    /// failing, and a Bluetooth headset's took up to 48 s.
     var paddedSeconds: TimeInterval {
         lock.lock(); defer { lock.unlock() }; return _padded
     }
@@ -150,8 +154,9 @@ final class MicRecorder: @unchecked Sendable {
     /// silence too instead of quietly shifting everything after it earlier.
     private func padIfPending(_ file: AVAudioFile) {
         lock.lock()
-        let pending = _padPending
+        let pending = _padPending, counted = !_padAfterPause
         _padPending = false
+        _padAfterPause = false
         let started = _firstBufferUptime, written = _written
         lock.unlock()
         guard pending, let started else { return }
@@ -159,7 +164,7 @@ final class MicRecorder: @unchecked Sendable {
             let frames = try Self.padSilence(file, to: Self.uptime - started, written: written)
             lock.lock()
             _written += frames
-            _padded += Double(frames) / file.processingFormat.sampleRate
+            if counted { _padded += Double(frames) / file.processingFormat.sampleRate }
             lock.unlock()
         } catch {
             FileHandle.standardError.write(Data("mic gap padding failed: \(error)\n".utf8))
@@ -302,6 +307,7 @@ final class MicRecorder: @unchecked Sendable {
         lock.lock()
         _firstBufferUptime = _firstBufferUptime.map { $0 + gap }
         _padPending = true
+        _padAfterPause = true
         lock.unlock()
         do {
             try attach(voiceProcessing: false)
@@ -339,8 +345,10 @@ final class MicRecorder: @unchecked Sendable {
         defer { didRestart?() }
         // Silence for the time nothing was captured, so what is said after the
         // restart still lines up with the system track; see `padIfPending`.
+        // Counted, a resume's start-up and all: the microphone failed.
         lock.lock()
         _padPending = true
+        _padAfterPause = false
         lock.unlock()
         do {
             try attach(voiceProcessing: false)
