@@ -49,6 +49,7 @@ extension SelfTest {
         licenceCache(c)
         meetingWatch(c)
         launchedByAgent(c)
+        menuSections(c)
         freeSpace(c)
         speakerOverride(c)
         scratchDefaults(c)
@@ -195,6 +196,64 @@ extension SelfTest {
         ]
         c.expect(cases.map(Updater.launchedByAgent), [true, false, false, false, false],
                  "launch: only the agent's own job skips asking launchctl; Finder, Sparkle's relaunch and a terminal ask")
+    }
+
+    /// No section of the menu mixes rows with and without an image, in any
+    /// state: macOS 26 indents a whole section's titles once one row has
+    /// one, which left the state line and its neighbours over an empty
+    /// column whenever a problem showed.
+    private func menuSections(_ c: Checks) {
+        let mixed: [String] = MainActor.assumeIsolated {
+            let bar = MenuBarController(statusBar: nil)
+            let now = Date()
+            let problems = [
+                Health.Problem(
+                    id: "doctor.microphone", text: "Meetfacts can’t use the microphone", detail: "Allow it.",
+                    settingsURL: AppLink.microphone, raisedAt: now),
+                Health.Problem(id: "disk.space", text: "Only 1.2 GB of disk space left", raisedAt: now),
+            ]
+            var found: [String] = []
+            for recording in [false, true] {
+                bar.update(recording: recording, elapsed: recording ? "12:00" : nil, title: "Standup")
+                for countdown in [nil, 30] {
+                    bar.setAutoStop(countdown)
+                    for transcription in [nil, "Transcribing Standup…", "Transcription failed"] {
+                        bar.updateTranscription(
+                            transcription, transcribing: transcription?.hasPrefix("Transcribing") == true,
+                            canRetry: transcription == "Transcription failed")
+                        for shown in [[], Array(problems.prefix(1)), problems] {
+                            bar.setProblems(shown)
+                            for off in [false, true] {
+                                bar.showNotificationsOff(off, neverAnswered: false)
+                                for hint in [nil, "Trial ends in 2 days", "Offline for 25 days"] {
+                                    bar.showLicenceHint(hint, trial: hint?.hasPrefix("Trial") == true)
+                                    found += MenuBarController.mixedSections(in: bar.menu).map {
+                                        "recording \(recording), \(shown.count) problems: \($0)"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            bar.setUpdateAvailable("9.9")
+            found += MenuBarController.mixedSections(in: bar.menu).map { "update: \($0)" }
+            let mics = NSMenu()
+            bar.fillMicMenu(mics, mics: [], configured: "unplugged")
+            found += MenuBarController.mixedSections(in: mics).map { "microphones: \($0)" }
+            return found
+        }
+        c.expect(mixed, [], "menu: every section's rows all have an image or none does, in every state")
+        let walked: [[String]] = MainActor.assumeIsolated {
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Idle", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "Microphone denied", action: nil, keyEquivalent: "").image =
+                MenuBarController.warningImage(.critical)
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Start Recording", action: nil, keyEquivalent: "")
+            return MenuBarController.mixedSections(in: menu)
+        }
+        c.expect(walked, [["Idle", "⚠ Microphone denied"]], "menu: and the walk finds the mix it looks for")
     }
 
     /// Free space is asked of the volume every five minutes, or at every
