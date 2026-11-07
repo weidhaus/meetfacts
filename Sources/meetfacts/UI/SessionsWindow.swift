@@ -685,6 +685,9 @@ final class SessionsModel {
     private(set) var speechModel: LocalModel?
     /// The library's Needs Attention filter.
     var attentionOnly = false
+    /// A recording runs or is starting, as the daemon last said: the empty
+    /// library's Start Recording waits for it.
+    var recording = false
     /// Transcript and summary text size (View › Bigger, Smaller, Actual
     /// Size), remembered between launches.
     var readingSize = ReadingSize.stored() {
@@ -1248,16 +1251,24 @@ private struct DetailColumn: View {
     /// No recordings yet. Where the app can record, the way to start is
     /// right here (⌘R, Controls › Start Recording); `meetfacts sessions`
     /// cannot, and points at the menu bar instead.
+    ///
+    /// Start only, never the menu's toggle: while the first press waits on
+    /// the microphone prompt or a slow headset the list is still empty, and
+    /// a second press must not stop the meeting as it starts. Greyed out
+    /// until the start has gone one way or the other.
     @ViewBuilder
     private var emptyLibrary: some View {
-        if let record = SessionsWindowController.shared.onToggleRecording {
+        if SessionsWindowController.shared.onToggleRecording != nil {
             Empty(
                 title: "No Recordings", symbol: "waveform",
                 message: "Start one here, or from the M in the menu bar."
             ) {
-                Button("Start Recording", action: record)
-                    .buttonStyle(.borderedProminent)
-                    .help("Start Recording (⌘R)")
+                Button(model.recording ? "Starting…" : "Start Recording") {
+                    try? RecordingIntents.press(start: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.recording)
+                .help("Start Recording (⌘R)")
             }
         } else {
             Empty(

@@ -410,10 +410,13 @@ extension SelfTest {
                  "toggle: start when idle, stop when recording, and a Stop during a start kept until it runs")
             // An intent presses only through `toggling`, so Start never opens
             // a second recording and Stop during a start is kept, not lost.
+            // The empty library's Start Recording is the same Start: a second
+            // click while the mic prompt is up must not stop the meeting.
             note([(true, false), (true, true), (false, true), (false, false)]
                 .map { RecordingIntents.presses(start: $0.0, recordingOrStarting: $0.1) },
                  [true, false, true, false],
-                 "intents: Start presses only while idle, Stop only while recording or starting")
+                 "intents and the empty library: Start presses only while idle — never a Stop during a start — "
+                    + "Stop only while recording or starting")
             note([IntentsMetadata.objects(beside: "/Users/someone/meetfacts/.build/out/Products/Release/meetfacts")?.path,
                   IntentsMetadata.objects(beside: "/Applications/meetfacts.app/Contents/MacOS/meetfacts")?.path],
                  ["/Users/someone/meetfacts/.build/out/Intermediates.noindex/meetfacts.build/Release/meetfacts-p.build/"

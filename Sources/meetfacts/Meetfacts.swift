@@ -610,7 +610,7 @@ final class AppController {
     private var trialEndsAt: Date?
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
-    private var session: RecordingSession?
+    private var session: RecordingSession? { didSet { libraryRecording() } }
     /// Notices a meeting starting and nudges once, so a call is never
     /// discovered to have gone unrecorded only after it ends.
     private let meetingWatcher = MeetingWatcher()
@@ -619,7 +619,7 @@ final class AppController {
     private let consent = ConsentPanel()
     private var ticker: Timer?
     /// A start is in flight: not recording yet, and not idle either.
-    private var starting = false
+    private var starting = false { didSet { libraryRecording() } }
     /// Stop was pressed during that start: carried out once it is running,
     /// and dropped if it fails, there being nothing then to stop.
     private var stopOnceStarted = false
@@ -1152,6 +1152,12 @@ final class AppController {
         guard force else { return }
         beat(clean: true)
         exit(0)
+    }
+
+    /// The library's empty state offers Start Recording; it greys out for a
+    /// start in flight, and with it, the second press that would stop it.
+    private func libraryRecording() {
+        SessionsWindowController.shared.model.recording = session != nil || starting
     }
 
     private func toggle() {
