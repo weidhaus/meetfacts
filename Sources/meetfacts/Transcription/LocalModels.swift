@@ -193,6 +193,8 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
                 + "Nothing was installed or replaced."
         case .cannotDownload(_, .offline):
             return "this Mac is offline. Connect it to the internet, then try again."
+        case .cannotDownload(_, .noAnswer):
+            return "Hugging Face didn’t answer. Try again in a moment."
         case .cannotDownload(let model, .diskFull):
             return "there is not enough free space on this Mac for the \(model.title): they need about "
                 + "\(ByteCountFormatter.string(fromByteCount: DownloadTrouble.room(for: model), countStyle: .file)) "

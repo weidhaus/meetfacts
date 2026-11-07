@@ -208,6 +208,12 @@ extension SelfTest {
         }
         c.expect(DownloadTrouble.of(URLError(.notConnectedToInternet)), .offline, "offline is offline")
         c.expect(DownloadTrouble.of(URLError(.networkConnectionLost)), .offline, "so is a dropped connection")
+        c.expect(DownloadTrouble.of(URLError(.dataNotAllowed)), .offline, "and data not allowed")
+        for (code, name) in [(URLError.Code.timedOut, "a timeout"), (.cannotConnectToHost, "a refused connection"),
+                             (.cannotFindHost, "a name not found")] {
+            c.expect(DownloadTrouble.of(nested(URLError(code) as NSError)), .noAnswer,
+                     "\(name) is Hugging Face not answering, not this Mac offline: no route change will come for it")
+        }
         c.expect(DownloadTrouble.of(nested(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)))), .diskFull,
                  "a full disk, under whatever wraps it")
         c.expect(DownloadTrouble.of(CocoaError(.fileWriteOutOfSpace)), .diskFull, "as the file manager says it")
@@ -217,6 +223,8 @@ extension SelfTest {
         let offline = ModelInstaller.sentence(LocalModelProblem.cannotDownload(model, .offline))
         c.expect(offline, "This Mac is offline. Connect it to the internet, then try again.",
                  "offline in one plain sentence, not the transfer's words")
+        c.expect(ModelInstaller.sentence(LocalModelProblem.cannotDownload(model, .noAnswer)),
+                 "Hugging Face didn’t answer. Try again in a moment.", "no answer: said as that")
         let full = ModelInstaller.sentence(LocalModelProblem.cannotDownload(model, .diskFull))
         c.expect(full.hasPrefix("There is not enough free space on this Mac for the Parakeet") && full.contains("GB"),
                  true, "a full disk says how much room it needs")
@@ -234,6 +242,8 @@ extension SelfTest {
         c.expect(waits(cut, false, false), false, "one started in Settings is the person's to try again")
         c.expect(waits(LocalModelProblem.cannotDownload(model, .diskFull), true, false), false,
                  "a full disk is not fixed by the network")
+        c.expect(waits(LocalModelProblem.cannotDownload(model, .noAnswer), true, false), false,
+                 "nor a Hugging Face that did not answer, which no return online would retry")
         var network = NetworkReturn()
         c.expect([true, false, false, true, true].map { network.update(online: $0) }, [false, false, false, true, false],
                  "only a return from offline is news, not every change of route")
@@ -253,8 +263,8 @@ extension SelfTest {
                 return error
             }
         }()
-        c.expect(failed as? LocalModelProblem, .cannotDownload(.diarization, .offline),
-                 "a server that cannot be reached reads as offline")
+        c.expect(failed as? LocalModelProblem, .cannotDownload(.diarization, .noAnswer),
+                 "a server that cannot be reached, from a Mac that is online, is a server not answering")
     }
 
     // MARK: - Uninstall

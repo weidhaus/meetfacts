@@ -12,7 +12,7 @@
 - The welcome window offers to open Meetfacts when you log in, mentions the 30-day Pro trial and says where recordings are saved. Closed before the end, it opens where you left it, and the menu offers Finish Setting Up Meetfacts….
 - Opened straight from its disk image, Meetfacts asks to be moved to Applications first, and does not set itself to open at login from there.
 - Settings › General has Uninstall Meetfacts…. It lists what it removes and how much space that frees, and what stays: your recordings, settings, licence and trial always stay. It can also free this Mac’s licence activation.
-- A speech model download that fails says why in plain words — offline, not enough space, or a folder Meetfacts cannot write to — with Try Again. Meetfacts checks for space before it starts, and the welcome window’s download tries again by itself once the Mac is back online.
+- A speech model download that fails says why in plain words — offline, Hugging Face not answering, not enough space, or a folder Meetfacts cannot write to — with Try Again. Meetfacts checks for space before it starts, and the welcome window’s download tries again by itself once the Mac is back online.
 
 ### Licence and Pro
 

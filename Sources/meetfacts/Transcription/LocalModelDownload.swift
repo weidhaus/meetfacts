@@ -194,13 +194,19 @@ struct LocalModelDownload: Sendable {
     }
 }
 
-/// Why a download stopped, when it is one of the three that happen to people
+/// Why a download stopped, when it is one of the four that happen to people
 /// and that they can do something about. The transfer's own words reached
 /// the welcome window as they were: "…Hugging Face: Preprocessor.mlmodelc/
 /// coremldata.bin: The Internet connection appears to be offline.. Nothing
 /// was installed".
 enum DownloadTrouble: Equatable, Sendable {
-    case offline, diskFull, notAllowed
+    /// This Mac has no connection: the route goes, and comes back
+    /// (`DownloadRetry`).
+    case offline
+    /// The Mac is online and Hugging Face did not answer — down, slow, or its
+    /// name not found. No route changes, so nothing waits for one.
+    case noAnswer
+    case diskFull, notAllowed
 
     /// Read off the error and the errors under it; nil for anything else,
     /// which keeps its own words. Pure.
@@ -208,12 +214,13 @@ enum DownloadTrouble: Equatable, Sendable {
         for cause in causes(error) {
             switch (cause.domain, cause.code) {
             case (NSURLErrorDomain, NSURLErrorNotConnectedToInternet), (NSURLErrorDomain, NSURLErrorNetworkConnectionLost),
-                (NSURLErrorDomain, NSURLErrorTimedOut), (NSURLErrorDomain, NSURLErrorCannotFindHost),
-                (NSURLErrorDomain, NSURLErrorCannotConnectToHost), (NSURLErrorDomain, NSURLErrorDNSLookupFailed),
-                (NSURLErrorDomain, NSURLErrorDataNotAllowed), (NSURLErrorDomain, NSURLErrorInternationalRoamingOff),
+                (NSURLErrorDomain, NSURLErrorDataNotAllowed):
+                return .offline
+            case (NSURLErrorDomain, NSURLErrorTimedOut), (NSURLErrorDomain, NSURLErrorCannotConnectToHost),
+                (NSURLErrorDomain, NSURLErrorCannotFindHost), (NSURLErrorDomain, NSURLErrorDNSLookupFailed),
                 (NSPOSIXErrorDomain, Int(ENETDOWN)), (NSPOSIXErrorDomain, Int(ENETUNREACH)),
                 (NSPOSIXErrorDomain, Int(EHOSTUNREACH)):
-                return .offline
+                return .noAnswer
             case (NSCocoaErrorDomain, NSFileWriteOutOfSpaceError), (NSPOSIXErrorDomain, Int(ENOSPC)),
                 (NSPOSIXErrorDomain, Int(EDQUOT)):
                 return .diskFull
