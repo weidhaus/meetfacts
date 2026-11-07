@@ -313,7 +313,7 @@ struct SummarizeCommand: ParsableCommand {
 struct MeetingCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "meeting",
-        abstract: "Show what meetfacts can tell about the meeting happening now."
+        abstract: "Show what Meetfacts can tell about the meeting happening now."
     )
 
     @Flag(name: .long, help: "Grant calendar access and turn on calendar lookup.")
