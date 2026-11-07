@@ -28,18 +28,22 @@ extension SelfTest {
             "http://[::1]:8080/t", "http://10.1.2.3/t", "http://172.16.0.1/t", "http://172.31.255.255/t",
             "http://192.168.178.20/t", "http://100.64.0.1/t", "http://100.127.255.254/t", "http://nas/t",
             "http://NAS.local/t", "http://nas.local./t", "http://box.tail1234.ts.net/t", "http://[fd7a:115c:a1e0::1]/t",
-            "http://[fc00::1]/t", "http://[::ffff:192.168.1.2]/t", "http://2130706433/t",
+            "http://[fc00::1]/t", "http://[::ffff:192.168.1.2]/t", "http://010.0.0.1/t",
         ]
         let refused = [
             "http://ntfy.sh/alerts", "http://8.8.8.8/t", "http://172.32.0.1/t", "http://172.15.255.255/t",
             "http://100.128.0.1/t", "http://100.63.255.255/t", "http://192.169.0.1/t", "http://[2001:db8::1]/t",
             "http://[fe80::1]/t", "http://[::ffff:8.8.8.8]/t", "http://134744072/t", "http://ts.net/t",
             "http://nas.local.example.com/t", "http://nas%2Eexample%2Ecom/t", "ftp://nas/t",
+            "http://012.0.0.1/t", "http://10.0.0.1%20.example.com/t",
         ]
         c.expect(allowed.filter { !Push.allows(URL(string: $0)!) }, [],
                  "allowed: HTTPS, loopback (v4, v6), 10/8, 172.16/12, 192.168/16, 100.64/10, ULA, .local, .ts.net, one label")
         c.expect(refused.filter { Push.allows(URL(string: $0)!) }, [],
                  "refused: plain HTTP to a public name or address, however it is written")
+        let numbers = ["http://2130706433/t", "http://127.1/t", "http://0x7f000001/t", "http://0x0a000001/t"]
+        c.expect(numbers.filter { Push.allows(URL(string: $0)!) }, [],
+                 "refused: an address written as one number, in short or in hex, even one this Mac's")
         c.expect(Push.request(title: "t", body: "b", urgent: true, url: URL(string: "http://ntfy.sh/alerts")!, token: "tk")
                     == nil, true, "and no request is ever built for one")
         c.expect(Push.request(title: "t", body: "b", urgent: true, url: URL(string: "http://nas.local/alerts")!, token: nil)?
