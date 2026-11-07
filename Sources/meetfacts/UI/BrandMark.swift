@@ -160,10 +160,10 @@ extension BrandMark {
     /// Tile, mark and dot, each a top-to-bottom gradient: a soft top light, no bevel.
     struct Look: Sendable {
         var tile: (UInt32, UInt32), mark: (UInt32, UInt32), dot: (UInt32, UInt32)
-        /// The app icon: Chronato's graphite tile, white into satin silver, the amber dot.
-        static let dark = Look(tile: (0x30333A, 0x141518), mark: (0xFFFFFF, 0xD9DCE0), dot: (0xEBB06A, 0xD98E3A))
+        /// The app icon, in palette C ("Sister pair"): a warm dark tile, a cream mark, the amber dot. Flat.
+        static let dark = Look(tile: (0x2A2113, 0x2A2113), mark: (0xF3E6D2, 0xF3E6D2), dot: (0xFFB547, 0xFFB547))
         /// For print and light documents, never shipped as the icon: paper tile, graphite mark.
-        static let light = Look(tile: (0xFBFAF7, 0xE9E7E2), mark: (0x2C2F35, 0x1C1E22), dot: (0xEBB06A, 0xD98E3A))
+        static let light = Look(tile: (0xFBFAF7, 0xE9E7E2), mark: (0x2C2F35, 0x1C1E22), dot: (0xFFB547, 0xFFB547))
     }
 
     static func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {

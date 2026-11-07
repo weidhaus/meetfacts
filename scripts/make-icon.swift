@@ -27,12 +27,11 @@ let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor { BrandMark.color(hex, alpha) }
 
 enum Palette {
-    static let amber: UInt32 = 0xD98E3A        // the dot, flat; the bottom of its gradient on the tile
-    static let amberLight: UInt32 = 0xEBB06A   // top of the dot's soft light
-    static let studioAmber: UInt32 = 0xE6BA85  // the app's UI accent (Studio.Theme.amber), not the mark's
+    static let amber: UInt32 = 0xFFB547        // the dot, flat (palette C), and the app's dark-mode accent
+    static let studioAmber: UInt32 = 0xB85A00  // the app's light-mode accent fill (Studio.Theme.amber)
     static let graphite: UInt32 = 0x1E1F22     // one-colour mark on light
     static let silver: UInt32 = 0xC9CCD1       // one-colour mark on dark
-    static let markSilver: UInt32 = 0xD9DCE0   // bottom of the mark's gradient on the tile
+    static let mark: UInt32 = 0xF3E6D2         // the M on the tile
 }
 
 /// WCAG contrast ratio of two sRGB colours.
@@ -146,7 +145,7 @@ func logoSVG() -> String {
         @media (prefers-color-scheme: dark) { .m { fill: #C9CCD1 } }
       </style>
       <path class="m" d="\(svgPath(BrandMark.master.lines))"/>
-      \(svgDot(fill: "#D98E3A"))
+      \(svgDot(fill: "#FFB547"))
     </svg>
 
     """
@@ -235,7 +234,7 @@ func drawBoard() -> CGImage {
 
     // Hero: the default icon as the system masks it.
     BrandMark.drawIcon(ctx, in: CGRect(x: 60, y: 530, width: 480, height: 480))
-    text(ctx, "App icon · default: dark graphite tile", at: CGPoint(x: 100, y: 530), size: 14, weight: .medium)
+    text(ctx, "App icon · default: warm dark tile", at: CGPoint(x: 100, y: 530), size: 14, weight: .medium)
 
     // Sizes, real pixels; the 16 px one is the pixel-grid redraw.
     var x: CGFloat = 620
@@ -330,11 +329,11 @@ func drawBoard() -> CGImage {
     for (i, n) in notes.enumerated() { text(ctx, n, at: CGPoint(x: 290, y: 230 - CGFloat(i) * 20), size: 12) }
 
     // Colours, and the family's accent rule in numbers.
-    let swatches: [(String, UInt32, Bool)] = [("Dot top", Palette.amberLight, false), ("Dot", Palette.amber, false),
-                                              ("UI amber", Palette.studioAmber, false),
+    let swatches: [(String, UInt32, Bool)] = [("Dot", Palette.amber, false),
+                                              ("UI amber", Palette.studioAmber, true),
                                               ("Tile top", BrandMark.Look.dark.tile.0, true), ("Tile bottom", BrandMark.Look.dark.tile.1, true),
                                               ("Graphite", Palette.graphite, true), ("Silver", Palette.silver, false),
-                                              ("Mark", Palette.markSilver, false), ("Paper", BrandMark.Look.light.tile.0, false)]
+                                              ("Mark", Palette.mark, false), ("Paper", BrandMark.Look.light.tile.0, false)]
     x = 620
     for (name, hex, darkSwatch) in swatches {
         let r = CGRect(x: x, y: 60, width: 96, height: 150)
@@ -343,14 +342,14 @@ func drawBoard() -> CGImage {
         let c: UInt32 = darkSwatch ? 0xFFFFFF : ink
         text(ctx, name, at: CGPoint(x: x + 10, y: 90), size: 13, weight: .medium, color: c)
         text(ctx, String(format: "#%06X", hex), at: CGPoint(x: x + 10, y: 72), size: 11, color: c, mono: true)
-        if [Palette.amberLight, Palette.amber, Palette.studioAmber].contains(hex) {
-            text(ctx, String(format: "%.2f : 1 vs mark", contrast(hex, Palette.markSilver)), at: CGPoint(x: x + 10, y: 188), size: 10, color: c, mono: true)
+        if [Palette.amber, Palette.studioAmber].contains(hex) {
+            text(ctx, String(format: "%.2f : 1 vs mark", contrast(hex, Palette.mark)), at: CGPoint(x: x + 10, y: 188), size: 10, color: c, mono: true)
         }
         x += 103
     }
-    text(ctx, "The family's accent rule: the dot's top stop about 1.4 : 1 and its bottom about 2 : 1 against the mark's silver,",
+    text(ctx, "The accent rule: the dot about 1.4 : 1 against the cream mark,",
          at: CGPoint(x: 620, y: 250), size: 12)
-    text(ctx, "so it parts from the M by brightness, not only hue, at 16 to 32 px. The app's UI keeps Studio amber for selection and focus.",
+    text(ctx, "so it parts from the M by brightness, not only hue, at 16 to 32 px. The app's UI fills with #B85A00 in light mode.",
          at: CGPoint(x: 620, y: 232), size: 12)
     return ctx.makeImage()!
 }
@@ -377,8 +376,11 @@ func check() {
     precondition(abs(box.midX - 32) < 0.01 && abs(box.midY - 32) < 0.01, "the master is off centre: \(box)")
     let cover = inkCover(BrandMark.icon(1024))
     precondition(abs(cover - 0.167) < 0.005, "ink \(cover) no longer matches Chronato's 16.7 %")
-    let (top, bottom) = (contrast(Palette.amberLight, Palette.markSilver), contrast(Palette.amber, Palette.markSilver))
-    precondition((1.3...1.5).contains(top) && (1.85...2.1).contains(bottom), "accent rule: \(top), \(bottom)")
+    // Palette C's dot and mark are flat: one stop each, so one ratio.
+    precondition(BrandMark.Look.dark.dot == (Palette.amber, Palette.amber) && BrandMark.Look.dark.mark == (Palette.mark, Palette.mark),
+                 "the board's colours have drifted from BrandMark.Look.dark")
+    let ratio = contrast(Palette.amber, Palette.mark)
+    precondition((1.3...1.5).contains(ratio), "accent rule: \(ratio)")
 }
 
 @main
@@ -413,9 +415,9 @@ enum MakeIcon {
         try writePNG(drawBoard(), to: out.appendingPathComponent("brand-board.png"))
         try markSVG().write(to: out.appendingPathComponent("mark.svg"), atomically: true, encoding: .utf8)
         try logoSVG().write(to: out.appendingPathComponent("logo.svg"), atomically: true, encoding: .utf8)
-        try layerSVG("<path d=\"\(svgPath(BrandMark.master.lines, scale: 16))\" fill=\"#FFFFFF\"/>")
+        try layerSVG("<path d=\"\(svgPath(BrandMark.master.lines, scale: 16))\" fill=\"#F3E6D2\"/>")
             .write(to: layers.appendingPathComponent("m.svg"), atomically: true, encoding: .utf8)
-        try layerSVG(svgDot(16, fill: "#D98E3A")).write(to: layers.appendingPathComponent("dot.svg"), atomically: true, encoding: .utf8)
+        try layerSVG(svgDot(16, fill: "#FFB547")).write(to: layers.appendingPathComponent("dot.svg"), atomically: true, encoding: .utf8)
         print("✓ \(out.path): AppIcon.icns, logo-1024.png, brand-board.png, mark.svg, logo.svg, Meetfacts.icon/Assets")
     }
 }

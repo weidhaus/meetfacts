@@ -8,10 +8,12 @@ system font.
 ![Brand board](brand-board.png)
 
 Meetfacts is one of three apps that sit together in the menu bar and the Dock:
-Chronato, HoldFn and Meetfacts. All three use the same graphite tile, a mark of
-white into satin silver, and one small accent: Chronato's tomato dot, HoldFn's
-ocean caret, Meetfacts' amber dot. They also draw the same way, with round outer
-ends, a straight cut, and a gap before the accent.
+Chronato, HoldFn and Meetfacts. They draw the same way, with round outer ends,
+a straight cut, and a gap before one small accent: Chronato's tomato dot,
+HoldFn's caret, Meetfacts' amber dot. Since palette C ("Sister pair", November
+2026) HoldFn and Meetfacts share two hues and swap which one leads: HoldFn leads
+with blue, Meetfacts with amber, and Meetfacts draws the two sides of a call as
+amber (your microphone) and blue (everyone else).
 
 ## The mark: Meeting point
 
@@ -47,19 +49,20 @@ leaves one dark row between each diagonal and the dot, so the gap survives.
 
 | Name | Hex | Use |
 |---|---|---|
-| Amber | `#EBB06A` → `#D98E3A` | The dot, and only the dot. Flat: `#D98E3A` |
-| Studio amber | `#E6BA85` | The app's UI accent (`Studio.Theme.amber`): selection, focus, the "me" speaker. Never in the mark |
-| Graphite tile | `#30333A` → `#141518` | The app icon's tile, top to bottom (Chronato's) |
-| Mark | `#FFFFFF` → `#D9DCE0` | The M on the graphite tile: white into satin silver |
+| Amber | `#FFB547` | The dot, flat. Also the app's accent in dark mode, under `#14100A` text |
+| Studio amber | `#B85A00`, text `#8A4B00` | The app's light-mode accent (`Studio.Theme.amber`): `#B85A00` fills under white; text and controls on the app's light surfaces use `#8A4B00`, since `#B85A00` is under 4.5:1 there |
+| Tracks | `#E08A00` / `#FFB547`, `#2F5BFF` / `#7FA2FF` | Your microphone and everyone else, light / dark (`Studio.Tokens.trackYou`, `trackThem`) |
+| Tile | `#2A2113` | The app icon's tile, flat |
+| Mark | `#F3E6D2` | The M on the tile, flat |
 | Graphite | `#1E1F22` | The flat mark on light backgrounds |
 | Silver | `#C9CCD1` | The flat mark on dark backgrounds |
 | Paper | `#FBFAF7` → `#E9E7E2` | The light variant's tile. Its M is graphite `#2C2F35` → `#1C1E22` |
 
-- **The app icon is the dark graphite tile** with the silver M and the amber dot, in both appearances. The light variant (paper tile, graphite M) is for print and light documents. It is not shipped as an icon.
-- **Amber is the dot only.** Never the M, the tile, a large fill or text (`#D98E3A` is 2.7:1 on white).
-- **The icon accent is not the UI accent.** The dot is Studio amber's hue made deeper, and only the mark uses it. The app's Studio tokens stay as they are, and the user's theme (Amber, Graphite, Ocean, Moss or Plum) never recolours the mark.
-- **The family's accent rule:** the accent's top stop is about 1.4:1 against the mark's silver `#D9DCE0` and its bottom stop about 2:1. That way it separates from the mark by brightness, not only by hue, at 16 to 32 px. Meetfacts' amber is 1.39 → 1.94:1, HoldFn's ocean (`#78ADFA` → `#5E9BF5`) 1.67 → 2.04:1, and Chronato's tomato 2.11 → 2.71:1. `make icon` checks Meetfacts' values.
-- Gradients are a soft top light only, with no bevel and no baked shadow. In the Icon Composer icon the fills are flat, and the system adds glass, light and shadow.
+- **The app icon is the warm dark tile** with the cream M and the amber dot, in both appearances. The light variant (paper tile, graphite M) is for print and light documents. It is not shipped as an icon.
+- **In the mark, amber is the dot only.** Never the M or the tile. As text on white it needs the deeper `#8A4B00` (`#FFB547` is 1.8:1 on white).
+- **The user's theme never recolours the mark.** Amber is the default theme and the brand; Graphite, Ocean, Moss and Plum change only the app's accent.
+- **The accent rule:** the dot is about 1.4:1 against the mark (`#FFB547` on `#F3E6D2`, 1.43:1), so it separates from the M by brightness, not only by hue, at 16 to 32 px. `make icon` checks it.
+- The tile, mark and dot are flat, with no bevel and no baked shadow; the icon keeps a hairline of light along its top edge. In the Icon Composer icon the system adds glass, light and shadow.
 
 ## Usage
 
@@ -88,7 +91,7 @@ so they are whole pixels at 2x.
 
 - `mark.svg`: the flat mark in one colour (`currentColor`).
 - `logo.svg`: the two-colour flat mark for web pages, on its own. The M is graphite in light mode and silver in dark mode; the dot is amber.
-- `Meetfacts.icon`: the Icon Composer document. `icon.json` holds the graphite gradient fill and two glass layers, `Assets/m.svg` and `Assets/dot.svg`, so the glass treats the dot as its own piece. It compiles with `xcrun actool "$PWD/Branding/Meetfacts.icon" --compile <dir> --platform macosx --minimum-deployment-target 26.0 --app-icon Meetfacts --output-partial-info-plist <dir>/partial.plist`. Give actool absolute paths, the output ones too: its ibtoold daemon resolves relative paths against its own working directory. `meetfacts install` and `meetfacts bundle` do this (`AppIcon.bundle`) when the binary was built in this checkout and Xcode is installed, and put the result in the .app as `Contents/Resources/Assets.car` (`CFBundleIconName` Meetfacts), with `LSMinimumSystemVersion` as the deployment target. Otherwise the .app carries the .icns alone and the command says so, and a release `meetfacts bundle` refuses to build. Icon Composer also draws one vector at every size, so the 16 px redraw exists only in the .icns.
+- `Meetfacts.icon`: the Icon Composer document. `icon.json` holds the tile's fill and two glass layers, `Assets/m.svg` and `Assets/dot.svg`, so the glass treats the dot as its own piece. It compiles with `xcrun actool "$PWD/Branding/Meetfacts.icon" --compile <dir> --platform macosx --minimum-deployment-target 26.0 --app-icon Meetfacts --output-partial-info-plist <dir>/partial.plist`. Give actool absolute paths, the output ones too: its ibtoold daemon resolves relative paths against its own working directory. `meetfacts install` and `meetfacts bundle` do this (`AppIcon.bundle`) when the binary was built in this checkout and Xcode is installed, and put the result in the .app as `Contents/Resources/Assets.car` (`CFBundleIconName` Meetfacts), with `LSMinimumSystemVersion` as the deployment target. Otherwise the .app carries the .icns alone and the command says so, and a release `meetfacts bundle` refuses to build. Icon Composer also draws one vector at every size, so the 16 px redraw exists only in the .icns.
 - `AppIcon.icns`: every macOS size. These are the same pixels `AppIcon.swift` writes into `meetfacts.app` as `meetfacts.icns` (`CFBundleIconFile`), the fallback beside `Assets.car`.
 - `logo-1024.png`: the macOS icon at 1024 px, for presentations and the README.
 - `brand-board.png`: this page's board.
