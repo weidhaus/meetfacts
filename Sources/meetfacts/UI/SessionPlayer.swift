@@ -50,7 +50,9 @@ final class SessionPlayer: ObservableObject {
         // A damaged file can report NaN or infinity, and either one reaching
         // the scrubber's Slider crashes it.
         let longest = max(you?.duration ?? 0, them?.duration ?? 0)
-        duration = longest.isFinite ? longest : 0
+        // Nor a length no recording has (`recordedLength`): a 1e-12 Hz
+        // header makes one, and the clock's Int() traps on it.
+        duration = SessionStore.recordedLength(longest) ?? 0
         applyVolume()
     }
 

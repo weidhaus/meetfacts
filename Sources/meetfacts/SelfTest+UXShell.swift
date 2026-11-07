@@ -92,6 +92,7 @@ extension SelfTest {
             let files = [
                 ("rate0.wav", wav(rate: 0, frames: 48_000)), ("rate0-empty.wav", wav(rate: 0, frames: 0)),
                 ("rateNaN.caf", caf(rate: .nan, frames: 4_800)), ("rate0.caf", caf(rate: 0, frames: 4_800)),
+                ("rateTiny.caf", caf(rate: 1e-12, frames: 4_800)), ("rateHuge.caf", caf(rate: 1e12, frames: 4_800)),
                 ("ok.wav", wav(rate: 48_000, frames: 48_000)),
             ].map { name, bytes in
                 let url = dir.appendingPathComponent(name)
@@ -99,11 +100,55 @@ extension SelfTest {
                 return url
             }
             c.expect(files.map { url in unreadable { try ParakeetEngine.probe(url) } },
-                     ["unreadable", "unreadable", "unreadable", "unreadable", "read"],
-                     "0 Hz: a 0 Hz, empty or NaN-rate header is unreadable audio to the engine, a 48 kHz one is read")
+                     ["unreadable", "unreadable", "unreadable", "unreadable", "unreadable", "unreadable", "read"],
+                     "0 Hz: a 0 Hz, empty, NaN, 1e-12 Hz or 1e12 Hz header is unreadable audio to the engine, "
+                        + "a 48 kHz one is read")
             let before = try Data(contentsOf: files[0])
             c.expect(Transcode.toAAC(files[0]), false, "0 Hz: compression declines it")
             c.expect(try Data(contentsOf: files[0]) == before, true, "0 Hz: and leaves the file as it was")
+            c.expect(Transcode.toAAC(files[4]), false, "1e-12 Hz: compression declines it too")
+
+            // The queue: a track no rate can be read from is as good as
+            // missing, for good, rather than a failure retried every launch.
+            struct Probing: TranscriptionEngine {
+                var name: String { "probe" }
+                var model: String { "probe" }
+                func prepare() async throws {}
+                func transcribe(_ audio: URL) async throws -> [TranscriptSegment] {
+                    try ParakeetEngine.probe(audio)
+                    return [.init(start: 0, end: 1, text: "Hello.")]
+                }
+                func release() async {}
+            }
+            func outcome(_ names: [String]) -> String {
+                let meta = SessionMeta(tracks: names.map { .init(file: $0, speaker: "me", offsetMs: 0) })
+                do {
+                    let segments = try runBlocking {
+                        try await TranscriptionCoordinator.segments(of: meta, in: dir, engine: Probing(), labeler: nil)
+                    }
+                    return "\(segments.count) segments"
+                } catch let nothing as TranscriptionCoordinator.NothingTranscribed {
+                    return nothing.forGood ? "untranscribable" : "retried"
+                } catch {
+                    return "\(error)"
+                }
+            }
+            c.expect([["rate0.wav"], ["rateTiny.caf"], ["rate0.caf", "rateTiny.caf"], ["ok.wav"]].map(outcome),
+                     ["untranscribable", "untranscribable", "untranscribable", "1 segments"],
+                     "0 Hz and 1e-12 Hz: a session of such tracks is untranscribable, not retried at every launch; "
+                        + "48 kHz transcribes")
+
+            // The player: whatever length such a header makes, the clock
+            // never gets it.
+            let session = dir.appendingPathComponent("session")
+            try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: files[4], to: session.appendingPathComponent("mic.caf"))
+            let duration = MainActor.assumeIsolated {
+                let player = SessionPlayer()
+                player.load(session)
+                return player.duration
+            }
+            c.expect((0..<1e9).contains(duration), true, "1e-12 Hz: the player's length is one a clock can show")
         }
     }
 

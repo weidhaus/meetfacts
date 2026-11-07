@@ -68,12 +68,12 @@ enum Transcode {
 }
 
 extension AVAudioFile {
-    /// Frames, at a sample rate something can divide by. A header that says
-    /// 0 Hz (or NaN) opens without complaint, and every length in seconds,
-    /// resampling ratio or frame count worked out from it is then infinite
-    /// or NaN — which traps the moment it becomes an `Int`.
+    /// Frames, at a sample rate audio is recorded at. A header that says
+    /// 0 Hz, NaN or 1e-12 Hz opens without complaint, and every length in
+    /// seconds, resampling ratio or frame count worked out from it is then
+    /// infinite, NaN or past `Int.max` — which traps the moment it becomes
+    /// an `Int`. 1 kHz to 768 kHz covers every rate anything records at.
     var holdsAudio: Bool {
-        let rate = processingFormat.sampleRate
-        return length > 0 && rate > 0 && rate.isFinite
+        length > 0 && (1_000...768_000).contains(processingFormat.sampleRate)
     }
 }
