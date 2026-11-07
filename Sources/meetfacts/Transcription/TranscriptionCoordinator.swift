@@ -173,7 +173,7 @@ actor TranscriptionCoordinator {
             queue.append(.session(dir))
         }
         for dir in found.flatMap(\.interrupted) where !queue.contains(.session(dir)) && current != .session(dir) {
-            if Self.markInterrupted(dir) { notifyFailed(dir, title: SessionStore.load(dir: dir).title) }
+            if Self.markInterrupted(dir) { notifyInterrupted(dir) }
         }
         // Only while automatic summaries still run; otherwise the window's
         // Generate Summary is the way, and nothing is started unasked.
@@ -595,6 +595,21 @@ actor TranscriptionCoordinator {
         // An enqueue that landed between the loop exiting and the release
         // finishing would otherwise sit until the next enqueue.
         drainIfIdle()
+    }
+
+    /// The banner for a session Meetfacts died transcribing, found at
+    /// launch: posted then, before macOS had said whether notifications may
+    /// show, it was dropped, and `markInterrupted` never says it twice. So it
+    /// waits, as "Stopped unexpectedly" does, two seconds, and on while the
+    /// answer is still to come (`Notifications.isUndecided`, two minutes at
+    /// most). Not for a session retried and transcribed meanwhile.
+    private func notifyInterrupted(_ dir: URL) {
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            while Notifications.isUndecided { try? await Task.sleep(for: .seconds(1)) }
+            guard !Self.transcribed(dir), current != .session(dir), !queue.contains(.session(dir)) else { return }
+            notifyFailed(dir, title: SessionStore.load(dir: dir).title)
+        }
     }
 
     private func notifyFailed(_ dir: URL, title: String) {
