@@ -780,7 +780,9 @@ private struct SummarySettings: View {
 // MARK: - About
 
 private struct AboutPane: View {
-    @State private var checking = false
+    /// Sparkle's switches, as it keeps them (`Updater.automaticallyChecks`).
+    @State private var checks = Updater.shared.automaticallyChecks
+    @State private var installs = Updater.shared.automaticallyInstalls
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -809,15 +811,23 @@ private struct AboutPane: View {
                 }
 
                 SettingsSection(title: "Updates") {
+                    Toggle("Check for updates automatically", isOn: $checks)
+                        .onChange(of: checks) {
+                            Updater.shared.automaticallyChecks = checks
+                            installs = Updater.shared.automaticallyInstalls
+                        }
+                    note("Once a day, from updates.meetfacts.com.")
+                    Toggle("Download and install updates automatically", isOn: $installs)
+                        .onChange(of: installs) { Updater.shared.automaticallyInstalls = installs }
+                        .disabled(!checks)
+                    note("An update installs when Meetfacts next quits. Off, Meetfacts asks first.")
                     Button {
-                        checking = true
                         Updater.shared.checkForUpdates()
-                        checking = false
                     } label: {
                         Label("Check for Updates…", systemImage: "arrow.down.circle")
                     }
-                    .disabled(checking)
                 }
+                .disabled(!Updater.shared.canCheck)
 
                 SettingsSection(
                     title: "Acknowledgements",

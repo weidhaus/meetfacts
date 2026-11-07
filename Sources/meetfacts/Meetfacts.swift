@@ -119,8 +119,9 @@ struct Run: ParsableCommand {
         // in System Settings › Notifications. Not while the welcome window is
         // still to come: it asks at its own step, where the question makes sense.
         Notifications.prepare(ask: !AppController.onboardingPending())
-        // Checks the feed on its own schedule; Sparkle asks permission before
-        // the first one, so nothing reaches the network unannounced.
+        // Checks the feed once a day without asking first (SUEnableAutomaticChecks):
+        // Sparkle's own question came at the second launch, out of nowhere.
+        // Settings › About turns it off.
         Updater.shared.start()
 
         RunPro.start(LicenceStore.allowsPro)

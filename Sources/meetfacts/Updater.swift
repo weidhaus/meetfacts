@@ -15,7 +15,7 @@ import Sparkle
 /// Relaunch" did nothing at all while launchd ran the app. The selftest checks
 /// the method stays unimplemented.
 @MainActor
-final class Updater: NSObject, SPUUpdaterDelegate {
+final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUserDriverDelegate {
     static let shared = Updater()
 
     private var controller: SPUStandardUpdaterController?
@@ -29,7 +29,7 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         guard controller == nil else { return }
         DispatchQueue.main.async { [self] in
             controller = SPUStandardUpdaterController(
-                startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+                startingUpdater: true, updaterDelegate: self, userDriverDelegate: self)
         }
     }
 
@@ -45,6 +45,18 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     }
 
     var canCheck: Bool { controller != nil }
+
+    /// Sparkle's own two switches, which it keeps in Meetfacts' defaults.
+    /// Off, and changing nothing, while the updater is not running.
+    var automaticallyChecks: Bool {
+        get { controller?.updater.automaticallyChecksForUpdates ?? false }
+        set { controller?.updater.automaticallyChecksForUpdates = newValue }
+    }
+
+    var automaticallyInstalls: Bool {
+        get { controller?.updater.automaticallyDownloadsUpdates ?? false }
+        set { controller?.updater.automaticallyDownloadsUpdates = newValue }
+    }
 
     /// Called with the new version when a check finds one. The daily check was
     /// already running; nothing told anyone about it. Sparkle's own prompt is
@@ -155,6 +167,35 @@ final class Updater: NSObject, SPUUpdaterDelegate {
         untilInvokingBlock installHandler: @escaping () -> Void
     ) -> Bool {
         postpone(installHandler, version: item.displayVersionString)
+    }
+
+    // MARK: - SPUStandardUserDriverDelegate
+
+    /// Gentle reminders: a scheduled check that finds an update while
+    /// someone is busy elsewhere does not open Sparkle's window behind their
+    /// windows, where a menu-bar app's window lands. The notification and
+    /// the menu row say it instead (`announce`), and clicking either brings
+    /// Sparkle's window up in front.
+    nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    /// Sparkle shows it itself only when it would be in front anyway: just
+    /// after launch, or after the Mac sat idle. Pure.
+    nonisolated func standardUserDriverShouldHandleShowingScheduledUpdate(
+        _ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool
+    ) -> Bool {
+        immediateFocus
+    }
+
+    func standardUserDriverWillHandleShowingUpdate(
+        _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState
+    ) {
+        guard !handleShowingUpdate else { return }
+        announce(update.displayVersionString)
+    }
+
+    /// Seen: the notification has done its job.
+    func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+        withdrawNotification(Self.availableNotification)
     }
 
     /// The id "Meetfacts X is available" is posted under.
