@@ -241,7 +241,7 @@ struct ModelsPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
-            Text("Meetfacts transcribes on this Mac with these models. They are not included with it, and nothing is downloaded until you press Download. Download fetches the exact files this version of Meetfacts checks against from Hugging Face; after that, transcribing needs no network at all.")
+            Text("Meetfacts transcribes on this Mac with these models. They are not included with it, and nothing is downloaded until you press Download. Download fetches from Hugging Face the exact files this version of Meetfacts checks against; after that, transcribing needs no network at all.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

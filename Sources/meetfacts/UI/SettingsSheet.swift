@@ -413,9 +413,9 @@ enum MeetingSettingsNote {
     static var text: String {
         let call = Int(AutoStop.quietAfterCall / 60)
         let room = Int(AutoStop.quietWithoutCall / 60)
-        return "After \(call) minutes of quiet once the call app lets go of the microphone — "
-            + "otherwise after \(room) minutes of quiet — Meetfacts says it is about to stop, and "
-            + "stops a minute later unless you keep recording. It never stops while anyone is talking."
+        return "After \(call) minutes of quiet once the call app lets go of the microphone, or \(room) minutes "
+            + "otherwise, Meetfacts says it is about to stop. It stops a minute later unless you keep recording. "
+            + "It never stops while anyone is talking."
     }
 }
 
@@ -510,7 +510,7 @@ private struct MeetingSettings: View {
             }
         }
         if !calendar && access == .fullAccess {
-            note("macOS still lists Meetfacts under Calendars. Turning this off stops Meetfacts looking; taking the permission back is System Settings › Privacy & Security › Calendars.")
+            note("macOS still lists Meetfacts under Calendars. Turning this off stops Meetfacts looking; to take the permission back, use System Settings › Privacy & Security › Calendars.")
         }
         if let problem { problemLine(problem) }
     }
@@ -814,7 +814,7 @@ private struct AboutPane: View {
                     Toggle("Download and install updates automatically", isOn: $installs)
                         .onChange(of: installs) { Updater.shared.automaticallyInstalls = installs }
                         .disabled(!checks)
-                    note("An update installs when Meetfacts next quits. Off, Meetfacts asks first.")
+                    note("An update installs when Meetfacts next quits. With this off, Meetfacts asks first.")
                     Button {
                         Updater.shared.checkForUpdates()
                     } label: {
