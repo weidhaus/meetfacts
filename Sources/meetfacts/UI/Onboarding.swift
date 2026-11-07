@@ -167,7 +167,8 @@ struct OnboardingView: View {
             VStack(spacing: Studio.Space.xs) {
                 Text("To record, click the M in the menu bar and choose Start Recording. Your recordings, transcripts and summaries are under Open Meetfacts… in the same menu.")
                 Text("Recordings are saved in \(recordingsFolder) on this Mac. Settings › General changes the folder.")
-                Text("Recordings stop on their own once a meeting seems over. Consent before each one can be turned on in Settings › Meetings.")
+                // No-break spaces: the path wrapped after "›" at this width.
+                Text("Recordings stop on their own once a meeting seems over. In Settings\u{00A0}›\u{00A0}Meetings, you can turn on a consent question before each recording.")
             }
             .font(.system(size: 12))
             .foregroundStyle(Studio.textSecondary)
