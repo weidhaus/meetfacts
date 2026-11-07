@@ -118,7 +118,11 @@ struct Run: ParsableCommand {
         // the first one, so nothing reaches the network unannounced.
         Updater.shared.start()
 
+        RunPro.start(LicenceStore.allowsPro)
         let controller = AppController(rootOverride: out)
+        // Once the notification delegate is in place and macOS has had a
+        // moment to answer: a notice posted before then is dropped.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { LicenceStore.noteProEndedIfNeeded() }
 
         // ^C from a terminal, and SIGTERM from launchd — a logout, a
         // `launchctl kickstart -k` — quit the way the menu does, so a
@@ -606,8 +610,6 @@ final class AppController {
     private var speechDownloading = false
     /// The call apps holding the microphone, as `watchCall` last saw them.
     private var callAppsOnMic: Set<String> = []
-    /// When the trial ends, while that is still to be said (`noteTrialEnd`).
-    private var trialEndsAt: Date?
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
     private var session: RecordingSession? { didSet { libraryRecording() } }
@@ -683,7 +685,6 @@ final class AppController {
         let isRecording = { [weak self] in self?.session != nil || self?.starting == true }
         Updater.shared.isRecording = isRecording
         SessionsWindowController.shared.isRecording = isRecording
-        trialEndsAt = Trial.started()?.addingTimeInterval(Double(Trial.days) * 86_400)
         menuBar.onToggle = { [weak self] in self?.toggle() }
         // The window's Controls › Start/Stop Recording (⌘R): the menu's own
         // path, consent step included.
@@ -795,7 +796,6 @@ final class AppController {
                 Notifications.refresh()
                 self?.health.releaseDeferred()
                 self?.beat(clean: false)
-                self?.noteTrialEnd()
             }
         }
         healthTimer?.tolerance = 6
@@ -1651,50 +1651,6 @@ final class AppController {
         let minutes = max(1, Int((slept / 60).rounded()))
         if slept >= longSleep { return .stopped(minutes: minutes) }
         return slept >= 60 ? .paused(minutes: minutes) : .carryOn
-    }
-
-    /// Once, when the trial has ended with no licence: what stopped, in a
-    /// notification, instead of features going quiet with nothing said. On
-    /// the minute timer, and only once a notification can actually be shown
-    /// — at launch macOS has not said yet, and a dropped one would count as said.
-    private func noteTrialEnd() {
-        guard let end = trialEndsAt, Date() >= end, !Notifications.isBundled || Notifications.isAuthorized
-        else { return }
-        trialEndsAt = nil
-        let said = UserDefaults.standard.bool(forKey: Self.trialEndSaidKey)
-        guard Self.saysTrialEnded(endsAt: end, licensed: LicenceStore.record() != nil, alreadySaid: said, now: Date())
-        else { return }
-        UserDefaults.standard.set(true, forKey: Self.trialEndSaidKey)
-        notifyUser(
-            title: "Meetfacts — Your Pro trial has ended",
-            body: Self.trialEndedBody(ProFeature.allCases.filter { $0.isActive(allowsPro: true) }),
-            userInfo: [Notifications.linkKey: AppLink.licence])
-    }
-
-    nonisolated static let trialEndSaidKey = "trial_end_said"
-
-    /// Whether to say the trial ended: it has, nobody licensed Meetfacts,
-    /// it was not said before — and within a week of it, so a trial that ran
-    /// out long before this version arrived is not announced as news.
-    nonisolated static func saysTrialEnded(endsAt: Date, licensed: Bool, alreadySaid: Bool, now: Date) -> Bool {
-        !licensed && !alreadySaid && now >= endsAt && now.timeIntervalSince(endsAt) < 7 * 86_400
-    }
-
-    /// "Summaries, calendar titles and meeting alerts have stopped." — the
-    /// features that were switched on, by what you would notice missing.
-    nonisolated static func trialEndedBody(_ on: [ProFeature]) -> String {
-        let names = on.compactMap { feature -> String? in
-            switch feature {
-            case .summaries: "summaries"
-            case .calendar: "calendar titles"
-            case .meetingAlerts: "meeting alerts"
-            // Both stop with summaries, which already says so.
-            case .autoSummary, .autoName: nil
-            }
-        }
-        let list = names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last!
-        return list.prefix(1).uppercased() + list.dropFirst()
-            + " have stopped. Recording and transcripts carry on, free; Pro turns the rest back on."
     }
 
     private static func format(_ interval: TimeInterval) -> String {

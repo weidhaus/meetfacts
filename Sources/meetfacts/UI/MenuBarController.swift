@@ -760,12 +760,13 @@ extension MenuBarController: NSMenuDelegate {
     /// when it can have gone stale. Either opens Settings › Licence.
     private func refreshLicenceHint() {
         let (record, trialStarted) = LicenceCache.shared.stored()
-        let trial = Self.trialHint(Entitlement.resolve(record: record, trialStarted: trialStarted, now: Date()))
-        if let offline = LicenceStore.offlineWarning(for: record) {
-            showLicenceHint(offline, trial: false)
-        } else {
-            showLicenceHint(trial, trial: true)
-        }
+        show(LicenceStore.menuRow(record: record, trialStarted: trialStarted))
+    }
+
+    /// The licence row, or none for nil.
+    func show(_ row: LicenceMenuRow?) {
+        showLicenceHint(row?.title, trial: row?.trial ?? false)
+        if let row, !row.trial { licenceHint.subtitle = row.detail }
     }
 
     /// The licence hint's row, or none for nil. A trial running out is

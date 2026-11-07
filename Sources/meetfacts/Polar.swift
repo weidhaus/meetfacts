@@ -37,6 +37,12 @@ enum PolarResponse: Equatable {
     }
 }
 
+/// What freeing this Mac's activation at Polar came to (round 6 contract).
+enum PolarDeactivateResult: Equatable, Sendable {
+    case deactivated
+    case unreachable(String)
+}
+
 protocol PolarTransport: Sendable {
     func post(_ url: URL, body: Data) async -> PolarResponse
 }

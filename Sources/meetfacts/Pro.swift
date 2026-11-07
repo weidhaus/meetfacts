@@ -141,3 +141,10 @@ extension ProFeature {
         return on && allowsPro()
     }
 }
+
+/// Pro as this run holds it (round 6 contract): set at launch and whenever a
+/// licence turns Pro on, never off mid-run. Stub until the licence side lands.
+enum RunPro {
+    static func start(_ pro: Bool) {}
+    static var latched: Bool { false }
+}

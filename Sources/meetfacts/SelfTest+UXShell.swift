@@ -1332,15 +1332,15 @@ extension SelfTest {
                  "trial: the menu says so for the last three days, and not before or after")
         let end = Date(timeIntervalSince1970: 1_800_000_000)
         func says(_ now: TimeInterval, licensed: Bool = false, said: Bool = false) -> Bool {
-            AppController.saysTrialEnded(endsAt: end, licensed: licensed, alreadySaid: said, now: end.addingTimeInterval(now))
+            LicenceStore.saysTrialEnded(endsAt: end, licensed: licensed, alreadySaid: said, now: end.addingTimeInterval(now))
         }
         c.expect([says(-60), says(3_600), says(3_600, licensed: true), says(3_600, said: true), says(8 * 86_400)],
                  [false, true, false, false, false],
                  "trial: its end is said once, never with a licence, and not as news a week later")
-        c.expect(AppController.trialEndedBody(ProFeature.allCases),
+        c.expect(LicenceStore.trialEndedBody(ProFeature.allCases),
                  "Summaries, calendar titles and meeting alerts have stopped. Recording and transcripts carry on, free; "
                     + "Pro turns the rest back on.", "trial: the notification names what stopped")
-        c.expect(AppController.trialEndedBody([.summaries]).hasPrefix("Summaries have stopped."), true,
+        c.expect(LicenceStore.trialEndedBody([.summaries]).hasPrefix("Summaries have stopped."), true,
                  "trial: only what was switched on")
         c.expect([ProFeature.summaries.isActive(allowsPro: false), ProFeature.summaries.isActive(allowsPro: true)],
                  [false, true], "pro: summaries and action items are Pro however they are asked for, and need no switch")

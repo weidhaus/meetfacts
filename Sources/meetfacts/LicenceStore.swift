@@ -509,3 +509,65 @@ enum LicenceStore {
         "Could not reach Polar (\(why)). Nothing has changed — try again when this Mac is online."
     }
 }
+
+/// One licence row for the menu (round 6 contract).
+struct LicenceMenuRow: Equatable {
+    let title: String
+    let detail: String?
+    let trial: Bool
+}
+
+// Round 6 contracts. Stubs keep today's behaviour until the licence side lands.
+extension LicenceStore {
+    /// Free this Mac's activation at Polar.
+    static func deactivate(
+        _ stored: LicenceRecord, transport: PolarTransport = PolarURLSessionTransport()
+    ) async -> PolarDeactivateResult {
+        .unreachable("not built yet")
+    }
+
+    /// The menu's licence row, or none.
+    static func menuRow(
+        record: LicenceRecord?, trialStarted: Date?, now: Date = Date(), runsPro: Bool = RunPro.latched
+    ) -> LicenceMenuRow? {
+        if let offline = offlineWarning(for: record, now: now) {
+            return LicenceMenuRow(title: offline, detail: nil, trial: false)
+        }
+        let entitlement = Entitlement.resolve(record: record, trialStarted: trialStarted, now: now)
+        guard let trial = MenuBarController.trialHint(entitlement) else { return nil }
+        return LicenceMenuRow(
+            title: trial,
+            detail: "Then summaries, meeting alerts and calendar titles stop. Recording and transcripts stay free.",
+            trial: true)
+    }
+
+    /// Once, at the first launch without Pro after one with it.
+    @MainActor static func noteProEndedIfNeeded() {}
+
+    static let trialEndSaidKey = "trial_end_said"
+
+    /// Whether to say the trial ended: it has, nobody licensed Meetfacts,
+    /// it was not said before — and within a week of it, so a trial that ran
+    /// out long before this version arrived is not announced as news.
+    static func saysTrialEnded(endsAt: Date, licensed: Bool, alreadySaid: Bool, now: Date) -> Bool {
+        !licensed && !alreadySaid && now >= endsAt && now.timeIntervalSince(endsAt) < 7 * 86_400
+    }
+
+    /// "Summaries, calendar titles and meeting alerts have stopped." — the
+    /// features that were switched on, by what you would notice missing.
+    static func trialEndedBody(_ on: [ProFeature]) -> String {
+        let names = on.compactMap { feature -> String? in
+            switch feature {
+            case .summaries: "summaries"
+            case .calendar: "calendar titles"
+            case .meetingAlerts: "meeting alerts"
+            // Both stop with summaries, which already says so.
+            case .autoSummary, .autoName: nil
+            }
+        }
+        let list = names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last!
+        return list.prefix(1).uppercased() + list.dropFirst()
+            + " have stopped. Recording and transcripts carry on, free; Pro turns the rest back on."
+    }
+
+}
