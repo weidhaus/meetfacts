@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.14 — 2026-11-07
+
+### Licence and Pro
+
+- A licence of any age gets every update: there is no update year any more.
+- When the trial ends or a licence stops working while Meetfacts is open, Pro stays on until Meetfacts next starts, so nothing switches off in the middle of a meeting. That launch says once that Pro is off, and why.
+- The menu says when Pro is off and why: refunded or revoked, not activated on this Mac, offline too long, or a HoldFn key. It also says when the trial has ended, for a week.
+- The Licence pane no longer leaves you stuck when Pro is off: it says how to get Pro back, keeps Buy and a field for another key, and offers Activate Again for a licence Polar turned down.
+- A key you activate turns Pro on straight away, without restarting Meetfacts.
+- Remove Licence frees this Mac's activation at Polar, so the key can go on another Mac, and says whether that worked.
+- The key field takes the key out of a pasted email, activates on Return and shows what a key looks like. After buying, the Licence pane offers the key you copy from the email.
+- A HoldFn key is recognised as such before anything is sent, and a key for another app no longer uses up one of its activations.
+- "Could not reach Polar" no longer ends in a doubled full stop.
+
 ## 1.2.13 — 2026-11-07
 
 ### Faster

@@ -2,8 +2,9 @@ import Foundation
 
 /// Talking to Polar's licence-key API, and nothing else.
 ///
-/// Two unauthenticated endpoints: activate this Mac once, then re-check
-/// periodically. The seam between "what HTTP said" and "what that means for
+/// Three unauthenticated endpoints: activate this Mac once, re-check it
+/// periodically, and deactivate it when the licence is removed. The seam
+/// between "what HTTP said" and "what that means for
 /// the licence" is deliberate — every interesting case (revoked, activation
 /// limit, outage, garbage body, a clock that says the response is from next
 /// year) is reachable in a test without a network.
@@ -37,9 +38,13 @@ enum PolarResponse: Equatable {
     }
 }
 
-/// What freeing this Mac's activation at Polar came to (round 6 contract).
+/// Whether Remove Licence freed this Mac's place against the key's limit.
 enum PolarDeactivateResult: Equatable, Sendable {
+    /// `204`, or a `404` from Polar: the activation is gone either way.
     case deactivated
+    /// No answer, or one that did not free it. The record goes anyway; the
+    /// activation may still count against the key until it is removed in the
+    /// customer portal.
     case unreachable(String)
 }
 
@@ -109,7 +114,8 @@ struct PolarValidation: Equatable {
     let benefitID: String
     let customerName: String
     let customerEmail: String
-    /// The licence key's `created_at`. The update year is measured from here.
+    /// The licence key's `created_at`. Kept for the record's sake only — see
+    /// `LicenceRecord.licenceCreated`.
     let licenceCreated: Date
     /// Polar's own expiry. Read only so it can be complained about — see
     /// `LicenceRecord.expiresAt`.
@@ -203,6 +209,30 @@ struct PolarClient {
         }
     }
 
+    /// Give this Mac's place against the key's activation limit back.
+    ///
+    /// The same three identifiers validate sends, and nothing else. A `404`
+    /// from Polar — no such key or activation, or one not belonging to it —
+    /// means there is nothing left to free, which is what was asked for.
+    func deactivate(key: String, activationID: String) async -> PolarDeactivateResult {
+        let body: [String: Any] = [
+            "key": key, "organization_id": organizationID, "activation_id": activationID,
+        ]
+        guard let encoded = try? JSONSerialization.data(withJSONObject: body) else {
+            return .unreachable("could not encode the request")
+        }
+        switch await transport.post(PolarConfig.deactivateURL, body: encoded) {
+        case .unreachable(let why):
+            return .unreachable(why)
+        case .http(204, _, _):
+            return .deactivated
+        case .http(404, let contentType, let data) where Self.isPolarRefusal(contentType: contentType, body: data):
+            return .deactivated
+        case .http(let status, _, _):
+            return .unreachable("Polar answered \(status)")
+        }
+    }
+
     /// Whether a `403`/`404` is Polar talking about the licence, or a
     /// middlebox talking about the network.
     ///
@@ -251,8 +281,9 @@ struct PolarClient {
     /// we did not expect makes that one field nil instead of throwing the
     /// whole response away — losing a customer's name is not a reason to
     /// treat a granted licence as unreadable. The two fields that *are*
-    /// required, `benefit_id` and the key's `created_at`, decide entitlement
-    /// and the update year, so their absence is unreadable and fails soft.
+    /// required are `benefit_id`, which decides entitlement, and the key's
+    /// `created_at`, which the stored record must carry for older builds to
+    /// open it; their absence is unreadable and fails soft.
     static func validation(from data: Data) -> PolarValidation? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let benefitID = object["benefit_id"] as? String, !benefitID.isEmpty,

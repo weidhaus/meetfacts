@@ -94,7 +94,7 @@ struct BuyPro: View {
 
     var body: some View {
         HStack(spacing: Studio.Space.m) {
-            Button("Buy Meetfacts Pro…") { NSWorkspace.shared.open(Purchase.url(Purchase.pro)) }
+            Button("Buy Meetfacts Pro…") { buy(Purchase.pro) }
                 .help("Opens Polar’s checkout in your browser")
             if enterKey {
                 Button("Enter Licence Key…") {
@@ -103,7 +103,7 @@ struct BuyPro: View {
                 .help("Settings › Licence")
             }
             if bundle {
-                Button("Bundle with HoldFn…") { NSWorkspace.shared.open(Purchase.url(Purchase.bundle)) }
+                Button("Bundle with HoldFn…") { buy(Purchase.bundle) }
                     .buttonStyle(.link)
                     // The window's accent rather than the system link blue,
                     // which reads as a different app's control.
@@ -111,5 +111,12 @@ struct BuyPro: View {
                     .help("Meetfacts Pro and HoldFn together, from Polar’s checkout in your browser")
             }
         }
+    }
+
+    /// The checkout, and a look at the clipboard once something new is
+    /// copied: the way back to the licence pane with the key from the email.
+    private func buy(_ base: String) {
+        ClipboardKey.boughtAt = NSPasteboard.general.changeCount
+        NSWorkspace.shared.open(Purchase.url(base))
     }
 }

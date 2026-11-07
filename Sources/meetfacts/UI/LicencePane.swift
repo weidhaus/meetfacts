@@ -13,9 +13,17 @@ import SwiftUI
 /// entitlement and a re-check, if one is due, lands underneath it.
 struct LicencePane: View {
     @Environment(SessionsModel.self) private var model
-    @State private var entitlement: Entitlement = LicenceStore.entitlement()
-    @State private var record: LicenceRecord? = LicenceStore.record()
-    @State private var diagnostics: [String] = LicenceStore.diagnostics()
+    /// The keychain, Polar, this Mac's trial, the run's Pro and the clipboard,
+    /// or stand-ins where none of them may be touched.
+    private let vault: LicenceVault
+    private let transport: PolarTransport
+    private let trialStarted: Date?
+    private let runsPro: () -> Bool
+    private let pasteboard: NSPasteboard
+
+    @State private var entitlement: Entitlement
+    @State private var record: LicenceRecord?
+    @State private var diagnostics: [String]
     @State private var typed = ""
     /// Pre-filled with the Mac's name, and editable.
     ///
@@ -25,24 +33,58 @@ struct LicencePane: View {
     /// this is the one piece of personal data the activation puts on the wire,
     /// so it should be a name they chose rather than one taken from them.
     @State private var label = PolarConfig.deviceLabel
+    /// What activating a typed key ran into, beside its button.
     @State private var failure: String?
-    @State private var busy = false
+    /// What Activate Again or Remove Licence ran into, beside their buttons.
+    @State private var licenceFailure: String?
+    /// What Remove Licence did at Polar: whether the key can go on another Mac.
+    @State private var removal: PolarDeactivateResult?
+    @State private var working: Work?
     @State private var showingDisclosure = false
     @State private var removing = false
+    /// A licence key on the clipboard, offered instead of pasted.
+    @State private var clipboardKey: String?
+
+    private enum Work { case activating, activatingAgain, checking, removing }
+
+    init(
+        vault: LicenceVault = LicenceStore.keychain, transport: PolarTransport = PolarURLSessionTransport(),
+        trialStarted: Date? = Trial.started(), runsPro: @escaping () -> Bool = { RunPro.latched },
+        pasteboard: NSPasteboard = .general
+    ) {
+        self.vault = vault
+        self.transport = transport
+        self.trialStarted = trialStarted
+        self.runsPro = runsPro
+        self.pasteboard = pasteboard
+        let stored = vault.read()
+        _record = State(initialValue: stored)
+        _entitlement = State(initialValue: Entitlement.resolve(record: stored, trialStarted: trialStarted, now: Date()))
+        _diagnostics = State(initialValue: LicenceStore.diagnostics(for: stored))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
             status
-            if record == nil { entry } else { installed }
+            if let record { installed(record) }
+            // A licence that no longer grants Pro keeps the way to a key open:
+            // "activate a working key here again" was a sentence with no field.
+            if !grants { entry }
             features
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task {
+            offerClipboardKey()
             // Fire-and-forget on open, so somebody who has just been told
-            // their licence lapsed can fix it by looking at this screen
-            // rather than by relaunching.
-            _ = await LicenceStore.refreshIfDue()
+            // their licence stopped working can fix it by looking at this
+            // screen rather than by relaunching — Pro included.
+            let after = await LicenceStore.refreshIfDue(transport: transport, vault: vault, trialStarted: trialStarted)
+            RunPro.turnOn(after.allowsPro)
             reload()
+        }
+        // Back from Polar's checkout, with the key copied from the email.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            offerClipboardKey()
         }
         .confirmationDialog(
             "Remove this licence from this Mac?",
@@ -51,20 +93,34 @@ struct LicencePane: View {
             Button("Remove", role: .destructive) { remove() }
             Button("Cancel", role: .cancel) { removing = false }
         } message: {
-            Text(
-                "Nothing you have recorded changes. Pro features stop until a key is activated "
-                    + "again. This Mac also has an activation in your Polar customer portal — "
-                    + "remove it there too if you are moving the licence to another Mac.")
+            Text(removeMessage)
         }
     }
 
     // MARK: -
 
+    /// The stored licence still turns Pro on.
+    private var grants: Bool { record?.grantsPro(now: Date()) == true }
+
+    /// Pro as this run has it: the licence or trial now, or what the run
+    /// started with (`RunPro`), which stays until Meetfacts restarts.
+    private var pro: Bool { runsPro() || entitlement.allowsPro }
+
+    private static let staysOn = "Pro stays on until Meetfacts restarts"
+
+    private var removeMessage: String {
+        // Only where Pro would actually go: not with nothing on, nor inside a
+        // trial that keeps it after the licence has gone.
+        let stops = pro && !Entitlement.resolve(record: nil, trialStarted: trialStarted, now: Date()).allowsPro
+        return "Nothing you have recorded changes." + (stops ? " Pro features stop when Meetfacts next starts." : "")
+            + " Meetfacts also asks Polar to free this Mac’s activation, so the key can go on another Mac."
+    }
+
     private var status: some View {
         SettingsSection(title: "Status") {
             HStack(spacing: Studio.Space.s) {
                 Image(systemName: symbol)
-                    .foregroundStyle(entitlement.allowsPro ? Studio.accentInk : Studio.textSecondary)
+                    .foregroundStyle(pro ? Studio.accentInk : Studio.textSecondary)
                     // The headline beside it says it in words.
                     .accessibilityHidden(true)
                 Text(headline)
@@ -72,34 +128,53 @@ struct LicencePane: View {
                     .foregroundStyle(Studio.textPrimary)
             }
             note(detail)
+            if let removal {
+                Label(
+                    LicenceMessage.removed(removal),
+                    systemImage: removal == .deactivated ? "checkmark.circle" : "exclamationmark.triangle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(diagnostics, id: \.self) { line in
                 Label(line, systemImage: "info.circle")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // Free or in the trial: the key below has to come from somewhere.
-            if record == nil {
+            // No licence that works: the key below has to come from somewhere.
+            if !grants {
                 BuyPro(enterKey: false)
                     .padding(.top, Studio.Space.xs)
+                note("Polar’s checkout opens in your browser. The key arrives by email: copy it, then come back here.")
             }
         }
     }
 
     private var symbol: String {
         switch entitlement {
-        case .pro, .lapsed: return "checkmark.seal"
+        case .pro: return "checkmark.seal"
         case .trial: return "clock"
-        case .free: return "circle"
+        case .free: return runsPro() ? "clock" : "circle"
         }
+    }
+
+    /// When the trial ended, if what this Mac has now is the free tier
+    /// because of it. A licence that stopped granting Pro, or was just
+    /// removed, is its own story.
+    private var trialEnded: Date? {
+        guard entitlement == .free, record == nil, removal == nil, let trialStarted else { return nil }
+        return Trial.end(started: trialStarted)
     }
 
     private var headline: String {
         switch entitlement {
         case .pro: return "Pro"
-        case .lapsed: return "Pro — update year ended"
         case .trial(let days): return days == 1 ? "Trial — 1 day left" : "Trial — \(days) days left"
-        case .free: return "Free"
+        case .free:
+            if record != nil { return runsPro() ? Self.staysOn : "Pro is off" }
+            if let trialEnded { return "Trial ended on \(LicenceMessage.day(trialEnded))" }
+            return runsPro() ? Self.staysOn : "Free"
         }
     }
 
@@ -107,34 +182,54 @@ struct LicencePane: View {
         switch entitlement {
         case .pro:
             guard let record else { return "" }
-            let who = record.customerEmail.isEmpty ? "this Mac" : record.customerEmail
-            return "Licensed to \(who). Updates included until "
-                + "\(LicenceMessage.day(updatesUntil(record)))."
-        case .lapsed:
-            // The distinction people get wrong, and the one that generates
-            // refund requests when it is not said out loud.
-            return "Everything you bought keeps working, forever. Only new releases stop — security fixes still arrive."
+            return "Licensed to \(record.customerEmail.isEmpty ? "this Mac" : record.customerEmail)."
         case .trial:
             return "Every Pro feature, with nothing to sign up for. When it ends the free tier keeps working and nothing you made is locked away."
         case .free:
+            if let record { return (runsPro() ? "" : "Recording and transcripts keep working. ") + fix(record) }
+            if trialEnded != nil {
+                return runsPro()
+                    ? Self.staysOn + "."
+                    : "Recording and transcripts keep working. Buy Pro to turn the features below back on."
+            }
+            if runsPro() { return "This run keeps Pro. Activate a key, or buy Pro, to keep it when Meetfacts restarts." }
             return "Everything already recorded stays yours and stays readable. Pro adds the work below."
         }
+    }
+
+    /// The way back for a licence that stopped granting Pro.
+    private func fix(_ record: LicenceRecord) -> String {
+        if record.refusalIsConfirmed(now: Date()) {
+            return "If the licence should still be good, activate it again; otherwise use another key, or buy Pro."
+        }
+        return record.offOnlyForACheck(now: Date())
+            ? "Once this Mac is online, Check Now brings Pro back."
+            : "Use the key from a Meetfacts or bundle purchase, or buy Pro."
     }
 
     // MARK: - Entering a key
 
     private var entry: some View {
         SettingsSection(
-            title: "Licence",
-            note: "Your key is in the confirmation email and in your Polar customer portal. "
-                + "Activating it tells Polar that this Mac is one of yours."
+            title: record == nil ? "Licence" : "Another key",
+            note: record == nil
+                ? "Your key is in the confirmation email and in your Polar customer portal. "
+                    + "Activating it tells Polar that this Mac is one of yours."
+                : "Activating another key replaces the licence above on this Mac."
         ) {
-            TextField("Licence key", text: $typed, prompt: Text("XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"))
+            if let clipboardKey, typed.isEmpty { clipboardOffer(clipboardKey) }
+            TextField("Licence key", text: $typed, prompt: Text("MEETFACTS-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"))
                 // Outside a Form the title is neither drawn nor read out.
                 .accessibilityLabel("Licence key")
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12).monospaced())
-                .disabled(busy)
+                .disabled(working != nil)
+                .onSubmit { if canActivate { activate() } }
+                // Pasted with the sentence around it from the email: the key
+                // alone is what the field keeps.
+                .onChange(of: typed) {
+                    if let key = LicenceKey.extract(from: typed), key != typed { typed = key }
+                }
 
             // Always visible, never behind the toggle below. This is the one
             // field in the request that is personal data, and a disclosure a
@@ -150,7 +245,7 @@ struct LicencePane: View {
                     .accessibilityLabel("This Mac")
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
-                    .disabled(busy)
+                    .disabled(working != nil)
             }
             note(
                 "Sent to Polar so you can recognise this Mac in your customer portal, and "
@@ -178,22 +273,50 @@ struct LicencePane: View {
             }
 
             HStack(spacing: Studio.Space.s) {
-                Button(busy ? "Activating…" : "Activate") { activate() }
+                Button(working == .activating ? "Activating…" : "Activate") { activate() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy || typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Studio.errorInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                    .disabled(!canActivate)
+                problem(failure)
             }
         }
     }
 
+    private var canActivate: Bool {
+        working == nil && !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func clipboardOffer(_ key: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
+            Image(systemName: "doc.on.clipboard")
+                .foregroundStyle(Studio.accentInk)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Studio.Space.xs) {
+                Text("There is a licence key on your clipboard")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Studio.textPrimary)
+                Text(key)
+                    .font(.system(size: 12).monospaced())
+                    .foregroundStyle(Studio.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Button("Use the Key on Your Clipboard") {
+                    typed = key
+                    activate()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(working != nil)
+                .padding(.top, Studio.Space.xs)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(Studio.Space.m)
+        .background(Studio.accentInk.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+    }
+
     private var disclosureRows: [(String, String)] {
         PolarClient.disclosure(
-            key: typed.trimmingCharacters(in: .whitespacesAndNewlines),
+            key: LicenceKey.extract(from: typed) ?? typed.trimmingCharacters(in: .whitespacesAndNewlines),
             label: sendableLabel,
             app: LicenceStore.product,
             version: PolarConfig.appVersion)
@@ -208,32 +331,44 @@ struct LicencePane: View {
 
     // MARK: - An installed licence
 
-    private var installed: some View {
+    private func installed(_ record: LicenceRecord) -> some View {
         SettingsSection(title: "Licence") {
-            if let record {
-                if !record.customerName.isEmpty { row("Name", record.customerName) }
-                if !record.customerEmail.isEmpty { row("Email", record.customerEmail) }
-                // The label that was actually sent, so this can be checked
-                // against the entry in the Polar customer portal. It used to
-                // read `PolarConfig.deviceLabel`, which showed this Mac's real
-                // name to anybody who had typed something else — on the one
-                // screen whose job is saying exactly what left the Mac.
-                row("This Mac", record.label ?? PolarConfig.deviceLabel)
-                row("Updates until", LicenceMessage.day(updatesUntil(record)))
-                row("Last checked", lastChecked(record))
-            }
+            if !record.customerName.isEmpty { row("Name", record.customerName) }
+            if !record.customerEmail.isEmpty { row("Email", record.customerEmail) }
+            // The label that was actually sent, so this can be checked
+            // against the entry in the Polar customer portal. It used to
+            // read `PolarConfig.deviceLabel`, which showed this Mac's real
+            // name to anybody who had typed something else — on the one
+            // screen whose job is saying exactly what left the Mac.
+            row("This Mac", record.label ?? PolarConfig.deviceLabel)
+            row("Last checked", lastChecked(record))
             HStack(spacing: Studio.Space.s) {
-                Button(busy ? "Checking…" : "Check Now") { recheck() }
-                    .disabled(busy)
-                Button("Remove Licence…", role: .destructive) { removing = true }
-                if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Studio.errorInk)
-                        .fixedSize(horizontal: false, vertical: true)
+                // The same key and label as before, for a licence Polar
+                // refused: an activation removed in the portal, or a licence
+                // bought again. Not for one that only needs a check — that
+                // would spend an activation where Check Now spends none.
+                if !grants, record.refusalIsConfirmed(now: Date()) {
+                    Button(working == .activatingAgain ? "Activating…" : "Activate Again") { activateAgain(record) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(working != nil)
                 }
+                Button(working == .checking ? "Checking…" : "Check Now") { recheck() }
+                    .disabled(working != nil)
+                Button(working == .removing ? "Removing…" : "Remove Licence…", role: .destructive) { removing = true }
+                    .disabled(working != nil)
+                problem(licenceFailure)
             }
             .padding(.top, Studio.Space.xs)
+        }
+    }
+
+    @ViewBuilder
+    private func problem(_ text: String?) -> some View {
+        if let text {
+            Label(text, systemImage: "exclamationmark.triangle")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.errorInk)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -255,10 +390,9 @@ struct LicencePane: View {
         SettingsSection(title: "What Pro adds") {
             ForEach(ProFeature.allCases) { feature in
                 HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
-                    Image(systemName: entitlement.allowsPro ? "checkmark" : "lock")
+                    Image(systemName: pro ? "checkmark" : "lock")
                         .font(.system(size: 11))
-                        .foregroundStyle(
-                            entitlement.allowsPro ? Studio.accentInk : Studio.textSecondary)
+                        .foregroundStyle(pro ? Studio.accentInk : Studio.textSecondary)
                         .frame(width: 14)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(feature.label)
@@ -276,68 +410,116 @@ struct LicencePane: View {
 
     // MARK: -
 
-    /// Computed here rather than taken from Polar's `expires_at`: the terms
-    /// say the licence is yours to keep, and only the update year ends.
-    private func updatesUntil(_ record: LicenceRecord) -> Date {
-        record.licenceCreated.addingTimeInterval(Double(PolarConfig.updateYearDays) * 86_400)
-    }
-
     private func lastChecked(_ record: LicenceRecord) -> String {
         guard let last = record.lastCheck else { return "never" }
         let stamp = LicenceMessage.day(last)
         return record.lastOutcome == .granted ? stamp : "\(stamp) — did not succeed"
     }
 
+    private func offerClipboardKey() {
+        guard !grants, typed.isEmpty, clipboardKey == nil else { return }
+        clipboardKey = ClipboardKey.peek(from: pasteboard)
+    }
+
     private func activate() {
-        let key = typed
-        let label = sendableLabel
-        busy = true
+        activate(key: typed, label: sendableLabel, as: .activating)
+    }
+
+    private func activateAgain(_ record: LicenceRecord) {
+        activate(key: record.key, label: record.label ?? PolarConfig.deviceLabel, as: .activatingAgain)
+    }
+
+    /// Pro comes on for this run the moment Polar grants it (`RunPro`):
+    /// every Pro feature has it from the next time it asks, with no restart.
+    private func activate(key: String, label: String, as work: Work) {
+        working = work
         failure = nil
-        Task {
-            let result = await LicenceStore.activate(key: key, label: label)
-            await MainActor.run {
-                switch result {
-                case .success: typed = ""
-                case .failure(let problem): failure = problem.message
-                }
-                busy = false
-                reload()
+        licenceFailure = nil
+        removal = nil
+        Task { @MainActor in
+            switch await LicenceStore.activate(key: key, label: label, transport: transport, vault: vault) {
+            case .success(let stored):
+                typed = ""
+                clipboardKey = nil
+                RunPro.turnOn(stored.grantsPro(now: Date()))
+            case .failure(let problem):
+                if work == .activatingAgain { licenceFailure = problem.message } else { failure = problem.message }
             }
+            working = nil
+            reload()
         }
     }
 
     private func recheck() {
-        busy = true
-        failure = nil
-        Task {
-            _ = await LicenceStore.refreshIfDue(force: true)
-            await MainActor.run {
-                busy = false
-                reload()
-            }
+        working = .checking
+        licenceFailure = nil
+        Task { @MainActor in
+            let after = await LicenceStore.refreshIfDue(
+                transport: transport, vault: vault, force: true, trialStarted: trialStarted)
+            RunPro.turnOn(after.allowsPro)
+            working = nil
+            reload()
         }
     }
 
     private func reload() {
-        record = LicenceStore.record()
-        entitlement = LicenceStore.entitlement()
-        diagnostics = LicenceStore.diagnostics()
-        // The other panes, and the library behind, unlock or lock with it.
-        model.allowsPro = entitlement.allowsPro
+        record = vault.read()
+        entitlement = Entitlement.resolve(record: record, trialStarted: trialStarted, now: Date())
+        diagnostics = LicenceStore.diagnostics(for: record)
+        // The other panes, and the library behind, unlock or lock with it —
+        // with this run's Pro, which a licence ending mid-run does not take.
+        model.allowsPro = pro
     }
 
+    /// Frees the activation at Polar first, while the key is still here to
+    /// name, then removes the record whatever Polar said: offline, the record
+    /// still goes, and the pane says the activation may still be counted.
     private func remove() {
         removing = false
-        switch LicenceStore.remove() {
-        case .removed:
-            failure = nil
-        case .failed(let status):
-            // Truthful state, not a cleared screen. `reload` below re-reads the
-            // vault, so the licence correctly still shows as installed — and
-            // without this line that reads as a removal that mysteriously undid
-            // itself, which is the one reading that stops somebody retrying.
-            failure = LicenceMessage.couldNotRemove(status: status)
+        guard let stored = record else { return }
+        working = .removing
+        failure = nil
+        licenceFailure = nil
+        Task { @MainActor in
+            let outcome = await LicenceStore.deactivate(stored, transport: transport)
+            switch LicenceStore.remove(in: vault) {
+            case .removed:
+                removal = outcome
+                // Removed on purpose, so the next launch without Pro has
+                // nothing to announce (`ProEnded`).
+                RunPro.forget()
+            case .failed(let status):
+                // Truthful state, not a cleared screen. `reload` below re-reads the
+                // vault, so the licence correctly still shows as installed — and
+                // without this line that reads as a removal that mysteriously undid
+                // itself, which is the one reading that stops somebody retrying.
+                licenceFailure = LicenceMessage.couldNotRemove(status: status)
+            }
+            working = nil
+            reload()
         }
-        reload()
+    }
+}
+
+/// A licence key on the clipboard, offered on the way back from Polar's
+/// checkout.
+enum ClipboardKey {
+    /// The clipboard's change count when Buy was pressed: the person is off
+    /// to buy, and comes back with the key copied from the email. Taken by
+    /// the first look after something new is copied.
+    @MainActor static var boughtAt: Int?
+
+    /// Read only when that cannot raise macOS's paste alert — Meetfacts is
+    /// set to Always Allow — or once something new is on the clipboard after
+    /// Buy, when looking is what the person expects. Opening the pane must
+    /// not make the Mac ask whether Meetfacts may read the clipboard.
+    @MainActor
+    static func peek(from board: NSPasteboard) -> String? {
+        guard board.accessBehavior != .alwaysDeny else { return nil }
+        let asked = boughtAt.map { $0 != board.changeCount } ?? false
+        if asked { boughtAt = nil }
+        guard asked || board.accessBehavior == .alwaysAllow, let text = board.string(forType: .string)
+        else { return nil }
+        return LicenceKey.extract(from: text)
     }
 }
