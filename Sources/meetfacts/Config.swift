@@ -435,9 +435,18 @@ enum SetAside {
             n += 1
         }
         if let data {
-            // Settings can hold a token: owner-only, as `Config` writes them.
-            try data.write(to: dest, options: .withoutOverwriting)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+            // Settings can hold a token: owner-only from the first byte, as
+            // `Config` writes them, and never over a file already there.
+            let fd = open(dest.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            do {
+                try file.write(contentsOf: data)
+                try file.close()
+            } catch {
+                try? fm.removeItem(at: dest)
+                throw error
+            }
         } else {
             try fm.moveItem(at: url, to: dest)
         }

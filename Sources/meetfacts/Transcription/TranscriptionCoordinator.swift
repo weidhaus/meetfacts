@@ -154,6 +154,10 @@ actor TranscriptionCoordinator {
     /// never queued either way. `rescan`: a folder that looked live is looked
     /// at once more, `liveWindow` later.
     func resumePending(roots: [URL], recover: Bool = true, skipping: [URL] = [], rescan: Bool = true) {
+        // Once a launch: tracks a full disk left uncompressed, now there is room.
+        if recover, rescan {
+            for dir in roots.flatMap({ Self.compressionRetries(in: $0, skipping: skipping) }) { Self.compressIfPending(in: dir) }
+        }
         guard Config.transcriptionEnabled() else {
             // Nothing to queue, but a recording a quit stopped before its
             // enqueue still has LPCM tracks and an on_stop hook to run.
@@ -169,7 +173,7 @@ actor TranscriptionCoordinator {
             queue.append(.session(dir))
         }
         for dir in found.flatMap(\.interrupted) where !queue.contains(.session(dir)) && current != .session(dir) {
-            if Self.markInterrupted(dir) { notifyFailed(dir, title: SessionStore.load(dir: dir).title) }
+            if Self.markInterrupted(dir) { notifyInterrupted(dir) }
         }
         // Only while automatic summaries still run; otherwise the window's
         // Generate Summary is the way, and nothing is started unasked.
@@ -332,6 +336,40 @@ actor TranscriptionCoordinator {
         }
     }
 
+    /// How often a session's tracks are tried before those that fail are
+    /// left as LPCM for good (`compress_attempts`).
+    static let compressAttempts = 3
+
+    /// Sessions whose tracks failed to compress (`compress_failed`), tried
+    /// fewer than `compressAttempts` times, on a volume with twice those
+    /// tracks' size free: tried again at launch (`resumePending`). A full disk
+    /// that left an hour at a gigabyte may have room by then; one that still
+    /// hasn't is not filled up trying. `free` is the bytes free where a folder is.
+    static func compressionRetries(
+        in root: URL, skipping: [URL], free: (URL) -> Int? = { TranscriptionCoordinator.freeBytes(at: $0) }
+    ) -> [URL] {
+        let skipped = Set(skipping.map(key))
+        let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        return entries.filter { dir in
+            guard !skipped.contains(key(dir)),
+                let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
+                let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let failed = meta["compress_failed"] as? [String],
+                (meta["compress_attempts"] as? Int ?? 0) < compressAttempts
+            else { return false }
+            let bytes = failed.reduce(0) {
+                $0 + ((try? dir.appendingPathComponent($1).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+            return (free(dir) ?? 0) >= 2 * bytes
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// Bytes free on the volume holding `url`: really free, not counting
+    /// purgeable space, which the encoder can't write into before it is purged.
+    static func freeBytes(at url: URL) -> Int? {
+        (try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity
+    }
+
     /// Compress a stopped session's tracks if its meta.json says they are
     /// still LPCM, then say they are not. Before transcribing, so nothing
     /// reads a track while it is rewritten; on the queue, so stopping never
@@ -342,11 +380,13 @@ actor TranscriptionCoordinator {
             var meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             meta["compressed"] as? Bool == false
         else { return }
-        // Per track: one that failed stays LPCM, named in `compress_failed`,
-        // and is tried again the next time the queue takes this session.
+        // Per track: one that failed stays LPCM, named in `compress_failed`
+        // and counted in `compress_attempts`; it is tried again the next time
+        // the queue takes this session, and at launch (`compressionRetries`).
         let failed = RecordingSession.compressTracks(in: dir)
         meta["compressed"] = failed.isEmpty
         meta["compress_failed"] = failed.isEmpty ? nil : failed
+        meta["compress_attempts"] = failed.isEmpty ? nil : (meta["compress_attempts"] as? Int ?? 0) + 1
         if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: url, options: .atomic)
         }
@@ -358,6 +398,12 @@ actor TranscriptionCoordinator {
     /// tracks slightly. A slightly skewed transcript beats none.
     static func recoverMeta(in dir: URL) {
         let fm = FileManager.default
+        let url = dir.appendingPathComponent("meta.json")
+        // One there is rebuilt only when its bytes read and don't parse, as
+        // for the tracks (`bytesRead`). Not allowed, evicted to iCloud, on a
+        // volume gone away: nothing is wrong with it, and the session waits
+        // as it is for a launch that can read it.
+        if fm.fileExists(atPath: url.path), !bytesRead(url) { return }
         var files: [String: String] = [:]
         for (key, name) in [("mic", "mic.caf"), ("system", "system.caf")]
         where fm.fileExists(atPath: dir.appendingPathComponent(name).path) {
@@ -397,7 +443,6 @@ actor TranscriptionCoordinator {
                 withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         else { return }
         // One that can't be read is kept beside it, never written over.
-        let url = dir.appendingPathComponent("meta.json")
         if fm.fileExists(atPath: url.path) {
             guard (try? SetAside.keep(url, "corrupt")) != nil else { return }
         }
@@ -550,6 +595,21 @@ actor TranscriptionCoordinator {
         // An enqueue that landed between the loop exiting and the release
         // finishing would otherwise sit until the next enqueue.
         drainIfIdle()
+    }
+
+    /// The banner for a session Meetfacts died transcribing, found at
+    /// launch: posted then, before macOS had said whether notifications may
+    /// show, it was dropped, and `markInterrupted` never says it twice. So it
+    /// waits, as "Stopped unexpectedly" does, two seconds, and on while the
+    /// answer is still to come (`Notifications.isUndecided`, two minutes at
+    /// most). Not for a session retried and transcribed meanwhile.
+    private func notifyInterrupted(_ dir: URL) {
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            while Notifications.isUndecided { try? await Task.sleep(for: .seconds(1)) }
+            guard !Self.transcribed(dir), current != .session(dir), !queue.contains(.session(dir)) else { return }
+            notifyFailed(dir, title: SessionStore.load(dir: dir).title)
+        }
     }
 
     private func notifyFailed(_ dir: URL, title: String) {

@@ -6,9 +6,12 @@ import AppKit
 /// Kept, on purpose, and named in the confirmation: every recordings folder,
 /// current and past, and the voice-notes folder; the trial file and its
 /// keychain item, so a reinstall does not start a fresh trial; the licence,
-/// so it keeps Pro; the speaker names; the settings and the preferences,
-/// which say where the recordings are — only "onboarded" is taken out, so a
-/// reinstall gets the welcome and the model download again. Never touched:
+/// so it keeps Pro; the speaker names, and any copy of them Meetfacts
+/// couldn't read (`speakers.json.corrupt-…`), voice prints like them; the
+/// settings and the preferences, which say where the recordings are — only
+/// "onboarded" is taken out, so a reinstall gets the welcome and the model
+/// download again. A copy of a settings file it couldn't read
+/// (`config.json.broken-…`) goes: it may hold a token. Never touched:
 /// FluidAudio's folder and the Hub's ~/Documents/huggingface, which HoldFn
 /// shares, and anything in Downloads.
 ///
@@ -131,14 +134,19 @@ enum Uninstall {
         }
     }
 
-    /// What stays, in the confirmation's words, recordings first. Pure.
-    static func kept(recordings: URL, earlier: Int, voiceNotes: URL?, licence: Bool) -> [String] {
+    /// What stays, in the confirmation's words, recordings first.
+    /// `unreadableVoices`: copies of the speaker names Meetfacts couldn't
+    /// read are kept beside them. Pure.
+    static func kept(
+        recordings: URL, earlier: Int, voiceNotes: URL?, licence: Bool, unreadableVoices: Bool = false
+    ) -> [String] {
         func place(_ url: URL) -> String { (url.path as NSString).abbreviatingWithTildeInPath }
         let before = earlier == 0 ? "" : earlier == 1 ? ", and in the folder you used before" : ", and in the \(earlier) folders you used before"
         return ["Your recordings, transcripts and summaries, in \(place(recordings))\(before)"]
             + (voiceNotes.map { ["Your voice notes, in \(place($0))"] } ?? [])
+            + ["Speaker names and settings, so a reinstall finds your recordings"]
+            + (unreadableVoices ? ["Copies of your speaker names Meetfacts couldn’t read, beside them"] : [])
             + [
-                "Speaker names and settings, so a reinstall finds your recordings",
                 licence ? "Your licence and your trial" : "Your trial",
                 "Permissions you gave Meetfacts, until you remove them in System Settings › Privacy & Security",
             ]
@@ -151,7 +159,8 @@ enum Uninstall {
         let voice = Config.voiceNotesFolder()
         return kept(
             recordings: current, earlier: Config.recordingRoots(current: current).count - 1,
-            voiceNotes: FileManager.default.fileExists(atPath: voice.path) ? voice : nil, licence: licence)
+            voiceNotes: FileManager.default.fileExists(atPath: voice.path) ? voice : nil, licence: licence,
+            unreadableVoices: !SetAside.kept(SpeakerRegistry.url, "corrupt").isEmpty)
     }
 
     /// Set once removal begins, so nothing quitting writes any of it back
@@ -159,10 +168,14 @@ enum Uninstall {
     nonisolated(unsafe) static var done = false
 
     /// Everything, from `home`. `protected` are the recordings and voice-notes
-    /// folders, as written and as resolved (`live`). Pure.
+    /// folders, as written and as resolved (`live`). Pure, but for listing
+    /// the copies of files Meetfacts couldn't read (`SetAside`).
     static func plan(home: URL, uid: uid_t, app: URL?, protected extra: [String]) -> Plan {
         let root = home.standardized.path
         func at(_ relative: String) -> String { root + "/" + relative }
+        func setAside(_ folder: String, _ file: String, _ label: String) -> [String] {
+            SetAside.kept(URL(fileURLWithPath: at("\(folder)/\(file)")), label).map { at("\(folder)/\($0.lastPathComponent)") }
+        }
         let id = LoginItem.label
         let items = [
             Item(
@@ -178,13 +191,15 @@ enum Uninstall {
                 at("Library/Logs/meetfacts.out.log"), at("Library/Logs/meetfacts.err.log"),
                 at("Library/Application Support/meetfacts/heartbeat.json"),
             ]),
+            Item(title: "Copies of a settings file Meetfacts couldn’t read",
+                 paths: setAside(".config/meetfacts", "config.json", "broken")),
             Item(title: "A licence file Meetfacts no longer uses", paths: leftovers.map(at)),
         ]
         let kept = [
             "Library/Application Support/Meetfacts/trial", "Library/Application Support/Meetfacts/speakers.json",
             ".config/meetfacts/config.json", "Library/Preferences/\(id).plist",
             "Library/Application Support/FluidAudio", "Documents/huggingface", "Downloads", "Recordings", "Transcribe",
-        ].map(at)
+        ].map(at) + setAside("Library/Application Support/Meetfacts", "speakers.json", "corrupt")
         let shared = [
             "", "Library", "Library/Application Support", "Library/Application Support/Meetfacts",
             "Library/Application Support/meetfacts", "Library/Caches", "Library/HTTPStorages", "Library/WebKit",

@@ -35,6 +35,9 @@ struct OnboardingView: View {
     var offersLogin = false
     /// Where recordings are saved, as the last page says it.
     var recordingsFolder = (Config.resolveRoot(cliOverride: nil).path as NSString).abbreviatingWithTildeInPath
+    /// Why nothing here is kept, finishing included, said on the welcome
+    /// (`settingsProblem`); nil while the settings read.
+    var settingsProblem: String?
 
     private var installer: ModelInstaller { .shared }
     @State private var asking = false
@@ -92,7 +95,8 @@ struct OnboardingView: View {
                 Image(decorative: BrandMark.icon(256), scale: 2).resizable().frame(width: 96, height: 96),
                 "Welcome to Meetfacts",
                 "Keep the conversation. Meetfacts records your meetings and turns them into searchable transcripts on your Mac."
-                    + (Self.trialLine(trialDaysLeft).map { " " + $0 } ?? ""))
+                    + (Self.trialLine(trialDaysLeft).map { " " + $0 } ?? ""),
+                note: settingsProblem)
         case .microphone:
             screen(
                 symbol("mic.fill"),
@@ -177,6 +181,13 @@ struct OnboardingView: View {
                     .foregroundStyle(Studio.textPrimary)
             }
         }
+    }
+
+    /// What the welcome says while the settings file can't be read: that
+    /// this window, finished or not, opens again at every launch until it
+    /// can, rather than coming back without a word. Pure.
+    nonisolated static func settingsProblem(unreadable: Bool) -> String? {
+        unreadable ? Config.Unreadable().description + " Until then, this window opens at every launch." : nil
     }
 
     /// The welcome's word on the trial, while it runs. Pure.
@@ -724,7 +735,8 @@ final class OnboardingWindow {
             },
             onPage: { try? Config.set(Self.stepKey, to: $0.key) },
             trialDaysLeft: { if case .trial(let left) = entitlement { return left } else { return nil } }(),
-            showsSummaries: entitlement.allowsPro, offersLogin: Self.offersLogin)
+            showsSummaries: entitlement.allowsPro, offersLogin: Self.offersLogin,
+            settingsProblem: OnboardingView.settingsProblem(unreadable: Config.isUnreadable()))
         let host = NSHostingView(
             rootView: view.preferredColorScheme(AppearanceMode.named(Config.appearanceMode()).colorScheme))
         window.contentView = host

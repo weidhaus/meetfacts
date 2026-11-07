@@ -375,20 +375,22 @@ struct OMLXEngine: SummaryEngine {
     /// The most a summary reply may run to.
     static let replyTokens = 8_192
 
-    /// The summary text in an OpenAI-shaped reply. A reply with no text that
-    /// stopped at its length limit is a model that ran out of room (most often
-    /// still thinking), which another model fixes; anything else is a reply
+    /// The summary text in an OpenAI-shaped reply. A reply that stopped at
+    /// its length limit is a model that ran out of room (most often still
+    /// thinking), which another model fixes — with text or without: text cut
+    /// off there is the start of an answer, and a part's notes read as whole
+    /// would be summarized as all of that part. A reply with no text is one
     /// that could not be read. Pure.
     static func reply(from data: Data) throws -> String {
         let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let choice = (object?["choices"] as? [[String: Any]])?.first
+        if choice?["finish_reason"] as? String == "length" { throw SummaryError.ranOutOfRoom }
         let message = choice?["message"] as? [String: Any]
         if let content = message?["content"] as? String,
             !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
             return content
         }
-        if choice?["finish_reason"] as? String == "length" { throw SummaryError.ranOutOfRoom }
         throw SummaryError.badResponse("oMLX's reply had no message content")
     }
 

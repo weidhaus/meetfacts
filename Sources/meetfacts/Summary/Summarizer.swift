@@ -260,6 +260,9 @@ enum Summarizer {
             var notes: [Piece] = []
             for (index, part) in parts.enumerated() {
                 onProgress?(.condensing(part: index + 1, of: parts.count))
+                // Notes cut off at the reply limit throw (`OMLXEngine.reply`),
+                // and the summary fails saying the model ran out of room:
+                // never a summary of the part's start, counted as all of it.
                 notes.append(Piece(text: try await engine.condense(joined(part)), reach: part.last?.reach ?? 0))
             }
             guard joined(notes).count < joined(pieces).count else { break }

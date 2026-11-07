@@ -260,14 +260,17 @@ enum Push {
     /// Loopback, private LAN (10/8, 172.16/12, 192.168/16), Tailscale
     /// (100.64/10, *.ts.net), IPv6 ULA (fc00::/7), *.local or a single-label
     /// name. Decided by the name itself, never by resolving it, as for oMLX
-    /// (`OMLXEngine.isLoopback`). Numbers are read the way the resolver reads
-    /// them, so "2130706433" is 127.0.0.1 and "134744072" is a public address.
+    /// (`OMLXEngine.isLoopback`). A dotted quad is read as the resolver reads
+    /// it, `inet_pton`'s way: "012.0.0.1" is 12.0.0.1, which `inet_aton`
+    /// read as 10.0.0.1, and nothing may trail it. Any other way of writing
+    /// a number — "2130706433", "127.1", "0x7f000001" — is refused, wherever
+    /// it would reach: a last label that starts with a digit is no name.
     static func isPrivate(_ host: String?) -> Bool {
         guard var host = host?.lowercased(), !host.isEmpty else { return false }
         if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
         if host.hasSuffix(".") { host.removeLast() }
         var v4 = in_addr()
-        if inet_aton(host, &v4) != 0 { return isPrivate(v4: UInt32(bigEndian: v4.s_addr)) }
+        if inet_pton(AF_INET, host, &v4) == 1 { return isPrivate(v4: UInt32(bigEndian: v4.s_addr)) }
         var v6 = in6_addr()
         if inet_pton(AF_INET6, host, &v6) == 1 {
             let b = withUnsafeBytes(of: v6) { Array($0) }
@@ -277,7 +280,9 @@ enum Push {
             }
             return b[0] & 0xfe == 0xfc  // fc00::/7
         }
-        guard !host.isEmpty, !host.contains(":") else { return false }
+        guard !host.isEmpty, !host.contains(":"),
+            host.split(separator: ".").last?.first.map({ $0.isASCII && $0.isNumber }) != true
+        else { return false }
         return !host.contains(".") || host.hasSuffix(".local") || host.hasSuffix(".ts.net")
     }
 
