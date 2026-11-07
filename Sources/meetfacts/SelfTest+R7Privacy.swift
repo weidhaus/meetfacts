@@ -184,6 +184,6 @@ extension SelfTest {
         try Data("{\"consent_enabled\": fal".utf8).write(to: dir.appendingPathComponent("config.json"))
         let restore = Self.setEnv("MEETFACTS_CONFIG", dir.appendingPathComponent("config.json").path)
         defer { restore() }
-        c.expect(Consent.isEnabled, Config.isUnreadable(), "settings that can't be read ask first (fails closed)")
+        c.expect([Config.isUnreadable(), Consent.isEnabled], [true, true], "settings that can't be read ask first (fails closed)")
     }
 }
