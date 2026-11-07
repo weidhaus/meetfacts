@@ -49,6 +49,8 @@ final class Health {
     struct Alert: Equatable {
         let title: String
         let body: String
+        /// What the phone is told instead (`pushText`).
+        let push: String
         let urgent: Bool
         /// What the notification opens when clicked.
         let link: String?
@@ -119,7 +121,8 @@ final class Health {
         guard let gone = drop(id) else { return }
         let at = now()
         if let resolved, gone.announced, at.timeIntervalSince(gone.raisedAt) >= Self.resolvedAfter {
-            post(Alert(title: "Meetfacts — \(resolved)", body: "Was: \(gone.text)", urgent: false, link: nil))
+            post(Alert(title: "Meetfacts — \(resolved)", body: "Was: \(gone.text)",
+                       push: "Resolved: \(Self.pushText(for: id))", urgent: false, link: nil))
             cleared[id] = nil
         } else if gone.announced {
             cleared[id] = at
@@ -157,7 +160,26 @@ final class Health {
     private func announce(_ problem: inout Problem) {
         problem.announced = true
         post(Alert(title: "Meetfacts — \(problem.text)", body: problem.detail ?? problem.text,
+                   push: Self.pushText(for: problem.id),
                    urgent: problem.severity == .critical, link: problem.settingsURL ?? AppLink.menu))
+    }
+
+    /// The kind of problem `id` is, for the phone: never the menu's words,
+    /// which can name a meeting or a microphone, because the ntfy topic sits
+    /// on a server the user named, not necessarily one they run.
+    nonisolated static func pushText(for id: String) -> String {
+        switch id {
+        case _ where id.hasPrefix("rec.mic."): return "Microphone not recording"
+        case "rec.system.stopped", "rec.system.silent": return "Call audio not recording"
+        case "rec.system.quiet": return "No sound from the other side yet"
+        case "rec.write": return "Recording not being saved"
+        case "rec.start": return "Recording didn’t start"
+        case "disk.space": return "Low disk space"
+        case "settings.save": return "A setting wasn’t saved"
+        // Doctor's check names are its own fixed words ("microphone", "recordings folder").
+        case _ where id.hasPrefix("doctor."): return "Check failed: \(id.dropFirst("doctor.".count))"
+        default: return "A problem on your Mac"
+        }
     }
 
     @discardableResult
@@ -190,13 +212,14 @@ enum AppLink {
 
 /// A notification on the Mac and, when `alerts_ntfy_url` is configured, a
 /// push to the phone — for the moments the user is not looking at the Mac.
-/// `category`, `id` and `userInfo` as for `notifyUser`; the push carries the words only.
+/// `category`, `id` and `userInfo` as for `notifyUser`. The push says `push`
+/// alone: the kind of problem, never a meeting title or a device name.
 func alertUser(
-    title: String, body: String, urgent: Bool = true, category: String? = nil, id: String? = nil,
+    title: String, body: String, push: String, urgent: Bool = true, category: String? = nil, id: String? = nil,
     userInfo: [String: String] = [:]
 ) {
     notifyUser(title: title, body: body, category: category, id: id, userInfo: userInfo)
-    Push.send(title: title, body: body, urgent: urgent)
+    Push.send(push, urgent: urgent)
 }
 
 /// ntfy push. `alerts_ntfy_url` is the topic URL (https://host/topic);
@@ -204,9 +227,12 @@ func alertUser(
 /// token. Published as JSON to the server root, because ntfy's Title header
 /// cannot carry "—" or umlauts.
 enum Push {
+    /// Every push's title; the message says which kind of problem.
+    static func title(urgent: Bool) -> String { urgent ? "Meetfacts needs attention" : "Meetfacts" }
+
     static func request(title: String, body: String, urgent: Bool, url: URL, token: String?) -> URLRequest? {
         let topic = url.lastPathComponent
-        guard url.scheme == "https" || url.scheme == "http", !topic.isEmpty, topic != "/" else { return nil }
+        guard allows(url), !topic.isEmpty, topic != "/" else { return nil }
         var request = URLRequest(url: url.deletingLastPathComponent(), timeoutInterval: 15)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -221,16 +247,64 @@ enum Push {
         return request
     }
 
-    static func send(title: String, body: String, urgent: Bool) {
+    /// HTTPS anywhere; plain HTTP only where the push and its token cross no
+    /// one else's network: this Mac, the local network, or a Tailscale tailnet.
+    static func allows(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "https": return true
+        case "http": return isPrivate(url.host(percentEncoded: false))
+        default: return false
+        }
+    }
+
+    /// Loopback, private LAN (10/8, 172.16/12, 192.168/16), Tailscale
+    /// (100.64/10, *.ts.net), IPv6 ULA (fc00::/7), *.local or a single-label
+    /// name. Decided by the name itself, never by resolving it, as for oMLX
+    /// (`OMLXEngine.isLoopback`). Numbers are read the way the resolver reads
+    /// them, so "2130706433" is 127.0.0.1 and "134744072" is a public address.
+    static func isPrivate(_ host: String?) -> Bool {
+        guard var host = host?.lowercased(), !host.isEmpty else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if host.hasSuffix(".") { host.removeLast() }
+        var v4 = in_addr()
+        if inet_aton(host, &v4) != 0 { return isPrivate(v4: UInt32(bigEndian: v4.s_addr)) }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, host, &v6) == 1 {
+            let b = withUnsafeBytes(of: v6) { Array($0) }
+            if b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1 { return true }  // ::1
+            if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff {  // ::ffff:a.b.c.d
+                return isPrivate(v4: b[12...].reduce(0) { $0 << 8 | UInt32($1) })
+            }
+            return b[0] & 0xfe == 0xfc  // fc00::/7
+        }
+        guard !host.isEmpty, !host.contains(":") else { return false }
+        return !host.contains(".") || host.hasSuffix(".local") || host.hasSuffix(".ts.net")
+    }
+
+    /// Why `url` gets no pushes, in plain words: for the menu and the CLI.
+    static func refusal(_ url: URL) -> String {
+        "Meetfacts sends alerts only over HTTPS, or over plain HTTP to this Mac, your local network or Tailscale. "
+            + "Set an https:// address with: meetfacts config --alerts-ntfy-url"
+    }
+
+    private static func isPrivate(v4 a: UInt32) -> Bool {
+        a >> 24 == 127 || a >> 24 == 10 || a >> 20 == 0xAC1 || a >> 16 == 0xC0A8 || a >> 22 == 0x191
+    }
+
+    /// Its own: never caching to disk, and never following a redirect, which
+    /// would carry the token to an address `allows` never saw.
+    static let session = URLSession(configuration: .ephemeral, delegate: OMLXEngine.refusal, delegateQueue: nil)
+
+    static func send(_ text: String, urgent: Bool) {
         guard let url = Config.alertsNtfyURL(),
               let request = request(
-                title: title, body: body, urgent: urgent, url: url, token: Config.alertsNtfyToken())
+                title: title(urgent: urgent), body: text, urgent: urgent, url: url, token: Config.alertsNtfyToken())
         else { return }
-        URLSession.shared.dataTask(with: request) { _, response, error in
+        session.dataTask(with: request) { _, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard error != nil || !(200..<300).contains(status) else { return }
             FileHandle.standardError.write(Data(
-                "push failed: \(error.map { "\($0)" } ?? "HTTP \(status)") — \(title)\n".utf8))
+                "push failed: \(error.map { "\($0)" } ?? "HTTP \(status)") — \(text)\n".utf8))
         }.resume()
     }
 }

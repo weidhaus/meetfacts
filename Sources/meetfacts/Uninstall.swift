@@ -178,6 +178,7 @@ enum Uninstall {
                 at("Library/Logs/meetfacts.out.log"), at("Library/Logs/meetfacts.err.log"),
                 at("Library/Application Support/meetfacts/heartbeat.json"),
             ]),
+            Item(title: "A licence file Meetfacts no longer uses", paths: leftovers.map(at)),
         ]
         let kept = [
             "Library/Application Support/Meetfacts/trial", "Library/Application Support/Meetfacts/speakers.json",
@@ -196,6 +197,15 @@ enum Uninstall {
             launchctl: [["remove", Updater.comebackJob]]
                 + (Install.formerLabels + [id]).map { ["bootout", "gui/\(uid)/\($0)"] },
             protected: kept + extra, shared: shared)
+    }
+
+    /// What older versions left that nothing reads any more, from the home:
+    /// the Ed25519-era licence, unread since Polar decides Pro (e6a9761).
+    /// Removed at launch (`removeLeftovers`) and by Uninstall.
+    static let leftovers = ["Library/Application Support/Meetfacts/licence.txt"]
+
+    static func removeLeftovers(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        for path in leftovers { try? FileManager.default.removeItem(at: home.appendingPathComponent(path)) }
     }
 
     // MARK: - Paths

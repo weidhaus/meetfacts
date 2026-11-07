@@ -32,6 +32,13 @@ enum Notifications {
         static let id = "meetfacts.auto-stop"
     }
 
+    /// "Stopped unexpectedly" mid-recording, with the button that starts a
+    /// new one — through the normal start, consent step included. Never by itself.
+    enum StoppedUnexpectedly {
+        static let category = "meetfacts.stopped-unexpectedly"
+        static let resumeRecording = "meetfacts.resume-recording"
+    }
+
     /// userInfo keys: the session folder a notification is about (its full
     /// path, `AppController.sessionDir`), and a System Settings URL or
     /// `AppLink` it opens. A click with neither does nothing.
@@ -225,8 +232,9 @@ enum Notifications {
     /// the system has never seen shows up with no button at all. Both entry
     /// points call this, so the CLI's test notification carries the same
     /// button as the daemon's real one.
-    /// Again before each meeting notification: whether Start Recording brings
-    /// Meetfacts forward follows the consent setting, which can change at any time.
+    /// Again before each notification that starts a recording: whether its
+    /// button brings Meetfacts forward follows the consent setting, which can
+    /// change at any time.
     static func registerCategories(on center: UNUserNotificationCenter = .current()) {
         center.setNotificationCategories([
             UNNotificationCategory(
@@ -248,6 +256,14 @@ enum Notifications {
             UNNotificationCategory(
                 identifier: AutoStop.category,
                 actions: [UNNotificationAction(identifier: AutoStop.keepRecording, title: "Keep Recording", options: [])],
+                intentIdentifiers: [], options: []),
+            UNNotificationCategory(
+                identifier: StoppedUnexpectedly.category,
+                actions: [
+                    UNNotificationAction(
+                        identifier: StoppedUnexpectedly.resumeRecording, title: "Resume Recording",
+                        options: Consent.isEnabled ? [.foreground] : [])
+                ],
                 intentIdentifiers: [], options: []),
         ])
     }
@@ -357,7 +373,8 @@ func notifyUser(
     // switched Meetfacts' notifications off. The menu, and the phone push
     // when one is set, still carry every problem.
     guard Notifications.isAuthorized else {
-        FileHandle.standardError.write(Data("notification not shown (not allowed): \(title)\n".utf8))
+        // Not the title: it can be a meeting's, and the log is no place for one.
+        FileHandle.standardError.write(Data("notification not shown (not allowed)\n".utf8))
         return
     }
     let content = UNMutableNotificationContent()
@@ -366,7 +383,9 @@ func notifyUser(
     content.userInfo = userInfo
     if let category {
         content.categoryIdentifier = category
-        if category == Notifications.Meeting.category { Notifications.registerCategories() }
+        if category == Notifications.Meeting.category || category == Notifications.StoppedUnexpectedly.category {
+            Notifications.registerCategories()
+        }
     }
     UNUserNotificationCenter.current().add(
         UNNotificationRequest(identifier: id ?? UUID().uuidString, content: content, trigger: nil)

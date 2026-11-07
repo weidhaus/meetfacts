@@ -1,6 +1,7 @@
 import ArgumentParser
 import CryptoKit
 import Foundation
+import MachO
 import Security
 
 /// Manage meetfacts's LaunchAgent so the daemon starts at login.
@@ -411,6 +412,22 @@ extension Install {
         }
     }
 
+    /// PrivacyInfo.xcprivacy as this binary carries it (Package.swift,
+    /// `-sectcreate __TEXT __privacy_info`): there whatever directory the
+    /// build is bundled from. Nil for a build without it.
+    static var privacyManifest: Data? {
+        var size: UInt = 0
+        let header = #dsohandle.assumingMemoryBound(to: mach_header_64.self)
+        guard let bytes = getsectiondata(header, "__TEXT", "__privacy_info", &size), size > 0 else { return nil }
+        return Data(bytes: bytes, count: Int(size))
+    }
+
+    /// Into the bundle's Resources, where macOS looks for it. False if this build has none.
+    static func writePrivacyManifest(into resources: URL) -> Bool {
+        guard let data = privacyManifest else { return false }
+        return (try? data.write(to: resources.appendingPathComponent("PrivacyInfo.xcprivacy"))) != nil
+    }
+
     /// Build a signed .app at `destination`.
     ///
     /// Split out of the installer so `meetfacts bundle` can produce the same
@@ -456,6 +473,11 @@ extension Install {
         // Start/Stop Recording for Shortcuts and Siri; before signing, so it is sealed.
         IntentsMetadata.write(into: resources, binary: binary,
                               minimumSystem: info["LSMinimumSystemVersion"] as? String ?? "26.0")
+        // Also before signing. Never a bundle without it.
+        guard Self.writePrivacyManifest(into: resources) else {
+            FileHandle.standardError.write(Data("this build carries no PrivacyInfo.xcprivacy\n".utf8))
+            throw ExitCode(1)
+        }
 
         let plist = try PropertyListSerialization.data(
             fromPropertyList: info, format: .xml, options: 0)

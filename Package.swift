@@ -17,7 +17,7 @@ let package = Package(
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
-            exclude: ["Info.plist"],
+            exclude: ["Info.plist", "PrivacyInfo.xcprivacy"],
             // Stated explicitly rather than inherited from the tools version:
             // strict concurrency is the check that turns a wrong-actor bug
             // into a compile error instead of a SIGTRAP at launch.
@@ -31,6 +31,13 @@ let package = Package(
                     "-Xlinker", "__TEXT",
                     "-Xlinker", "__info_plist",
                     "-Xlinker", "Sources/meetfacts/Info.plist",
+                    // The privacy manifest rides along the same way, so
+                    // `meetfacts bundle` from any build puts it in Resources
+                    // (`Install.privacyManifest`).
+                    "-Xlinker", "-sectcreate",
+                    "-Xlinker", "__TEXT",
+                    "-Xlinker", "__privacy_info",
+                    "-Xlinker", "Sources/meetfacts/PrivacyInfo.xcprivacy",
                 ]),
             ]
         ),

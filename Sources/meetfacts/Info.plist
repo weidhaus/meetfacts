@@ -17,9 +17,9 @@
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Meetfacts records system audio (the other side of your meetings) so you can transcribe them later. Audio never leaves this Mac.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Meetfacts reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar, and nothing leaves this Mac.</string>
+	<string>Meetfacts reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar. If your summary server is another computer, the title and names go to it with the transcript.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Meetfacts reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar, and nothing leaves this Mac.</string>
+	<string>Meetfacts reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar. If your summary server is another computer, the title and names go to it with the transcript.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Meetfacts records your microphone during meetings so you can transcribe them later. Audio never leaves this Mac.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>

@@ -303,6 +303,7 @@ enum SessionStore {
     }
 
     static func load(dir: URL) -> Session {
+        tighten(dir)
         let fm = FileManager.default
         func exists(_ name: String) -> Bool {
             fm.fileExists(atPath: dir.appendingPathComponent(name).path)
@@ -332,6 +333,18 @@ enum SessionStore {
             nothingSaid: hasTranscript && saysNothing(dir),
             logTail: hasTranscript ? nil : NoTranscript.logTail(in: dir)
         )
+    }
+
+    /// A session folder from before they were made owner-only (0700,
+    /// `RecordingSession`), tightened as it is listed or opened: the meeting
+    /// inside is no other account's to read. Only a real folder named as a
+    /// session; never what a link points at, nor the recordings folder.
+    static func tighten(_ dir: URL) {
+        var info = stat()
+        guard lstat(dir.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o077 != 0,
+            info.st_uid == getuid(), date(fromFolderName: dir.lastPathComponent) != nil
+        else { return }
+        chmod(dir.path, info.st_mode & ~0o077)
     }
 
     /// One of each for every folder, rather than one per read: making a

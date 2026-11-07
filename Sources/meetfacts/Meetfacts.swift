@@ -168,16 +168,20 @@ struct NotifyCommand: ParsableCommand {
 
     func run() throws {
         if push {
+            if let url = Config.alertsNtfyURL(), !Push.allows(url) {
+                print("✗ \(Push.refusal(url))")
+                throw ExitCode(1)
+            }
             guard let url = Config.alertsNtfyURL(),
                   let request = Push.request(
-                    title: "Meetfacts — test", body: "Alerts reach this device.", urgent: false,
+                    title: Push.title(urgent: false), body: "Alerts reach this device.", urgent: false,
                     url: url, token: Config.alertsNtfyToken())
             else {
                 print("✗ no alerts_ntfy_url — set one with: meetfacts config --alerts-ntfy-url https://host/topic")
                 throw ExitCode(1)
             }
             let status = try runBlocking {
-                ((try await URLSession.shared.data(for: request)).1 as? HTTPURLResponse)?.statusCode ?? 0
+                ((try await Push.session.data(for: request)).1 as? HTTPURLResponse)?.statusCode ?? 0
             }
             guard (200..<300).contains(status) else {
                 print("✗ \(url.absoluteString) answered HTTP \(status)\(status == 401 || status == 403 ? " — check the token" : "")")
@@ -412,7 +416,7 @@ struct MeetingCommand: ParsableCommand {
         } else {
             print("attendees:")
             for a in context.attendees {
-                print("  \(a.name)\(a.isOrganizer ? " (organizer)" : "")\(a.email.map { " <\($0)>" } ?? "")")
+                print("  \(a.name)\(a.isOrganizer ? " (organizer)" : "")")
             }
         }
     }
@@ -479,6 +483,10 @@ struct ConfigCommand: ParsableCommand {
                     try Config.remove("alerts_ntfy_url")
                     try Config.remove("alerts_ntfy_token")
                 } else {
+                    if let parsed = URL(string: url), !Push.allows(parsed) {
+                        FileHandle.standardError.write(Data("\(Push.refusal(parsed))\n".utf8))
+                        throw ExitCode(1)
+                    }
                     guard let parsed = URL(string: url),
                           Push.request(title: "", body: "", urgent: true, url: parsed, token: nil) != nil
                     else {
@@ -642,7 +650,7 @@ final class AppController {
     private let health = Health(deferring: { id in
         AppController.holdsAlert(id, onboarding: AppController.onboardingVisible(), undecided: Notifications.isUndecided)
     }) {
-        alertUser(title: $0.title, body: $0.body, urgent: $0.urgent,
+        alertUser(title: $0.title, body: $0.body, push: $0.push, urgent: $0.urgent,
                   userInfo: $0.link.map { [Notifications.linkKey: $0] } ?? [:])
     }
     /// The self-check and heartbeat, once a minute whether or not recording.
@@ -752,14 +760,20 @@ final class AppController {
             self.retryTranscription(dir)
         }
         menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
-        if let gone = Heartbeat.uncleanExit(Heartbeat.read()) {
+        let lastBeat = Heartbeat.read()
+        if let gone = Heartbeat.uncleanExit(lastBeat) {
             FileHandle.standardError.write(Data("\(Health.stamp()) previous run ended unexpectedly\n".utf8))
+            // A recording it cut short gets Resume Recording: a new one, through
+            // the normal start and its consent step. Never started by itself.
+            let category = lastBeat?.recording == nil ? nil : Notifications.StoppedUnexpectedly.category
             // After Notifications.prepare has put its delegate in place, or
             // the banner is never shown.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                alertUser(title: "Meetfacts — Stopped unexpectedly", body: gone)
+                alertUser(title: "Meetfacts — Stopped unexpectedly", body: gone,
+                          push: "Meetfacts stopped unexpectedly", category: category)
             }
         }
+        Uninstall.removeLeftovers()
         beat(clean: false)
         // Every orderly quit — the menu, Sparkle, logout — goes through
         // terminate; a crash or a kill does not, which is what the next
@@ -1001,7 +1015,7 @@ final class AppController {
     /// is about: its session, its settings pane, or the menu.
     private func handleNotification(_ action: String, _ info: [String: String]) {
         switch action {
-        case Notifications.Meeting.startRecording:
+        case Notifications.Meeting.startRecording, Notifications.StoppedUnexpectedly.resumeRecording:
             guard session == nil, !starting else { return }
             askThenStart()
         case Notifications.TranscriptionFailed.retry:
@@ -1091,6 +1105,12 @@ final class AppController {
                 settingsURL: "x-apple.systempreferences:com.apple.settings.Storage")
         } else {
             health.clear("disk.space", resolved: "There’s enough disk space again")
+        }
+        // Said, not dropped: a push the transport rule refuses would otherwise just never arrive.
+        if let url = Config.alertsNtfyURL(), !Push.allows(url) {
+            health.report("alerts.push", "Alerts aren’t reaching your phone", detail: Push.refusal(url))
+        } else {
+            health.clear("alerts.push")
         }
     }
 
@@ -1416,13 +1436,14 @@ final class AppController {
         // Right as the meeting ends — not at the next look at the transcript.
         if !shortfalls.isEmpty {
             FileHandle.standardError.write(Data("  incomplete: \(shortfalls.joined(separator: " "))\n".utf8))
-            alertUser(title: "Meetfacts — \(title) is incomplete", body: shortfalls.joined(separator: " "), userInfo: opens)
+            alertUser(title: "Meetfacts — \(title) is incomplete", body: shortfalls.joined(separator: " "),
+                      push: "A recording is incomplete", userInfo: opens)
         }
         if automatically {
             // Replaces the countdown, under the same id; pushed like it.
             alertUser(
                 title: "Meetfacts — Recording stopped", body: "The meeting seemed over. \(title) is saved.",
-                urgent: false, id: Notifications.AutoStop.id, userInfo: opens)
+                push: "Recording stopped: the meeting seemed over", urgent: false, id: Notifications.AutoStop.id, userInfo: opens)
         } else if autoStop.promptedAt != nil {
             withdrawNotification(Notifications.AutoStop.id)
         }
@@ -1535,6 +1556,7 @@ final class AppController {
                 body: (AutoStop.quietLimit(autoStop) == AutoStop.quietAfterCall
                     ? "The call has ended and nothing has been heard for 2 minutes."
                     : "Nothing has been heard for 10 minutes.") + " Keep Recording if it’s still going.",
+                push: "Meeting seems over: stopping the recording in 60 s",
                 category: Notifications.AutoStop.category, id: Notifications.AutoStop.id,
                 userInfo: [Notifications.linkKey: AppLink.keepRecording])
         case .withdraw:
@@ -1641,7 +1663,7 @@ final class AppController {
             longRecordingNoted = true
             alertUser(
                 title: "Meetfacts — Still recording after 3 hours",
-                body: "Stop it from the menu if the meeting is over.",
+                body: "Stop it from the menu if the meeting is over.", push: "Still recording after 3 hours",
                 userInfo: [Notifications.linkKey: AppLink.menu])
         }
     }
@@ -1670,7 +1692,10 @@ final class AppController {
             session.sleptSeconds += slept
         }
         if let notice = Self.sleepNotice(after, title: title) {
-            alertUser(title: notice.title, body: notice.body, category: notice.category, userInfo: opens)
+            let push = if case .stopped = after { "Recording stopped while your Mac slept" } else {
+                "Recording paused while your Mac slept"
+            }
+            alertUser(title: notice.title, body: notice.body, push: push, category: notice.category, userInfo: opens)
         }
     }
 

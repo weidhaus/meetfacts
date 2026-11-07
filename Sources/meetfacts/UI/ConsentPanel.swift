@@ -15,8 +15,9 @@ enum Consent {
     /// Opt-in, off by default: the owner switched the step off on 2026-10-10
     /// (e46389b), and it comes back only for whoever turns it on in Settings
     /// (`consent_enabled`). Read at each start, so the switch applies to the
-    /// next recording without a restart.
-    static var isEnabled: Bool { Config.consentEnabled() }
+    /// next recording without a restart. On while the settings file cannot be
+    /// read: whether the step was wanted is then unknown, so it is asked.
+    static var isEnabled: Bool { Config.isUnreadable() || Config.consentEnabled() }
 
     enum Language: String, CaseIterable, Identifiable, Sendable {
         case deSie = "de-Sie"
@@ -34,18 +35,29 @@ enum Consent {
         }
 
         /// What the owner reads out before starting.
-        var question: String {
+        var question: String { question(elsewhere: false) }
+
+        /// `elsewhere`: summaries are written on another machine
+        /// (`SessionStore.summaryHost`), which then gets the transcript, so
+        /// "isn't shared with anyone" would be untrue.
+        func question(elsewhere: Bool) -> String {
             let german =
                 "Bevor wir anfangen: Ich würde unser Gespräch gern aufnehmen, damit ich es später "
-                + "als Text und Zusammenfassung nachlesen kann. Die Aufnahme bleibt bei mir und geht "
-                + "an niemanden weiter. "
+                + "als Text und Zusammenfassung nachlesen kann. "
+                + (elsewhere
+                    ? "Die Aufnahme bleibt bei mir; das Transkript geht zum Zusammenfassen an einen Server, "
+                        + "den ich dafür nutze. "
+                    : "Die Aufnahme bleibt bei mir und geht an niemanden weiter. ")
             switch self {
             case .deSie: return german + "Sind Sie damit einverstanden?"
             case .deDu: return german + "Bist du einverstanden?"
             case .en:
                 return "Before we start: I’d like to record this conversation so I can read it back "
-                    + "later as text and a summary. The recording stays with me and isn’t shared "
-                    + "with anyone. Is that all right with you?"
+                    + "later as text and a summary. "
+                    + (elsewhere
+                        ? "The recording stays with me; the transcript goes to a server I use to write the summary. "
+                        : "The recording stays with me and isn’t shared with anyone. ")
+                    + "Is that all right with you?"
             }
         }
 
@@ -76,12 +88,14 @@ enum Consent {
     struct Record: Sendable {
         let confirmedAt: Date
         let language: Language
+        /// The question asked was the one for a summary server elsewhere.
+        var summaryElsewhere = false
 
         var json: [String: String] {
             [
                 "confirmed_at": ISO8601DateFormatter().string(from: confirmedAt),
                 "language": language.rawValue,
-                "wording": language.question,
+                "wording": language.question(elsewhere: summaryElsewhere),
             ]
         }
     }
@@ -106,6 +120,10 @@ final class ConsentModel {
 
     var phase = Phase.asking
     var language = Consent.Language.preferred()
+    /// Summaries are written on another machine (`Language.question(elsewhere:)`).
+    var summaryElsewhere = false
+    /// The settings file can't be read, which is why this is asked (`Consent.isEnabled`).
+    var settingsUnreadable = false
     var onAgreed: (Consent.Record) -> Void = { _ in }
     var onClose: () -> Void = {}
 }
@@ -129,6 +147,11 @@ struct ConsentView: View {
                 Text("In Germany, recording someone without their agreement is an offence (§ 201 StGB). Ask first.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if model.settingsUnreadable {
+                    Text(ConsentView.unreadableNote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Text("Ask").font(.headline).padding(.top, Studio.Space.s)
                 .accessibilityAddTraits(.isHeader)
@@ -137,7 +160,7 @@ struct ConsentView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            question(model.language.question)
+            question(model.language.question(elsewhere: model.summaryElsewhere))
             Text("If anyone says no, don’t record.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -149,7 +172,8 @@ struct ConsentView: View {
                     // A second press before the view changes must not start a second session.
                     guard model.phase == .asking else { return }
                     model.phase = .starting
-                    model.onAgreed(Consent.Record(confirmedAt: Date(), language: model.language))
+                    model.onAgreed(Consent.Record(
+                        confirmedAt: Date(), language: model.language, summaryElsewhere: model.summaryElsewhere))
                 }
                 .keyboardShortcut(.defaultAction)
             }
@@ -191,6 +215,9 @@ struct ConsentView: View {
         }
     }
 
+    static let unreadableNote =
+        "Meetfacts can’t read its settings file, so it asks before every recording until that’s fixed."
+
     private func question(_ text: String) -> some View {
         Text(model.language.quoted(text))
             .font(.body)
@@ -220,6 +247,8 @@ final class ConsentPanel {
         if !panel.isVisible || model.phase != .asking {
             model.phase = .asking
             model.language = .preferred()
+            model.summaryElsewhere = SessionStore.summaryHost() != nil
+            model.settingsUnreadable = Config.isUnreadable()
             // Rebuilt per ask so a change of appearance in Settings applies.
             let host = NSHostingView(
                 rootView: ConsentView(model: model)
