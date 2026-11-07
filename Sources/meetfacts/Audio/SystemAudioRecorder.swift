@@ -49,6 +49,8 @@ final class SystemAudioRecorder {
     private var _firstBufferUptime: TimeInterval?
     private var _lastBufferUptime: TimeInterval?
     private var _writeError: String?
+    /// Frames handed to the track, as `MicRecorder`'s: what a pad counts from.
+    private var _written: AVAudioFramePosition = 0
     /// Only the IO proc's queue touches it.
     private var writes = WriteFailures()
 
@@ -79,6 +81,10 @@ final class SystemAudioRecorder {
     private(set) var writeError: String? {
         get { lock.lock(); defer { lock.unlock() }; return _writeError }
         set { lock.lock(); defer { lock.unlock() }; if _writeError == nil { _writeError = newValue } }
+    }
+
+    private func wrote(_ frames: AVAudioFramePosition) {
+        lock.lock(); defer { lock.unlock() }; _written += frames
     }
 
     private func markBuffer() {
@@ -211,8 +217,12 @@ final class SystemAudioRecorder {
             let format = try tapStreamFormat()
             try createAggregateDevice(tapUUID: description.uuid)
             if let track {
-                if let started = firstBufferUptime {
-                    try MicRecorder.padSilence(track, to: MicRecorder.uptime - started)
+                lock.lock()
+                let started = _firstBufferUptime, written = _written
+                lock.unlock()
+                if let started {
+                    let frames = try MicRecorder.padSilence(track, to: MicRecorder.uptime - started, written: written)
+                    wrote(frames)
                 }
             } else {
                 file = try url.map { try makeFile(url: $0, format: format) }
@@ -351,8 +361,10 @@ final class SystemAudioRecorder {
                 if let converter {
                     guard let converted = try MicRecorder.convert(buffer, with: converter) else { return }
                     try file.write(from: converted)
+                    self.wrote(AVAudioFramePosition(converted.frameLength))
                 } else {
                     try file.write(from: buffer)
+                    self.wrote(AVAudioFramePosition(buffer.frameLength))
                 }
                 self.writes.note(nil, track: "system")
             } catch {

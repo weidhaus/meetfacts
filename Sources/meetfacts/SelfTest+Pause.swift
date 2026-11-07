@@ -128,11 +128,15 @@ extension SelfTest {
         c.expect(try Transcript.read(from: dir).pauses == nil, true, "transcript.json: one from before reads, with none")
     }
 
-    /// Two tracks written as the recorders write them, with a synthetic
-    /// 80 ms offset between their first buffers, a five-minute pause, and
-    /// each track padded at resume to the uptime since its first buffer
-    /// moved on by the pause (`MicRecorder.padSilence`, as `padIfPending`
-    /// and `SystemAudioRecorder.open` pad). The recorders' own callbacks
+    /// Two tracks written as the recorders write them: whole tap-sized
+    /// buffers, 4800 and 512 frames, a mono microphone and a stereo system
+    /// track with a synthetic 80 ms between their first buffers, and three
+    /// pauses. At each resume a track is padded up to the uptime since its
+    /// first buffer, moved on by the pauses, counted against the frames it
+    /// was handed (`MicRecorder.padSilence`, as `padIfPending` and
+    /// `SystemAudioRecorder.open` pad). Counted against `AVAudioFile.length`,
+    /// 4800-frame buffers came out 59 ms late after the first pause, and a
+    /// stereo track later by 16 ms every few. The recorders' own callbacks
     /// need devices; this is their timeline with synthetic buffers.
     private func pauseAlignment(_ c: Checks) throws {
         let dir = FileManager.default.temporaryDirectory
@@ -140,78 +144,93 @@ extension SelfTest {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let rate = 48_000.0
-        func track(_ name: String, channels: AVAudioChannelCount) throws -> AVAudioFile {
-            try AVAudioFile(
+
+        // Uptimes. Capture stops a buffer or so before each pause, and comes
+        // back after it at its own pace: the tap at once, the microphone
+        // 300 ms later. A clap (full scale, 10 ms) in every stretch.
+        let micFirst = 100.0, systemFirst = 100.08
+        let pauses: [(at: TimeInterval, resumed: TimeInterval)] = [(110, 410), (420, 500), (510, 700)]
+        let end = 712.0
+        let clapTimes = [105.0, 412, 418.5, 503, 705, 711]
+        /// What the pauses before uptime `t` took out of the tracks.
+        func shift(before t: TimeInterval) -> TimeInterval {
+            pauses.filter { $0.resumed <= t }.reduce(0) { $0 + ($1.resumed - $1.at) }
+        }
+        /// Where each clap belongs in the transcript's time.
+        let expected = clapTimes.map { $0 - min(micFirst, systemFirst) - shift(before: $0) }
+
+        /// One track: `frames`-frame buffers from `first` to each pause less
+        /// `early`, then from each resume plus `late`, padded at each resume.
+        func record(
+            _ name: String, channels: AVAudioChannelCount, frames: AVAudioFrameCount, first: TimeInterval,
+            early: TimeInterval, late: TimeInterval
+        ) throws {
+            let file = try AVAudioFile(
                 forWriting: dir.appendingPathComponent(name),
                 settings: [
                     AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
                     AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
                 ],
                 commonFormat: .pcmFormatFloat32, interleaved: false)
-        }
-        /// Capture from uptime `from` to `to`, a clap (full scale, 10 ms) at each of `claps`.
-        func capture(_ file: AVAudioFile, first: TimeInterval, from: TimeInterval, to: TimeInterval, claps: [TimeInterval]) throws {
-            try MicRecorder.padSilence(file, to: from - first)
-            let frames = AVAudioFrameCount(((to - from) * rate).rounded())
             let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
             buffer.frameLength = frames
-            for ch in 0..<Int(file.processingFormat.channelCount) {
-                for i in 0..<Int(frames) { buffer.floatChannelData![ch][i] = 0.01 }
-                for clap in claps where clap >= from && clap < to {
-                    let at = Int(((clap - from) * rate).rounded())
-                    for i in at..<min(at + 480, Int(frames)) { buffer.floatChannelData![ch][i] = 1 }
+            var written: AVAudioFramePosition = 0
+            let stretches = zip([first] + pauses.map { $0.resumed + late }, pauses.map { $0.at - early } + [end])
+            for (from, to) in stretches {
+                written += try MicRecorder.padSilence(file, to: from - first - shift(before: from), written: written)
+                var n = 0
+                while from + Double(n + Int(frames)) / rate <= to {
+                    for i in 0..<Int(frames) {
+                        let t = from + Double(n + i) / rate
+                        let sample: Float = clapTimes.contains { t >= $0 && t < $0 + 0.01 } ? 1 : 0.01
+                        for ch in 0..<Int(channels) { buffer.floatChannelData![ch][i] = sample }
+                    }
+                    try file.write(from: buffer)
+                    written += AVAudioFramePosition(frames)
+                    n += Int(frames)
                 }
             }
-            try file.write(from: buffer)
         }
-        func claps(in name: String, offset: TimeInterval) throws -> [Double] {
+        /// The claps in track `name`, in the transcript's time; and its length there.
+        func heard(_ name: String, offset: TimeInterval) throws -> (claps: [Double], length: Double) {
             let file = try AVAudioFile(forReading: dir.appendingPathComponent(name))
             let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
             try file.read(into: buffer)
             var found: [Double] = [], i = 0
             while i < Int(buffer.frameLength) {
                 if buffer.floatChannelData![0][i] > 0.9 {
-                    found.append(((Double(i) / rate + offset) * 1000).rounded() / 1000)
+                    found.append(Double(i) / rate + offset)
                     i += 4800
                 } else {
                     i += 1
                 }
             }
-            return found
+            return (found, Double(file.length) / rate + offset)
         }
 
-        // Uptimes. The tracks' first buffers 80 ms apart; capture stops a
-        // buffer or so before the pause, and comes back after it at its own
-        // pace: the tap at once, the microphone 300 ms later.
-        let micFirst = 100.0, systemFirst = 100.08, pausedAt = 110.0, resumedAt = 410.0, end = 420.0
-        let gap = resumedAt - pausedAt
         let offsets = (mic: micFirst - min(micFirst, systemFirst), system: systemFirst - min(micFirst, systemFirst))
-        let at = RecordingSession.position(of: pausedAt, trackStarts: [micFirst, systemFirst], fallback: 0)
-        let clapTimes = [105.0, 412.0, 418.5]
-        do {
-            let mic = try track("mic.caf", channels: 1), system = try track("system.caf", channels: 2)
-            try capture(mic, first: micFirst, from: micFirst, to: pausedAt - 0.05, claps: clapTimes)
-            try capture(system, first: systemFirst, from: systemFirst, to: pausedAt - 0.1, claps: clapTimes)
-            try capture(system, first: systemFirst + gap, from: resumedAt, to: end, claps: clapTimes)
-            try capture(mic, first: micFirst + gap, from: resumedAt + 0.3, to: end, claps: clapTimes)
+        for frames: AVAudioFrameCount in [4800, 512] {
+            // Closed before they are read, as a stopped recording's are.
+            try record("mic-\(frames).caf", channels: 1, frames: frames, first: micFirst, early: 0.05, late: 0.3)
+            try record("system-\(frames).caf", channels: 2, frames: frames, first: systemFirst, early: 0.1, late: 0)
+            let mic = try heard("mic-\(frames).caf", offset: offsets.mic)
+            let system = try heard("system-\(frames).caf", offset: offsets.system)
+            // Within a millisecond: a clap is found to the sample, and one
+            // padded against `AVAudioFile.length` was 16 ms out or more.
+            func lands(_ claps: [Double]) -> Bool {
+                claps.count == expected.count && zip(claps, expected).allSatisfy { abs($0 - $1) < 0.001 }
+            }
+            c.expect(lands(mic.claps), true,
+                     "alignment, \(frames)-frame buffers: the microphone's claps land where they were made, across three pauses")
+            c.expect(lands(system.claps), true,
+                     "alignment, \(frames)-frame buffers: and the stereo system track's on the same instants")
+            // Each holds only what was captured, up to its last whole buffer.
+            let captured = end - min(micFirst, systemFirst) - shift(before: end)
+            c.expect([mic.length, system.length].allSatisfy { $0 <= captured && captured - $0 < Double(frames) / rate }, true,
+                     "alignment, \(frames)-frame buffers: no pause is in either track")
         }
-        let heardMic = try claps(in: "mic.caf", offset: offsets.mic)
-        let heardSystem = try claps(in: "system.caf", offset: offsets.system)
-        // In the transcript's time, with the pause left out: 105 → 5 s, 412 → 12 s, 418.5 → 18.5 s.
-        c.expect(heardMic, [5, 12, 18.5], "alignment: the microphone's claps land where they were made, pause left out")
-        // Within 10 ms: AVAudioFile counts a stereo track's last few hundred
-        // frames only once it has converted them, so padding it lands that late.
-        c.expect(heardSystem.count == 3 && zip(heardSystem, heardMic).allSatisfy { abs($0 - $1) < 0.01 }, true,
-                 "alignment: and the system track's on the same instants, before and after the resume")
-        c.expect(at, 10, "alignment: the pause falls at 10 s, between the first clap and the second")
-        let lengths = try ["mic.caf", "system.caf"].map {
-            let file = try AVAudioFile(forReading: dir.appendingPathComponent($0))
-            return ((Double(file.length) / rate) * 1000).rounded() / 1000
-        }
-        c.expect(lengths[0] == 20 && abs(lengths[1] - 19.92) < 0.01, true,
-                 "alignment: each track holds only what was captured: 10 s, then 10 s")
-        c.expect(lengths[0] + offsets.mic, at + (end - resumedAt),
-                 "alignment: the length and the pause add up — the pause at 10 s, 10 s after it, no five minutes")
+        let at = RecordingSession.position(of: pauses[0].at, trackStarts: [micFirst, systemFirst], fallback: 0)
+        c.expect(at, 10, "alignment: the first pause falls at 10 s, between the first clap and the second")
     }
 
     /// The watches start over at a resume: half an hour paused is neither

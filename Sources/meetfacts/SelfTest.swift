@@ -2991,9 +2991,8 @@ struct SelfTest: ParsableCommand {
             for i in 0..<24_000 { half.floatChannelData![0][i] = 0.25 }
             try file.write(from: half)
             c.expect(file.length, 24_000, "length counts the frames written so far")
-            try MicRecorder.padSilence(file, to: 0.2)
-            c.expect(file.length, 24_000, "padding to before the end writes nothing")
-            try MicRecorder.padSilence(file, to: 2.5)
+            c.expect(try MicRecorder.padSilence(file, to: 0.2, written: 24_000), 0, "padding to before the end writes nothing")
+            try MicRecorder.padSilence(file, to: 2.5, written: 24_000)
             c.expect(file.length, 120_000, "a 2 s gap becomes 2 s of silence, in 1 s chunks")
             try file.write(from: half)
         }
@@ -3095,7 +3094,7 @@ struct SelfTest: ParsableCommand {
                 settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000.0, AVNumberOfChannelsKey: 2,
                            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false],
                 commonFormat: .pcmFormatFloat32, interleaved: true)
-            let padded = try MicRecorder.padSilence(file, to: 1.5)
+            let padded = try MicRecorder.padSilence(file, to: 1.5, written: 0)
             c.expect(padded, 72_000, "pads the interleaved stereo format the tap delivers")
         }
         let back = try AVAudioFile(forReading: stereoURL, commonFormat: .pcmFormatFloat32, interleaved: true)

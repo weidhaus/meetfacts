@@ -48,6 +48,9 @@ final class MicRecorder: @unchecked Sendable {
     private var _writeError: String?
     private var _padPending = false
     private var _padded: TimeInterval = 0
+    /// Frames handed to the track, written and padded: what a pad counts
+    /// from (`padSilence`), as `AVAudioFile.length` lags behind it.
+    private var _written: AVAudioFramePosition = 0
 
     private var file: AVAudioFile? {
         get { lock.lock(); defer { lock.unlock() }; return _file }
@@ -98,6 +101,11 @@ final class MicRecorder: @unchecked Sendable {
         set { lock.lock(); defer { lock.unlock() }; if _writeError == nil { _writeError = newValue } }
     }
 
+    /// `frames` more handed to the track.
+    private func wrote(_ frames: AVAudioFramePosition) {
+        lock.lock(); defer { lock.unlock() }; _written += frames
+    }
+
     /// Stamp every buffer's arrival, and the first one's exactly once, without
     /// racing a second callback that read nil at the same moment.
     private func markBuffer() {
@@ -144,12 +152,13 @@ final class MicRecorder: @unchecked Sendable {
         lock.lock()
         let pending = _padPending
         _padPending = false
-        let started = _firstBufferUptime
+        let started = _firstBufferUptime, written = _written
         lock.unlock()
         guard pending, let started else { return }
         do {
-            let frames = try Self.padSilence(file, to: Self.uptime - started)
+            let frames = try Self.padSilence(file, to: Self.uptime - started, written: written)
             lock.lock()
+            _written += frames
             _padded += Double(frames) / file.processingFormat.sampleRate
             lock.unlock()
         } catch {
@@ -326,12 +335,18 @@ final class MicRecorder: @unchecked Sendable {
         }
     }
 
-    /// Write zeros until `file` holds `seconds` of audio, returning how many
-    /// frames that took. Chunked: a gap can be an hour long, and one buffer
-    /// that size would be gigabytes. Every channel buffer is zeroed, so it
-    /// serves the stereo system track too.
+    /// Write zeros until `file`, `written` frames long, holds `seconds` of
+    /// audio, returning how many frames that took. `written` is the frames
+    /// handed to it, never `file.length`: AVAudioFile counts only what it has
+    /// converted, a few hundred frames short for a 4800-frame tap buffer, so
+    /// every pad against it overshot — 59 ms after one pause, and a stereo
+    /// track 16 ms more every few. Chunked: a gap can be an hour long, and
+    /// one buffer that size would be gigabytes. Every channel buffer is
+    /// zeroed, so it serves the stereo system track too.
     @discardableResult
-    static func padSilence(_ file: AVAudioFile, to seconds: TimeInterval) throws -> AVAudioFramePosition {
+    static func padSilence(
+        _ file: AVAudioFile, to seconds: TimeInterval, written: AVAudioFramePosition
+    ) throws -> AVAudioFramePosition {
         let format = file.processingFormat
         let chunk = AVAudioFrameCount(format.sampleRate)
         guard let zeros = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else { return 0 }
@@ -339,7 +354,7 @@ final class MicRecorder: @unchecked Sendable {
         for buffer in UnsafeMutableAudioBufferListPointer(zeros.mutableAudioBufferList) {
             if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
         }
-        let missing = AVAudioFramePosition(seconds * format.sampleRate) - file.length
+        let missing = AVAudioFramePosition(seconds * format.sampleRate) - written
         var left = missing
         while left > 0 {
             zeros.frameLength = AVAudioFrameCount(min(left, AVAudioFramePosition(chunk)))
@@ -562,6 +577,9 @@ final class MicRecorder: @unchecked Sendable {
             } catch {
                 throw RecorderError.fileCreationFailed(error)
             }
+            lock.lock()
+            _written = 0
+            lock.unlock()
         }
         mark("open file")
 
@@ -633,6 +651,7 @@ final class MicRecorder: @unchecked Sendable {
 
             do {
                 try file.write(from: buffer)
+                self.wrote(AVAudioFramePosition(buffer.frameLength))
                 self.writes.note(nil, track: "mic")
             } catch {
                 self.writeError = error.localizedDescription
@@ -672,8 +691,10 @@ final class MicRecorder: @unchecked Sendable {
                 let source = mixFormat.map { Self.downmix(buffer, to: $0, pick: &self.pick, otherSideQuiet: quiet) } ?? buffer
                 guard let source, let mono = try Self.convert(source, with: converter) else { return }
                 self.level.push(mono)
-                if let file { self.padIfPending(file) }
-                try file?.write(from: mono)
+                guard let file else { return }
+                self.padIfPending(file)
+                try file.write(from: mono)
+                self.wrote(AVAudioFramePosition(mono.frameLength))
                 self.writes.note(nil, track: "mic")
             } catch {
                 self.writeError = error.localizedDescription
