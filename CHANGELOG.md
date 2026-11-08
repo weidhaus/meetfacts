@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.18 — 2026-11-08
+
+### Changed
+
+- If HoldFn already downloaded the speech model, Download in Settings › Models copies HoldFn's files instead of fetching them. Every file is checked the same way as a download.
+
 ## 1.2.17 — 2026-11-07
 
 ### Changed
