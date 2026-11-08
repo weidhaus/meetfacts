@@ -281,7 +281,7 @@ extension SelfTest {
         defer { try? FileManager.default.removeItem(at: store.root) }
         let failed: Error? = {
             do {
-                _ = try runBlocking { try await LocalModelDownload(base: base).install(.diarization, into: store) }
+                _ = try runBlocking { try await LocalModelDownload(base: base, nearby: nil).install(.diarization, into: store) }
                 return nil
             } catch {
                 return error

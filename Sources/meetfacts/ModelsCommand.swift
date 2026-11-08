@@ -72,11 +72,16 @@ struct ModelsCommand: ParsableCommand {
             }
             let store = LocalModelStore.standard
             for model in models {
+                if LocalModelDownload().reuse(model, into: store) != nil {
+                    print("✓ installed \(model.rawValue) from the copy already on this Mac "
+                        + "(\(LocalModelDownload.fluidAudio.path)): every file matches the pinned revision, nothing downloaded")
+                    continue
+                }
                 let size = ByteCountFormatter.string(
                     fromByteCount: LocalModelDownload.size(of: model), countStyle: .file)
                 print("downloading \(model.repository) at \(model.pin.revision.prefix(12)) (\(size))…")
                 do {
-                    _ = try runBlocking { try await LocalModelDownload().install(model, into: store) }
+                    _ = try runBlocking { try await LocalModelDownload(nearby: nil).install(model, into: store) }
                     print("✓ installed \(model.rawValue): every file matches the pinned revision")
                 } catch {
                     FileHandle.standardError.write(Data("✗ \(model.rawValue): \(error)\n".utf8))

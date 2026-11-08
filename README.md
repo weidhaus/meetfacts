@@ -75,7 +75,9 @@ Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Set
 
 **Meetfacts does not include the models, and downloads them only when you ask.**
 Settings › Models in the app downloads each one at the revision Meetfacts
-recognises, checks it and installs it. The same from Terminal:
+recognises, checks it and installs it. If [HoldFn](https://github.com/weidhaus/holdfn)
+already downloaded the speech model, Download copies HoldFn's files instead,
+after the same check, and nothing is fetched. The same from Terminal:
 
 ```sh
 meetfacts models download              # what Download in Settings › Models does

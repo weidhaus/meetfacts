@@ -495,7 +495,7 @@ enum LocalModelChecks {
         let tmp = fm.temporaryDirectory.appendingPathComponent("meetfacts-download-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: tmp) }
         let store = LocalModelStore(root: tmp)
-        let loopback = LocalModelDownload(base: URL(string: server.base)!)
+        let loopback = LocalModelDownload(base: URL(string: server.base)!, nearby: nil)
         func attempt() -> Error? {
             do {
                 _ = try runBlocking { try await loopback.install(model, into: store) }
@@ -518,6 +518,23 @@ enum LocalModelChecks {
         refused("sent more than", "a file larger than the pinned one is refused")
         server.plan(LoopbackHTTP.Reply(status: 200, body: "{}"))
         refused("cannot be used", "files that are not the model's are checked by the import, and refused")
+
+        // A copy already on this Mac (HoldFn's, in FluidAudio's folder) is
+        // installed only when it is the pinned revision. These synthetic
+        // files are not, so nothing comes of them and the download goes ahead.
+        let nearby = tmp.deletingLastPathComponent().appendingPathComponent("meetfacts-nearby-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: nearby) }
+        try? fm.createDirectory(at: nearby, withIntermediateDirectories: true)
+        try? fm.moveItem(at: synthetic(model, in: nearby), to: nearby.appendingPathComponent(model.folder))
+        let beside = LocalModelDownload(base: URL(string: server.base)!, nearby: nearby)
+        c.expect(beside.reuse(model, into: store) == nil, true, "a copy nearby that is not the pinned revision is refused")
+        c.expect(problem { try store.ready(model) }, .notInstalled(model), "and nothing is installed from it")
+        server.plan(LoopbackHTTP.Reply(status: 404))
+        let went: Error? = {
+            do { _ = try runBlocking { try await beside.install(model, into: store) }; return nil } catch { return error }
+        }()
+        c.expect(went.map { "\($0)".contains("HTTP 404") } ?? false, true, "so the download goes ahead")
+        c.expect(contents(tmp), [], "leaving nothing in the store")
 
         // Remove: put a model in, take it out.
         let folder = synthetic(model, in: tmp.deletingLastPathComponent())

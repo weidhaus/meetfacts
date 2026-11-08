@@ -4,7 +4,9 @@ import Network
 /// Settings › Models' Download button, and `meetfacts models download`:
 /// fetch the files of one model at its pinned revision from Hugging Face,
 /// then install them with `LocalModelStore.importModel` — the same checks
-/// and the same copy as `meetfacts models import`.
+/// and the same copy as `meetfacts models import`. When HoldFn already
+/// downloaded the same files, they are imported from its folder instead and
+/// nothing is fetched (`reuse`).
 ///
 /// Only ever started by the person. Nothing calls this on its own: not a
 /// missing model, not a failed load, not a damaged copy — the one exception
@@ -20,6 +22,25 @@ struct LocalModelDownload: Sendable {
 
     /// Where the files are asked for. Only a check points it elsewhere.
     var base = huggingFace
+
+    /// FluidAudio's own model folder, where HoldFn keeps its Parakeet copy.
+    static let fluidAudio = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/FluidAudio/Models", isDirectory: true)
+
+    /// Where a copy of the same files may already be on this Mac. Only a
+    /// check points it elsewhere or turns it off.
+    var nearby: URL? = fluidAudio
+
+    /// Install `model` from the copy already on this Mac, if every file in it
+    /// is the pinned revision: the same `importModel` as a download, so a copy
+    /// that differs in one byte is refused and nothing changes. Nil when there
+    /// is no such copy; the download then goes ahead as before.
+    func reuse(_ model: LocalModel, into store: LocalModelStore) -> LocalModelReceipt? {
+        guard let nearby else { return nil }
+        let folder = nearby.appendingPathComponent(model.folder, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
+        return try? store.importModel(from: folder, as: model)
+    }
 
     /// Hugging Face's address for one file of one repository at one revision.
     func url(of model: LocalModel, _ path: String) -> URL {
@@ -41,6 +62,10 @@ struct LocalModelDownload: Sendable {
         _ model: LocalModel, into store: LocalModelStore,
         progress: @escaping @Sendable (_ received: Int64, _ total: Int64) -> Void = { _, _ in }
     ) async throws -> LocalModelReceipt {
+        if let receipt = reuse(model, into: store) {
+            progress(Self.size(of: model), Self.size(of: model))
+            return receipt
+        }
         let fm = FileManager.default
         // One name per model, cleared first: a download cut off by quitting
         // leaves its folder behind, and this is where it gets cleaned up.
