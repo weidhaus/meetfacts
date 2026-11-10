@@ -516,7 +516,7 @@ extension SelfTest {
     }
 
     /// What `body` writes to stderr, which is the LaunchAgent's log.
-    private func r9Logged(_ body: () throws -> Void) rethrows -> String {
+    func r9Logged(_ body: () throws -> Void) rethrows -> String {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-r9-stderr-\(UUID().uuidString)")
         FileManager.default.createFile(atPath: file.path, contents: nil)
         defer { try? FileManager.default.removeItem(at: file) }

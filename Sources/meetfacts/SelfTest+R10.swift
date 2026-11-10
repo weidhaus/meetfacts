@@ -11,6 +11,7 @@ extension SelfTest {
         try heardOnMain(c)
         try splitVoiceRenamed(c)
         fallbackAfterStop(c)
+        try legacyLogNamesNobody(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -126,5 +127,19 @@ extension SelfTest {
                  "mic: a restart queued before Stop builds nothing after it, the fallback included")
         c.expect([rebuild(true, false, true), rebuild(false, false, true), rebuild(false, false, false)],
                  [.newTrack, .sameTrack, .nothing], "mic: before it, the fallback starts the track again, a restart carries it on")
+    }
+
+    /// #10: setting the old voice file aside named the voices that differ
+    /// in err.log.
+    private func legacyLogNamesNobody(_ c: Checks) throws {
+        try r10Scratch("legacy-log") { dir in
+            typealias P = SpeakerRegistry.Profile
+            let file = dir.appendingPathComponent("speakers.json"), legacy = dir.appendingPathComponent("old.json")
+            try JSONEncoder().encode([P(name: "Kai", embedding: [0, 1])]).write(to: file)
+            try JSONEncoder().encode([P(name: "Kai", embedding: [0, 1]), P(name: "Zoe Example", embedding: [1, 0])]).write(to: legacy)
+            let line = r9Logged { SpeakerRegistry.retireLegacy(legacy, current: file) }
+            c.expect([line.contains("1 of its 2 voices differ"), line.contains("Zoe"), line.contains("Kai")], [true, false, false],
+                     "legacy: the log counts the voices that differ, and names nobody")
+        }
     }
 }
