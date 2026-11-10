@@ -153,7 +153,18 @@ final class SettingsTabs: NSTabViewController {
         frame.size.width += wanted.width - current.width
         frame.size.height += wanted.height - current.height
         frame.origin.y -= wanted.height - current.height
+        frame = Self.kept(frame, within: window.screen?.visibleFrame)
         let animate = window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         window.setFrame(frame, display: true, animate: animate)
+    }
+
+    /// A window grown downward is lifted until its bottom edge clears the
+    /// Dock, never past the top of the screen: a tall pane opened in a
+    /// window that sat low otherwise ended below the visible area.
+    nonisolated static func kept(_ frame: NSRect, within visible: NSRect?) -> NSRect {
+        guard let visible, frame.minY < visible.minY else { return frame }
+        var frame = frame
+        frame.origin.y = min(visible.minY, visible.maxY - frame.height)
+        return frame
     }
 }

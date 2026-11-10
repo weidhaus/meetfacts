@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.22 — 2026-11-10
+
+### Fixed
+
+- A tall pane no longer pushes the Settings window below the Dock.
+
 ## 1.2.21 — 2026-11-10
 
 ### Fixed
