@@ -341,7 +341,7 @@ actor TranscriptionCoordinator {
 
     /// A transcript.json that reads: the session is done, and may have been
     /// edited since. Nothing queued runs over it.
-    static func transcribed(_ dir: URL) -> Bool { (try? Transcript.read(from: dir)) != nil }
+    static func transcribed(_ dir: URL) -> Bool { (try? Transcript.read(from: dir, rewriting: false)) != nil }
 
     /// A transcript whose automatic summary was started and never finished.
     /// Asked again when its job runs: one queued while that same summary was

@@ -14,6 +14,7 @@ extension SelfTest {
         diskHysteresis(c)
         try failedTranscriptions(c)
         try modelLeftovers(c)
+        try transcriptRoundTrip(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -363,6 +364,37 @@ extension SelfTest {
             c.expect([LocalModelStore.clone(input, to: dir.appendingPathComponent("again.bin")),
                       LocalModelStore.clone(input, to: dir.appendingPathComponent("again.bin"))], [true, false],
                      "import: a clone on APFS, and never over a file already there")
+        }
+    }
+
+    /// P3-19: a rewrite by a build that didn't know a field dropped it.
+    private func transcriptRoundTrip(_ c: Checks) throws {
+        print("\nR9 data: a transcript from a newer build")
+        try r9Scratch("transcript") { dir in
+            let file = dir.appendingPathComponent("transcript.json")
+            let newer = #"""
+                {"engine":"parakeet","model":"v3","created_at":"2026-11-07T10:00:00Z","mic":"Ann",
+                 "pauses":[{"at_ms":500,"wall_seconds":60}],"schema":4,"flag":true,"none":null,
+                 "speaker_colors":{"Ann":3,"them 1":[1,2.5]},
+                 "segments":[{"speaker":"them 1","start_ms":0,"end_ms":900,"text":"Hello","confidence":0.93},
+                             {"speaker":"Ann","start_ms":1000,"end_ms":1900,"text":"Hi"}]}
+                """#
+            try Data(newer.utf8).write(to: file)
+            func value(_ data: Data) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: data) }
+            try Transcript.read(from: dir).write(to: dir)
+            c.expect(try value(Data(contentsOf: file)), try value(Data(newer.utf8)),
+                     "round trip: read and written back, every field is as it was, those it doesn't know too")
+            var renamed = try Transcript.read(from: dir)
+            renamed.segments[0].speaker = "Bob"
+            try renamed.write(to: dir)
+            let back = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+            let first = (back?["segments"] as? [[String: Any]])?.first
+            c.expect([first?["speaker"] as? String, (first?["confidence"] as? Double).map { "\($0)" },
+                      back?["mic"] as? String, (back?["pauses"] as? [Any]).map { "\($0.count)" },
+                      (back?["schema"] as? Int).map(String.init)],
+                     ["Bob", "0.93", "Ann", "1", "4"], "round trip: a speaker renamed, pauses, mic and the rest kept")
+            c.expect(SessionStore.transcript(in: dir)?.segments.map(\.others.isEmpty), [true, true],
+                     "round trip: a read only to show it skips the segments' extras")
         }
     }
 }

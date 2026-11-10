@@ -422,8 +422,9 @@ enum SessionStore {
         return try? isoDecoder.decode(MeetingSummary.self, from: data)
     }
 
+    /// For showing and searching; never written back (`Transcript.read`).
     static func transcript(in dir: URL) -> Transcript? {
-        try? Transcript.read(from: dir)
+        try? Transcript.read(from: dir, rewriting: false)
     }
 
     /// The session's transcript in its Markdown rendering (`transcript.md`),
