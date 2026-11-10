@@ -722,15 +722,22 @@ final class AppController {
         }
         menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
         let lastBeat = Heartbeat.read()
-        if let gone = Heartbeat.uncleanExit(lastBeat) {
-            FileHandle.standardError.write(Data("\(Health.stamp()) previous run ended unexpectedly\n".utf8))
+        let launch = Heartbeat.launched(after: lastBeat)
+        Heartbeat.streak = launch.streak
+        if let streak = launch.streak {
+            FileHandle.standardError.write(Data(
+                "\(Health.stamp()) previous run ended unexpectedly (\(streak.count) in a row)\n".utf8))
+        }
+        if let notice = launch.notice {
             // A recording it cut short gets Start New Recording, through the
             // normal start and its consent step. Never started by itself.
             let category = lastBeat?.recording == nil ? nil : Notifications.StoppedUnexpectedly.category
             // After Notifications.prepare has put its delegate in place, or
             // the banner is never shown.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                notifyUser(title: "Meetfacts — Stopped unexpectedly", body: gone, category: category)
+                notifyUser(
+                    title: notice.title, body: notice.body, category: category,
+                    id: Notifications.StoppedUnexpectedly.id)
             }
         }
         Uninstall.removeLeftovers()

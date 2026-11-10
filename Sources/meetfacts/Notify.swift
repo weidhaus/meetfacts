@@ -40,6 +40,8 @@ enum Notifications {
         /// The identifier from when the button said Resume Recording.
         static let resumeRecording = "meetfacts.resume-recording"
         static let title = "Start New Recording"
+        /// One request id, so a crash loop's notices replace each other.
+        static let id = "meetfacts.stopped-unexpectedly"
     }
 
     /// userInfo keys: the session folder a notification is about (its full

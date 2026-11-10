@@ -225,17 +225,51 @@ enum Heartbeat {
         var recording: String?
         /// That recording was paused. Absent, as from an older copy: not paused.
         var paused: Bool?
-        /// Unclean exits in a row (round 9 contract). Absent, as from an older copy: none counted.
+        /// Unclean exits in a row before this run, each within `loopWithin`
+        /// of the one before. Absent, as from an older copy: none counted.
         var unclean: Int? = nil
+        /// When the last of them was.
+        var uncleanAt: Date? = nil
     }
 
     static let url = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/meetfacts/heartbeat.json")
 
+    /// Exits closer together than this are one crash loop.
+    static let loopWithin: TimeInterval = 15 * 60
+    /// The unclean exit that says "keeps stopping"; those after it say nothing.
+    static let loopAfter = 3
+
+    /// This run's place in a run of unclean exits (`launched`), written into
+    /// every beat until it quits in order, so the next launch can count on.
+    nonisolated(unsafe) static var streak: (count: Int, at: Date)?
+
+    /// What a launch says about the run before it, and the run of unclean
+    /// exits it continues. Pure.
+    ///
+    /// KeepAlive relaunches a crashing app every ten seconds, and every
+    /// launch said "Stopped unexpectedly". Now the first two do, the third
+    /// says it keeps stopping, and the rest say nothing — unless one cut a
+    /// recording short, which is always said.
+    static func launched(after beat: Beat?) -> (notice: (title: String, body: String)?, streak: (count: Int, at: Date)?) {
+        guard let beat, let gone = uncleanExit(beat) else { return (nil, nil) }
+        let onward = beat.uncleanAt.map { beat.at.timeIntervalSince($0) < loopWithin } ?? false
+        let count = onward ? (beat.unclean ?? 0) + 1 : 1
+        let streak = (count, beat.at)
+        if count < loopAfter { return (("Meetfacts — Stopped unexpectedly", gone), streak) }
+        guard count == loopAfter || beat.recording != nil else { return (nil, streak) }
+        return (("Meetfacts — Keeps stopping", "It has stopped \(count) times in a row, minutes apart. \(gone)"), streak)
+    }
+
     /// Not once Uninstall has removed it: every caller — the minute's beat,
     /// a quit — would put it back.
     static func write(_ beat: Beat, to url: URL = url) {
         guard !Uninstall.done else { return }
+        var beat = beat
+        if !beat.clean, beat.unclean == nil, let streak {
+            beat.unclean = streak.count
+            beat.uncleanAt = streak.at
+        }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         do {
