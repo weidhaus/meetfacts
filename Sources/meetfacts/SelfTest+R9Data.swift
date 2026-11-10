@@ -125,8 +125,8 @@ extension SelfTest {
                  "over-split: two halves of one voice, close to Andres and to each other, both named")
         c.expect(two.assign(["s1": [1, 0.05, 0], "s2": [0.05, 1, 0]]), ["s1": "Andres", "s2": "Kai"],
                  "one-to-one: two voices, two names")
-        let close = SpeakerRegistry(profiles: [andres, P(name: "Ann", embedding: [0.98, 0.2, 0])])
-        c.expect(close.bestMatch(for: [1, 0.1, 0]), nil, "margin: two profiles about as close name nobody")
+        let close = SpeakerRegistry(profiles: [andres, P(name: "Ann", embedding: [0.6, 0.8, 0])])
+        c.expect(close.bestMatch(for: [1, 0.5, 0]), nil, "margin: two profiles about as close name nobody")
         c.expect(close.bestMatch(for: [1, -0.3, 0]), "Andres", "margin: one clearly closer is named")
 
         try r9Scratch("voices") { dir in
