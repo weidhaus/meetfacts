@@ -81,9 +81,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         // Nothing to see it by and nothing to stop it with: audio carrying on
-        // behind a closed window is a sound with no source. Paused, not
-        // stopped, so reopening the window finds it where it was.
-        model.player.pause()
+        // behind a closed window is a sound with no source. Its files let go
+        // of, not the session, so reopening the window finds it where it was.
+        model.player.release()
         // Tens of megabytes at a thousand meetings, for a window nobody is
         // looking at. Searching again reads the transcripts again.
         Task { [search = model.search] in await search.clear() }
@@ -145,6 +145,8 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
             select(model)
             model.selectFirstIfNone()
         }
+        // The audio the closed window let go of, before its first frame.
+        if let dir = model.player.dir { model.player.open(dir) }
         present(window ?? makeWindow())
     }
 
