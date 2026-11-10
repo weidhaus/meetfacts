@@ -423,6 +423,16 @@ final class MenuBarController: NSObject {
         pauseItem.isEnabled = false
     }
 
+    /// Stop pressed while Resume is still opening the devices, which can
+    /// take up to 48 s with a Bluetooth headset: the stop waits for them
+    /// (`AppController.stopSession`), and the menu says it is coming.
+    func updateStopping() {
+        stateLabel.title = "Stopping…"
+        toggleItem.title = "Stopping…"
+        toggleItem.isEnabled = false
+        pauseItem.isHidden = true
+    }
+
     /// Reflect recording state in the glyph and menu item titles. The menu
     /// bar shows only the mark (heavy and red while recording); the elapsed
     /// counter lives in the menu's state label. Call once a second while

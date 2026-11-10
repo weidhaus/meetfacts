@@ -1411,6 +1411,7 @@ final class AppController {
         guard let session else { return }
         if resuming {
             stopOnceStarted = true
+            menuBar.updateStopping()
             if quitting { session.writeMeta(endedAt: endedAt) }
             return
         }
