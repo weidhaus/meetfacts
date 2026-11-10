@@ -44,10 +44,13 @@ final class RecordingSession: @unchecked Sendable {
         micStalled: TimeInterval, micZeros: TimeInterval, systemStalled: TimeInterval, systemZeros: TimeInterval
     ) {
         let micStalled = mic.keepAlive()
-        let systemStalled = system.keepAlive()
         let now = MicRecorder.uptime
-        return (micStalled, now - max(mic.level.lastSignalUptime ?? 0, capturingSince),
-                systemStalled, now - max(system.level.lastSignalUptime ?? 0, capturingSince))
+        let micZeros = now - max(mic.level.lastSignalUptime ?? 0, capturingSince)
+        // While the microphone reopens, the tap is closed on purpose
+        // (`MicRecorder.willRestart`): reopened under it, that would be the
+        // slow path, and its silence is not the other side's.
+        guard !mic.restarting else { return (micStalled, micZeros, 0, 0) }
+        return (micStalled, micZeros, system.keepAlive(), now - max(system.level.lastSignalUptime ?? 0, capturingSince))
     }
 
     // MARK: - Pause
