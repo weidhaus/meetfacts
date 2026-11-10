@@ -626,6 +626,10 @@ licensee.
   **Choosing what to record** above.
 - If recordings come out silent, check System Settings → Privacy & Security →
   Screen & System Audio Recording.
+- Words you dictate during a recording (with HoldFn, say) are in that meeting's
+  transcript too, even while you're muted in the call: Meetfacts records the
+  microphone directly. A Bluetooth mic chosen in HoldFn makes Meetfacts restart
+  its mic during a take.
 - The default Parakeet v3 covers 25 European languages; `"engine":
   "parakeet-v2"` pins the English-only v2 model.
 - The binary embeds its Info.plist (`__TEXT,__info_plist`) so TCC can
