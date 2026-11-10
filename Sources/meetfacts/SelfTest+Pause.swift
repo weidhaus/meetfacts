@@ -50,30 +50,30 @@ extension SelfTest {
             .appendingPathComponent("meetfacts-pause-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let session = try RecordingSession(root: root, consent: nil)
-        let t0 = session.startedUptime, d0 = session.startedAt
+        let t0 = session.startedUptime, k0 = session.startedClock, d0 = session.startedAt
         /// Resume `at` seconds in, as the app does (`AppController.resume`),
         /// with the microphone given rather than read from the settings.
         func resume(_ session: RecordingSession, at t: TimeInterval) {
             let now = session.startedUptime + t
-            let gap = session.endPause(now: now, date: session.startedAt.addingTimeInterval(t), micUID: nil)
+            let gap = session.endPause(now: now, clock: session.startedClock + t, micUID: nil)
             session.reopen(afterPause: gap)
             session.resumed(now: now)
         }
 
-        session.pause(now: t0 + 60, date: d0.addingTimeInterval(60))
+        session.pause(now: t0 + 60, clock: k0 + 60, date: d0.addingTimeInterval(60))
         c.expect(session.isPaused, true, "session: paused")
-        session.pause(now: t0 + 90, date: d0.addingTimeInterval(90))
+        session.pause(now: t0 + 90, clock: k0 + 90, date: d0.addingTimeInterval(90))
         c.expect(session.pausedSince?.uptime, t0 + 60, "session: a second pause changes nothing")
-        c.expect(session.captured(at: d0.addingTimeInterval(200)), 60, "session: the time recorded stands still while paused")
+        c.expect(session.captured(at: k0 + 200), 60, "session: the time recorded stands still while paused")
         resume(session, at: 300)
         resume(session, at: 310)
         c.expect(session.pauses, [Transcript.Pause(at_ms: 60_250, wall_seconds: 240)],
                  "session: resumed, the pause is kept where it fell, in the middle of the half second of silence after "
                     + "it, and how long it lasted; a second resume adds none")
-        c.expect(session.captured(at: d0.addingTimeInterval(330)), 90, "session: and the time recorded runs on")
+        c.expect(session.captured(at: k0 + 330), 90, "session: and the time recorded runs on")
 
         // Paused again, then stopped: it ended where that pause began.
-        session.pause(now: t0 + 330, date: d0.addingTimeInterval(330))
+        session.pause(now: t0 + 330, clock: k0 + 330, date: d0.addingTimeInterval(330))
         c.expect(session.pausedSince?.at, 90.5,
                  "session: a later pause falls after the time recorded, the silence at the resume included, not the clock")
         session.stop()
@@ -90,7 +90,8 @@ extension SelfTest {
         // Killed after a pause: the pauses are kept beside the tracks as it
         // records, and a rebuilt meta.json has them, its length without them.
         let crashed = try RecordingSession(root: root, consent: nil)
-        crashed.pause(now: crashed.startedUptime + 60, date: crashed.startedAt.addingTimeInterval(60))
+        crashed.pause(
+            now: crashed.startedUptime + 60, clock: crashed.startedClock + 60, date: crashed.startedAt.addingTimeInterval(60))
         resume(crashed, at: 300)
         let track = crashed.dir.appendingPathComponent("mic.caf")
         try Data(repeating: 7, count: 4096).write(to: track)
@@ -106,8 +107,8 @@ extension SelfTest {
 
         // Quit while a resume opens the devices: meta.json at once, without them.
         let quit = try RecordingSession(root: root, consent: nil)
-        quit.pause(now: quit.startedUptime + 10, date: quit.startedAt.addingTimeInterval(10))
-        _ = quit.endPause(now: quit.startedUptime + 40, date: quit.startedAt.addingTimeInterval(40), micUID: nil)
+        quit.pause(now: quit.startedUptime + 10, clock: quit.startedClock + 10, date: quit.startedAt.addingTimeInterval(10))
+        _ = quit.endPause(now: quit.startedUptime + 40, clock: quit.startedClock + 40, micUID: nil)
         quit.writeMeta()
         c.expect(try SessionMeta.read(from: quit.dir).pauses, [Transcript.Pause(at_ms: 10_250, wall_seconds: 30)],
                  "quit while resuming: meta.json is written with the pause just ended")

@@ -9,6 +9,7 @@ extension SelfTest {
         try legacyVoiceFile(c)
         try voiceMatching(c)
         try staleLoginItem(c)
+        try clockSetBack(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -150,6 +151,22 @@ extension SelfTest {
             FileManager.default.createFile(atPath: here, contents: Data())
             c.expect(LoginItem.status(plist: plist, executable: link.path + "/Contents/MacOS/meetfacts"), .ok,
                      "status: the same copy through a link is not stale")
+        }
+    }
+
+    /// P3-20: a recording's length ran on the wall clock.
+    private func clockSetBack(_ c: Checks) throws {
+        print("\nR9 data: the clock set back")
+        try r9Scratch("clock") { root in
+            let session = try RecordingSession(root: root, consent: nil)
+            let k0 = session.startedClock
+            c.expect(session.captured(at: k0 + 120), 120, "length: two minutes recorded, by the continuous clock")
+            // Stopped two minutes in, with the clock set back an hour meanwhile.
+            session.stop(endedAt: session.startedAt.addingTimeInterval(-3_600), endedClock: k0 + 120)
+            let meta = (try? Data(contentsOf: session.dir.appendingPathComponent("meta.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            c.expect(meta?["duration_seconds"] as? Int, 120, "length: meta.json says two minutes, not none")
+            c.expect(MicRecorder.continuous >= k0, true, "length: the continuous clock never runs back")
         }
     }
 }

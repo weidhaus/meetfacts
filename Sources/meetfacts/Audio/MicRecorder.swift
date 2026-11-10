@@ -84,6 +84,12 @@ final class MicRecorder: @unchecked Sendable {
     /// never got.
     static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
+    /// Seconds by a clock that runs on while the Mac sleeps, as the wall
+    /// clock does, and that no clock change moves (CLOCK_MONOTONIC_RAW): how
+    /// long a recording, a sleep or a pause lasted. On the wall clock,
+    /// setting it back an hour took an hour off a recording.
+    static var continuous: TimeInterval { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
+
     /// When the latest buffer arrived — or recording started, before any has.
     private var lastBufferUptime: TimeInterval? {
         get { lock.lock(); defer { lock.unlock() }; return _lastBufferUptime }

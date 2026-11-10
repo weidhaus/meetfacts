@@ -566,8 +566,9 @@ final class AppController {
     /// recording already running finishes in the folder it started in.
     private var root: URL { Config.resolveRoot(cliOverride: rootOverride) }
     private let appDelegate = AppDelegate()
-    /// When the Mac went to sleep during the recording running now (`woke`).
-    private var asleepSince: Date?
+    /// When the Mac went to sleep during the recording running now
+    /// (`woke`), by the wall clock and the continuous one.
+    private var asleepSince: (date: Date, clock: TimeInterval)?
     /// The speech model's download, as `watchSpeechDownload` last saw it.
     private var speechDownloading = false
     /// The call apps holding the microphone, as `watchCall` last saw them.
@@ -756,7 +757,9 @@ final class AppController {
         ) { [weak self] _ in
             // Not while paused: nothing records, so the sleep costs nothing,
             // and waking neither resumes nor ends the recording.
-            MainActor.assumeIsolated { self?.asleepSince = self?.phase == .recording ? Date() : nil }
+            MainActor.assumeIsolated {
+                self?.asleepSince = self?.phase == .recording ? (Date(), MicRecorder.continuous) : nil
+            }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -1401,8 +1404,9 @@ final class AppController {
         }
     }
 
-    /// `automatically`: auto-stop ended it, and says so. `endedAt`: when it
-    /// really ended, if not now (`woke`). `quitting`: Meetfacts is quitting.
+    /// `automatically`: auto-stop ended it, and says so. `endedAt`, and
+    /// `endedClock` on the continuous clock: when it really ended, if not now
+    /// (`woke`). `quitting`: Meetfacts is quitting.
     ///
     /// Only the quick half runs here — the tracks closed, meta.json written —
     /// so a back-to-back meeting can start at once and a quit need not wait.
@@ -1413,17 +1417,19 @@ final class AppController {
     /// is carried out once it has (`resumed`), as during a start. A quit
     /// cannot wait for that, so it writes meta.json now: the recording is
     /// whole if the quit goes through, and stopped in full if it doesn't.
-    private func stopSession(automatically: Bool = false, endedAt: Date? = nil, quitting: Bool = false) {
+    private func stopSession(
+        automatically: Bool = false, endedAt: Date? = nil, endedClock: TimeInterval? = nil, quitting: Bool = false
+    ) {
         guard let session else { return }
         if resuming {
             stopOnceStarted = true
             menuBar.updateStopping()
-            if quitting { session.writeMeta(endedAt: endedAt) }
+            if quitting { session.writeMeta(endedAt: endedAt, endedClock: endedClock) }
             return
         }
         let shortfalls = session.shortfalls()
-        let lasted = session.captured(at: endedAt ?? Date())
-        session.stop(endedAt: endedAt)
+        let lasted = session.captured(at: endedClock ?? MicRecorder.continuous)
+        session.stop(endedAt: endedAt, endedClock: endedClock)
         let elapsed = Self.format(lasted)
         FileHandle.standardError.write(Data(
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
@@ -1772,13 +1778,13 @@ final class AppController {
     private func woke() {
         defer { asleepSince = nil }
         guard let since = asleepSince, let session else { return }
-        let slept = Date().timeIntervalSince(since)
+        let slept = MicRecorder.continuous - since.clock
         let title = recordingTitle ?? SessionStore.load(dir: session.dir).title
         let opens = [Notifications.sessionKey: session.dir.path]
         FileHandle.standardError.write(Data("\(Health.stamp()) woke after \(Int(slept)) s asleep while recording\n".utf8))
         let after = Self.afterSleep(slept)
         if case .stopped = after {
-            stopSession(endedAt: since)
+            stopSession(endedAt: since.date, endedClock: since.clock)
         } else {
             session.sleptSeconds += slept
         }

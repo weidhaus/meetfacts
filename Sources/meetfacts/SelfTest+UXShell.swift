@@ -994,7 +994,7 @@ extension SelfTest {
             c.expect(TranscriptionCoordinator.isLive(session.dir, now: later), true,
                      "live: a recording holds its folder locked from the moment it is made")
             session.sleptSeconds = 600
-            session.stop(endedAt: session.startedAt.addingTimeInterval(1_000))
+            session.stop(endedAt: session.startedAt.addingTimeInterval(1_000), endedClock: session.startedClock + 1_000)
             c.expect([TranscriptionCoordinator.isLive(session.dir, now: later),
                       FileManager.default.fileExists(atPath: session.dir.appendingPathComponent(RecordingSession.liveMarker).path)],
                      [false, false], "live: and lets go, marker and all, once meta.json is written")
