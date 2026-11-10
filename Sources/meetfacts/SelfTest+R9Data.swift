@@ -7,6 +7,7 @@ import Foundation
 extension SelfTest {
     func r9Data(_ c: Checks) throws {
         try legacyVoiceFile(c)
+        try voiceMatching(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -66,6 +67,46 @@ extension SelfTest {
                      "uninstall: keeps the copy set aside, as it keeps the speaker names")
             c.expect(Uninstall.kept(recordings: home, earlier: 0, voiceNotes: nil, licence: false, olderVoices: true)
                 .contains("An older copy of your speaker names, beside them"), true, "uninstall: and says so")
+        }
+    }
+
+    /// P2-12: matching got worse as the registry grew.
+    private func voiceMatching(_ c: Checks) throws {
+        print("\nR9 data: voice matching")
+        typealias P = SpeakerRegistry.Profile
+        let andres = P(name: "Andres", embedding: [1, 0, 0]), kai = P(name: "Kai", embedding: [0, 1, 0])
+        let two = SpeakerRegistry(profiles: [andres, kai])
+        c.expect(two.assign(["s1": [1, 0.05, 0], "s2": [0.97, 0.15, 0]]), ["s1": "Andres"],
+                 "one-to-one: two voices close to Andres, only the closer is named")
+        c.expect(two.assign(["s1": [1, 0.05, 0], "s2": [0.05, 1, 0]]), ["s1": "Andres", "s2": "Kai"],
+                 "one-to-one: two voices, two names")
+        let close = SpeakerRegistry(profiles: [andres, P(name: "Ann", embedding: [0.98, 0.2, 0])])
+        c.expect(close.bestMatch(for: [1, 0.1, 0]), nil, "margin: two profiles about as close name nobody")
+        c.expect(close.bestMatch(for: [1, -0.3, 0]), "Andres", "margin: one clearly closer is named")
+
+        try r9Scratch("voices") { dir in
+            let file = dir.appendingPathComponent("speakers.json")
+            var registry = SpeakerRegistry(file: file, legacy: nil)
+            for _ in 0..<3 { try registry.learn(name: "Ann", embedding: [1, 0]) }
+            try registry.learn(name: "Ann", embedding: [0, 1])
+            let ann = SpeakerRegistry(file: file, legacy: nil).profiles.first
+            c.expect(ann?.samples, 4, "mean: samples counts the voices learned")
+            c.expect(ann.map { SpeakerRegistry.cosine($0.embedding, [1, 0]) > 0.9 }, true,
+                     "mean: weighted by them, one wrong naming moves a known voice by a little")
+            let at = Date(timeIntervalSince1970: 1_800_000_000)
+            try registry.heard(["Ann", "nobody"], at: at)
+            c.expect(SpeakerRegistry(file: file, legacy: nil).profiles.first?.lastHeard, at, "heard: lastHeard is noted")
+            try registry.learn(name: "Bob", embedding: [0, 1])
+            try registry.rename("Ann", to: "Bob")
+            let bob = SpeakerRegistry(file: file, legacy: nil).profiles.first
+            c.expect([bob?.samples, bob?.lastHeard == at ? 1 : 0], [5, 1], "rename: a merge keeps both counts and the date")
+
+            try Data(#"[{"name":"Old","embedding":[1,0]}]"#.utf8).write(to: file)
+            registry = SpeakerRegistry(file: file, legacy: nil)
+            c.expect(registry.profiles.map(\.samples), [nil], "migration: a profile from before reads, with no count")
+            try registry.learn(name: "Old", embedding: [0, 1])
+            c.expect(SpeakerRegistry(file: file, legacy: nil).profiles.first.map { [$0.embedding, [Float($0.samples ?? 0)]] },
+                     [[0.5, 0.5], [2]], "migration: and counts as one voice")
         }
     }
 }

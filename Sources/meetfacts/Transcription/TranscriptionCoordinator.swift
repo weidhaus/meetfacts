@@ -731,10 +731,20 @@ actor TranscriptionCoordinator {
                                 ?? SpeakerDiarizer.meetingThreshold)
                     self.diarizer = diarizer
                     let result = try await diarizer.diarize(audio)
-                    let built = SpeakerLabeler(result: result, registry: SpeakerRegistry())
+                    var registry = SpeakerRegistry()
+                    let built = SpeakerLabeler(result: result, registry: registry)
                     try built.writeSidecar(to: dir)
                     labeler = built
                     log(dir, "diarization: \(built.labelSummary)")
+                    // When each known voice was last heard, for the voices sheet.
+                    if !built.known.isEmpty {
+                        do {
+                            try registry.heard(built.known)
+                            log(dir, "voice profiles: noted \(built.known.sorted().joined(separator: ", ")) as heard")
+                        } catch {
+                            log(dir, "voice profiles: couldn’t note who was heard: \(error)")
+                        }
+                    }
                 } catch {
                     log(dir, "diarization failed (continuing with plain labels): \(error)")
                 }

@@ -53,6 +53,11 @@ struct SpeakerRegistry {
     /// conservative on purpose: a wrong name is worse than "them 2".
     static let threshold: Float = 0.72
 
+    /// How far a voice's best match must beat its second best to be named:
+    /// two profiles about as close is a guess, and a wrong name is worse
+    /// than "them 2".
+    static let margin: Float = 0.05
+
     private(set) var profiles: [Profile]
 
     /// The file was there and could not be read when this was loaded, so
@@ -172,31 +177,60 @@ struct SpeakerRegistry {
     }
 
     func bestMatch(for embedding: [Float]) -> String? {
-        var bestName: String?
-        var bestScore = Self.threshold
-        for profile in profiles {
-            let score = Self.cosine(profile.embedding, embedding)
-            if score > bestScore {
-                bestScore = score
-                bestName = profile.name
-            }
-        }
-        return bestName
+        assign(["": embedding])[""]
     }
 
-    mutating func learn(name: String, embedding: [Float]) throws {
+    /// Names for the voices of one call, by cluster id: each voice is named
+    /// for its best match when that clears `threshold` and beats its second
+    /// best by `margin`, and no name goes to two voices — the closer one
+    /// keeps it, the other stays unnamed. Matched one at a time, two voices
+    /// in a call both came out "Andres".
+    func assign(_ voices: [String: [Float]]) -> [String: String] {
+        var best: [String: (name: String, score: Float)] = [:]
+        for (id, embedding) in voices {
+            let scores = profiles.map { ($0.name, Self.cosine($0.embedding, embedding)) }.sorted { $0.1 > $1.1 }
+            guard let top = scores.first, top.1 > Self.threshold,
+                top.1 - (scores.dropFirst().first?.1 ?? -1) >= Self.margin
+            else { continue }
+            best[id] = top
+        }
+        return best.filter { id, match in
+            !best.contains { $0.key != id && $0.value.name == match.name && ($0.value.score, $0.key) > (match.score, id) }
+        }.mapValues(\.name)
+    }
+
+    /// Learn `embedding` as `name`'s, `samples` voices' worth: into an
+    /// existing profile as a mean weighted by the voices already in it, so
+    /// the profile tracks the voice across meetings, mics and codecs, and
+    /// one wrong naming moves a well-known voice by a little — blended half
+    /// and half, it took a profile from 0.99 to 0.77 against the true
+    /// voice, near the threshold. A profile from before `samples` counts as
+    /// one. `heard`: when the voice was last matched, kept on a rename.
+    mutating func learn(name: String, embedding: [Float], samples: Int = 1, heard: Date? = nil) throws {
+        let added = max(1, samples)
         if let i = profiles.firstIndex(where: { $0.name.lowercased() == name.lowercased() }) {
-            // Blend with the stored embedding so the profile tracks the voice
-            // across different meetings, mics, and call codecs.
-            let old = profiles[i].embedding
+            let old = profiles[i].embedding, had = max(1, profiles[i].samples ?? 1)
             if old.count == embedding.count {
-                profiles[i].embedding = zip(old, embedding).map { ($0 + $1) / 2 }
+                let n = Float(had), m = Float(added)
+                profiles[i].embedding = zip(old, embedding).map { ($0 * n + $1 * m) / (n + m) }
+                profiles[i].samples = had + added
             } else {
                 profiles[i].embedding = embedding
+                profiles[i].samples = added
             }
+            profiles[i].lastHeard = [profiles[i].lastHeard, heard].compactMap { $0 }.max()
         } else {
-            profiles.append(Profile(name: name, embedding: embedding))
+            profiles.append(Profile(name: name, embedding: embedding, samples: added, lastHeard: heard))
         }
+        try save()
+    }
+
+    /// Note that these voices were matched in a meeting just now
+    /// (`lastHeard`). Saved only when one of them is a profile.
+    mutating func heard(_ names: Set<String>, at date: Date = Date()) throws {
+        let matched = profiles.indices.filter { names.contains(profiles[$0].name) }
+        guard !matched.isEmpty else { return }
+        for i in matched { profiles[i].lastHeard = date }
         try save()
     }
 
@@ -210,9 +244,8 @@ struct SpeakerRegistry {
         guard !wanted.isEmpty, wanted != name,
             let index = profiles.firstIndex(where: { $0.name == name })
         else { return }
-        let embedding = profiles[index].embedding
-        profiles.remove(at: index)
-        try learn(name: wanted, embedding: embedding)
+        let moved = profiles.remove(at: index)
+        try learn(name: wanted, embedding: moved.embedding, samples: moved.samples ?? 1, heard: moved.lastHeard)
     }
 
     /// Forget a voice. Transcripts that already carry the name keep it — this
@@ -303,6 +336,8 @@ struct SpeakerLabeler {
     private let turns: [SpeakerDiarizer.SpeakerTurn]
     private let labelByCluster: [String: String]
     private let embeddings: [String: [Float]]
+    /// The registered voices this call matched, for `SpeakerRegistry.heard`.
+    let known: Set<String>
 
     init(result: SpeakerDiarizer.Result, registry: SpeakerRegistry) {
         turns = result.turns.sorted { $0.start < $1.start }
@@ -316,14 +351,8 @@ struct SpeakerLabeler {
             firstSeen.append(id)
         }
 
-        var named: [String: String] = [:]
-        for id in firstSeen {
-            if let embedding = result.embeddings[id],
-                let known = registry.bestMatch(for: embedding)
-            {
-                named[id] = known
-            }
-        }
+        let named = registry.assign(result.embeddings)
+        known = Set(named.values)
 
         // Numbering counts only the voices we could not name: a call with one
         // known speaker and one stranger reads "Andres" and "them".
