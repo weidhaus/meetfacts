@@ -58,6 +58,10 @@ struct SpeakerRegistry {
     /// than "them 2".
     static let margin: Float = 0.05
 
+    /// Two embeddings this close are one voice print, as it was copied or
+    /// renamed, not two people's.
+    static let same: Float = 0.99
+
     private(set) var profiles: [Profile]
 
     /// The file was there and could not be read when this was loaded, so
@@ -274,7 +278,9 @@ struct SpeakerRegistry {
         try save()
         // Forgetting is the owner asking for a voice print to be gone, and an
         // older copy may still hold it (`copies`), by this name or — renamed
-        // since, or named otherwise — as a voice within `threshold` of it.
+        // since — under another with the same embedding (`same`). Not every
+        // voice within `threshold` of it: that took other people's out too,
+        // held nowhere else.
         // A copy goes once every other voice in it is in the saved file as
         // it is; until then it is written again without this one, never
         // deleted with voices nothing else holds readably.
@@ -282,7 +288,7 @@ struct SpeakerRegistry {
         for copy in copies {
             guard let old = Self.profiles(at: copy) else { continue }
             let rest = old.filter { kept in
-                kept.name != name && !voice.contains { Self.cosine($0, kept.embedding) > Self.threshold }
+                kept.name != name && !voice.contains { Self.cosine($0, kept.embedding) >= Self.same }
             }
             if Self.holds(new, every: rest) {
                 try FileManager.default.removeItem(at: copy)

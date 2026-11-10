@@ -349,8 +349,8 @@ extension SelfTest {
             let current = home.appendingPathComponent("Library/Application Support/Meetfacts/speakers.json")
             let five = ["Ada", "Kai", "Bob", "Eve", "Max"]
             let damaged = Data("[{\"name\":\"Ada\",\"embedding\":[0.1,".utf8)
-            /// Each name its own voice: Forget takes voices within the
-            /// threshold of the one forgotten out of the old copies too.
+            /// Each name its own voice: Forget takes the same voice print
+            /// by another name out of the old copies too.
             func voices(_ names: [String]) -> Data {
                 try! JSONEncoder().encode(names.map { name in
                     SpeakerRegistry.Profile(name: name, embedding: (five + ["Zoe"]).map { $0 == name ? 1 : 0 })
