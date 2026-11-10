@@ -234,11 +234,28 @@ extension SelfTest {
         }
         let day: TimeInterval = 86_400
         let seen = Date(timeIntervalSince1970: 1_794_052_800), back = seen.addingTimeInterval(-10 * day)
-        c.expect(Trial.latest(clock: back, tick: 160, last: (seen, 100)), seen.addingTimeInterval(60),
+        c.expect(Trial.latest(clock: back, tick: 160, first: (seen, 100)), seen.addingTimeInterval(60),
                  "trial: set back, the latest time seen counts on with the continuous clock")
-        c.expect(Trial.latest(clock: seen.addingTimeInterval(day), tick: 160, last: (seen, 100)), seen.addingTimeInterval(day),
+        c.expect(Trial.latest(clock: seen.addingTimeInterval(day), tick: 100 + day, first: (seen, 100)), seen.addingTimeInterval(day),
                  "trial: running on as it should, the clock is the time")
+        c.expect(Trial.latest(clock: seen.addingTimeInterval(300), tick: 160, first: (seen, 100)), seen.addingTimeInterval(300),
+                 "trial: and a few minutes' correction is taken as it is")
         let start = seen.addingTimeInterval(-29.5 * day)
+        // Review: set 45 days ahead for a minute and back, the latest time
+        // seen stayed 45 days on, and the trial was over for good.
+        let looks = [(10, 45 * day + 10), (60, 45 * day + 60), (70, 70)].map { elapsed, ahead in
+            Trial.latest(clock: seen.addingTimeInterval(ahead), tick: 100 + TimeInterval(elapsed), first: (seen, 100))
+        }
+        c.expect(looks.map { $0.timeIntervalSince(seen) }, [610, 660, 70],
+                 "trial: 45 days ahead for a minute, the latest time seen moves as far as the continuous clock and 10 minutes")
+        c.expect([Trial.started(start, clock: seen.addingTimeInterval(70), latest: looks[2]) == start,
+                  Entitlement.resolve(record: nil, trialStarted: Trial.started(start, clock: seen.addingTimeInterval(70),
+                                                                              latest: looks[2]), now: seen.addingTimeInterval(70))
+                    == .trial(daysLeft: 1)], [true, true],
+                 "trial: and the clock put back, the trial is as it was, its one day left")
+        let setBack = Trial.latest(clock: back, tick: 170, first: (seen, 100))
+        c.expect(Entitlement.resolve(record: nil, trialStarted: Trial.started(start, clock: back, latest: setBack), now: back),
+                 .trial(daysLeft: 1), "trial: while the clock set back ten days still gives no day more")
         c.expect(Entitlement.resolve(record: nil, trialStarted: start, now: back), .trial(daysLeft: 11),
                  "trial: taken as it reads, a clock set back ten days gave ten days more")
         c.expect(Entitlement.resolve(

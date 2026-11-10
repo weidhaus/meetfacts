@@ -117,11 +117,14 @@ enum Trial {
     /// by less than this, across a relaunch, gains at most that much.
     static let seenEvery: TimeInterval = 6 * 3600
 
+    /// How far past the continuous clock's count the latest time seen may
+    /// move within a run, for the wall clock's own corrections.
+    static let slack: TimeInterval = 600
+
     private struct Seen {
         var keeping = false
-        var latest: Date?
-        /// `MicRecorder.continuous` when `latest` was.
-        var tick: TimeInterval = 0
+        /// The first look of this run, and `MicRecorder.continuous` then.
+        var first: (latest: Date, tick: TimeInterval)?
         var written: Date?
     }
 
@@ -133,21 +136,22 @@ enum Trial {
 
     /// The latest time this Mac has been seen at: `clock`, or — set back
     /// since — the latest before, moved on by the time this process has run.
+    /// Only a launch's first look takes the clock as far forward as it
+    /// reads; after it, the clock counts only as far as the continuous clock
+    /// has run (`latest(clock:tick:first:)`).
     /// ponytail: across a relaunch, time while the app was not running is
-    /// not counted; a forward jump, once seen, stays until the clock passes it.
+    /// not counted; a forward jump seen at a launch stays until the clock passes it.
     static func latest(_ clock: Date = Date()) -> Date {
         seen.withLock { state in
             guard state.keeping else { return clock }
             let tick = MicRecorder.continuous
-            if state.latest == nil {
-                state.latest = (try? String(contentsOf: seenURL, encoding: .utf8))
+            if state.first == nil {
+                let kept = (try? String(contentsOf: seenURL, encoding: .utf8))
                     .flatMap { ISO8601DateFormatter().date(from: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                state.written = state.latest
-                state.tick = tick
+                state.written = kept
+                state.first = (max(clock, kept ?? clock), tick)
             }
-            let latest = latest(clock: clock, tick: tick, last: state.latest.map { ($0, state.tick) })
-            state.latest = latest
-            state.tick = tick
+            let latest = latest(clock: clock, tick: tick, first: state.first)
             if state.written.map({ latest.timeIntervalSince($0) < seenEvery }) != true {
                 state.written = latest
                 let text = ISO8601DateFormatter().string(from: latest)
@@ -160,11 +164,15 @@ enum Trial {
         }
     }
 
-    /// The later of `clock` and the last look, moved on by the continuous
-    /// clock since then (`tick`). Pure.
-    static func latest(clock: Date, tick: TimeInterval, last: (latest: Date, tick: TimeInterval)?) -> Date {
-        guard let last else { return clock }
-        return max(clock, last.latest.addingTimeInterval(max(0, tick - last.tick)))
+    /// The later of `clock` and the first look of this run moved on by the
+    /// continuous clock since (`tick`) — but `clock` no more than `slack`
+    /// past that. Taken as it read, a clock set 45 days ahead for a minute
+    /// moved the latest time seen 45 days on for good, and the trial was
+    /// over once the clock was put right. Pure.
+    static func latest(clock: Date, tick: TimeInterval, first: (latest: Date, tick: TimeInterval)?) -> Date {
+        guard let first else { return clock }
+        let counted = first.latest.addingTimeInterval(max(0, tick - first.tick))
+        return max(counted, min(clock, counted.addingTimeInterval(slack)))
     }
 
     // MARK: - Application Support
