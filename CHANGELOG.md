@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.2.20 — 2026-11-10
+
+### Changed
+
+- Fewer notifications. A flaky microphone no longer sends a banner every minute or so, low disk space no longer flickers on and off around 2 GB, and a meeting reminder comes once per call. Banners disappear from Notification Center once they no longer apply.
+- "Transcript ready" has its own switch in Settings, under After a meeting, and disappears when you open that session.
+- If Meetfacts keeps stopping, it says so once instead of at every restart.
+- A transcription that fails twice waits for you to press Retry instead of trying again, with a notification, at every launch.
+- A meeting that starts while a recording is paused gets a notification with Resume and Stop and Record This. A recording left paused for 12 hours ends where you paused it.
+- What's New no longer takes focus after an update, and shows the notes of every version you skipped.
+- Speaker names: two voices in one call no longer both get the same name, and one wrong naming no longer spoils a saved voice. The Speakers sheet has a search field.
+- Long recordings, sleep and clock changes no longer upset recording lengths.
+- Searching a large library uses less memory, and the library window lets go of the recordings' files when you close it.
+
+### Fixed
+
+- Saved voices are no longer deleted when an older copy of them differs from the current one. The older copy is kept beside the voices, and Forget removes a voice from every copy.
+- Open at login keeps working after you move Meetfacts, and opening another copy no longer takes it over. Settings shows when it points at another copy.
+- Setting the Mac's clock back no longer extends the trial, and a clock that jumps forward for a moment no longer ends it.
+- A keychain that can't be read for a moment no longer switches Pro off.
+- Leftovers from interrupted model downloads are cleaned up. Copying HoldFn's speech model takes no extra space where the disk allows it.
+- Opening a transcript in an older version of Meetfacts no longer drops what this version added to it.
+
 ## 1.2.19 — 2026-11-10
 
 ### Changed
