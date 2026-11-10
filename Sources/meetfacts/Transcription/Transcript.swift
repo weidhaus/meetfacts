@@ -49,6 +49,9 @@ struct Transcript: Codable {
     var segments: [Segment]
     /// None for a recording that was never paused.
     var pauses: [Pause]?
+    /// The microphone's label once "me" has been renamed; none while it is
+    /// still "me". Your colour follows it (`SpeakerPalette.slots`).
+    var mic: String?
 
     static func read(from dir: URL) throws -> Transcript {
         let data = try Data(contentsOf: dir.appendingPathComponent("transcript.json"))

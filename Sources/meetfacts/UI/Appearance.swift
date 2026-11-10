@@ -51,17 +51,16 @@ enum SpeakerPalette {
         name: "neutral", inkLight: 0x53636B, inkDark: 0xB5BEC2, tintLight: 0xE3E8EA, tintDark: 0x2F383C,
         inkLightHC: 0x3A464C, inkDarkHC: 0xD5DCDF)
 
-    /// Each speaker's slot: 0 for "me", the others 1… by order of first
-    /// appearance. `speakers` is already in reading order
-    /// (`SessionStore.speakerOrder`).
-    /// ponytail: "me" by its label, which is what diarization writes; a
-    /// session where "me" was renamed colours that name as a remote voice.
-    /// Pinning it needs the transcript to say which label is the microphone's.
-    static func slots(for speakers: [String]) -> [String: Int] {
+    /// Each speaker's slot: 0 for the microphone's, the others 1… by order
+    /// of first appearance. `speakers` is already in reading order
+    /// (`SessionStore.speakerOrder`); `mic` is the transcript's own
+    /// (`Transcript.mic`), nil while it is still "me".
+    static func slots(for speakers: [String], mic: String? = nil) -> [String: Int] {
+        let you = (mic ?? "me").lowercased()
         var out: [String: Int] = [:]
         var remote = 0
         for speaker in speakers where out[speaker] == nil {
-            if speaker.lowercased() == "me" {
+            if speaker.lowercased() == you {
                 out[speaker] = 0
             } else {
                 out[speaker] = 1 + remote % (pairs.count - 1)

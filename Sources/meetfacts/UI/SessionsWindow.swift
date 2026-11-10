@@ -2375,7 +2375,7 @@ private struct TranscriptPane: View {
             // Above the transcript rather than behind a tab: naming a voice is
             // something you do while reading what they said.
             SpeakerBar(
-                session: session, speakers: speakerOrder, locked: editing != nil,
+                session: session, speakers: speakerOrder, slots: slots, locked: editing != nil,
                 naming: $naming, failure: speakerFailure,
                 onRename: rename, onMerge: askToMerge)
             if !matches.isEmpty {
@@ -2415,7 +2415,7 @@ private struct TranscriptPane: View {
         blocks = SessionStore.blocks(from: transcript?.segments ?? [], pauses: pauses)
         trailingPauses = Array(pauses.dropFirst(blocks.map(\.pausesBefore.count).reduce(0, +)))
         speakerOrder = SessionStore.speakerOrder(in: blocks)
-        slots = SpeakerPalette.slots(for: speakerOrder)
+        slots = SpeakerPalette.slots(for: speakerOrder, mic: transcript?.mic)
         rotorLabels = blocks.map { "\($0.speaker), \(Format.clock($0.startMs))" }
         findMatches()
         nothingSaid = transcript != nil && blocks.isEmpty
@@ -2812,6 +2812,7 @@ struct FlowLayout: Layout {
 private struct SpeakerBar: View {
     let session: Session
     let speakers: [String]
+    let slots: [String: Int]
     /// A correction is open: renaming or merging would renumber the
     /// paragraphs under it, so the chips wait until it is saved or cancelled.
     var locked = false
@@ -2822,7 +2823,6 @@ private struct SpeakerBar: View {
 
     var body: some View {
         if !speakers.isEmpty {
-            let slots = SpeakerPalette.slots(for: speakers)
             FlowLayout(spacing: 8, lineSpacing: 6) {
                 ForEach(speakers, id: \.self) { speaker in
                     SpeakerChip(
@@ -3454,8 +3454,9 @@ private struct SummaryPane: View {
         readStamps = Self.stamps(session.dir)
         summary = SessionStore.summary(in: session.dir)
         lastFailure = SummaryFailure.load(in: session.dir)
-        let blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
-        slots = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks))
+        let transcript = SessionStore.transcript(in: session.dir)
+        let blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+        slots = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks), mic: transcript?.mic)
     }
 
     /// What is happening, and for how long.
@@ -4072,8 +4073,10 @@ struct ActionItems: View {
             // cache speaker order beside the summary if long libraries feel it.
             var slots: [Session.ID: [String: Int]] = [:]
             for session in Set(items.map(\.session.dir)) where !known.contains(session.lastPathComponent) {
-                let blocks = SessionStore.blocks(from: SessionStore.transcript(in: session)?.segments ?? [])
-                slots[session.lastPathComponent] = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks))
+                let transcript = SessionStore.transcript(in: session)
+                let blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+                slots[session.lastPathComponent] = SpeakerPalette.slots(
+                    for: SessionStore.speakerOrder(in: blocks), mic: transcript?.mic)
             }
             return (items, slots)
         }.value

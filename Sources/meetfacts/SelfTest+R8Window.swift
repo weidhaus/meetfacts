@@ -13,6 +13,7 @@ extension SelfTest {
         busyButtonOpaque(c)
         windowContrast(c)
         try pausedOrSilent(c)
+        try renamedYouKeepColours(c)
     }
 
     /// The pause line and what VoiceOver hears for it, rounded once.
@@ -159,5 +160,43 @@ extension SelfTest {
                  "silent: one pause, no speech and an hour recorded is Nothing Was Said, with the advice")
         c.expect(try session(recorded: 0).pausedThroughout, true,
                  "silent: paused for the whole length is paused throughout")
+    }
+
+    /// Renaming yourself keeps you amber and every other voice its colour.
+    private func renamedYouKeepColours(_ c: Checks) throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("meetfacts-r8-mic-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        // No speakers.json: nothing here teaches a voice profile.
+        try Transcript(engine: "test", model: "test", created_at: "now", segments: [
+            .init(speaker: "me", start_ms: 0, end_ms: 900, text: "Morning."),
+            .init(speaker: "them 1", start_ms: 1_000, end_ms: 1_900, text: "Hello."),
+            .init(speaker: "them 2", start_ms: 2_000, end_ms: 2_900, text: "Hi."),
+        ]).write(to: dir)
+        func slots() throws -> [String: Int] {
+            let transcript = try Transcript.read(from: dir)
+            let order = SessionStore.speakerOrder(in: SessionStore.blocks(from: transcript.segments))
+            return SpeakerPalette.slots(for: order, mic: transcript.mic)
+        }
+        let before = try slots()
+        try SpeakerNaming.rename("me", to: "Constantin", in: dir)
+        let after = try slots()
+        c.expect([after["Constantin"], after["them 1"], after["them 2"]], [0, before["them 1"], before["them 2"]],
+                 "speakers: \"me\" renamed stays amber, and the remote voices keep their colours")
+        try SpeakerNaming.rename("Constantin", to: "Conny", in: dir)
+        c.expect(try slots()["Conny"], 0, "speakers: and renamed again, still amber")
+
+        // From before the field: read as ever, and rewritten without it.
+        let legacy = Data("""
+            {"created_at":"now","engine":"test","model":"test","segments":[
+            {"end_ms":900,"speaker":"me","start_ms":0,"text":"Morning."},
+            {"end_ms":1900,"speaker":"Ada","start_ms":1000,"text":"Hello."}]}
+            """.utf8)
+        try legacy.write(to: dir.appendingPathComponent("transcript.json"))
+        c.expect(try slots(), SpeakerPalette.slots(for: ["me", "Ada"]), "speakers: a transcript without the field, as before")
+        try SpeakerNaming.rename("Ada", to: "Ada Lovelace", in: dir)
+        let written = try String(contentsOf: dir.appendingPathComponent("transcript.json"), encoding: .utf8)
+        c.expect(written.contains("\"mic\""), false, "speakers: naming someone else leaves the field out")
     }
 }
