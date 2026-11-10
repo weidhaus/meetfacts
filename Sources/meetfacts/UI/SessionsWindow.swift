@@ -3925,7 +3925,7 @@ struct ActionItems: View {
     /// Moves with every read started: a read that finishes after a later
     /// one began, or after a tick, is out of date and gives way.
     @State private var generation = 0
-    /// Speaker colours per session, read once for the sessions listed.
+    /// Speaker colours per session, read as a row with an owner first shows.
     @State private var slots: [Session.ID: [String: Int]] = [:]
     /// The checkbox VoiceOver and the keyboard go to after a tick takes
     /// the one they were on out of the list.
@@ -4028,6 +4028,7 @@ struct ActionItems: View {
                 item: tracked.item, slots: slots[tracked.session.id] ?? [:],
                 focus: ActionRow.Focus(id: tracked.id, spoken: $spoken, keyboard: $focused)
             ) { toggle(tracked) }
+                .task(id: tracked.session.id) { await colour(tracked) }
             // Which meeting said so. A task with no provenance is a task
             // nobody can check, so this is a link rather than a caption.
             Button {
@@ -4068,32 +4069,37 @@ struct ActionItems: View {
         .padding(Studio.Space.l)
     }
 
-    /// Every summary's items, and the speaker colours of the sessions they
-    /// came from, read off the main thread.
+    /// Every summary's items, read off the main thread. Summaries only: a
+    /// transcript read per listed session for its colours took 1.7 s at
+    /// 5,000 recordings (`colour`).
     private func load() async {
         generation += 1
         let mine = generation
         loading = true
         let sessions = sessions
         let done = showingDone
-        let known = Set(slots.keys)
         let read = await Task.detached(priority: .userInitiated) {
-            let items = SessionStore.actionItems(in: sessions, includingDone: done)
-            // ponytail: one transcript read per listed session, once per open;
-            // cache speaker order beside the summary if long libraries feel it.
-            var slots: [Session.ID: [String: Int]] = [:]
-            for session in Set(items.map(\.session.dir)) where !known.contains(session.lastPathComponent) {
-                let transcript = SessionStore.transcript(in: session)
-                let blocks = SessionStore.blocks(from: transcript?.segments ?? [])
-                slots[session.lastPathComponent] = SpeakerPalette.slots(
-                    for: SessionStore.speakerOrder(in: blocks), mic: transcript?.mic)
-            }
-            return (items, slots)
+            SessionStore.actionItems(in: sessions, includingDone: done)
         }.value
         guard !Task.isCancelled, mine == generation else { return }
-        items = read.0
-        slots.merge(read.1) { old, _ in old }
+        items = read
         loading = false
+    }
+
+    /// The speaker colours of the session a row came from, read when a row
+    /// with an owner shows — the only thing they colour — once per session.
+    private func colour(_ tracked: SessionStore.TrackedAction) async {
+        let id = tracked.session.id, dir = tracked.session.dir
+        guard tracked.item.owner?.isEmpty == false, slots[id] == nil else { return }
+        slots[id] = [:]
+        slots[id] = await Task.detached(priority: .userInitiated) { Self.slots(in: dir) }.value
+    }
+
+    /// Each speaker's colour in the session's transcript (`SpeakerPalette.slots`).
+    nonisolated static func slots(in dir: URL) -> [String: Int] {
+        let transcript = SessionStore.transcript(in: dir)
+        let blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+        return SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks), mic: transcript?.mic)
     }
 
     private func toggle(_ tracked: SessionStore.TrackedAction) {
