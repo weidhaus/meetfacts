@@ -1528,7 +1528,7 @@ struct LibrarySidebar: View {
                     text: Binding(get: { model.query }, set: { model.query = $0 }),
                     prompt: "Search all transcripts",
                     focusRequests: model.searchFocusRequests)
-                    .padding(.horizontal, Studio.Space.m)
+                    .padding(.horizontal, Studio.Space.l)
             }
             .padding(.bottom, Studio.Space.s)
             // The list scrolls on under both bars: without a ground of their
@@ -1566,7 +1566,9 @@ struct LibrarySidebar: View {
                 .kerning(-0.3)
                 .foregroundStyle(Studio.textPrimary)
         }
-        .padding(.horizontal, Studio.Space.m)
+        // The sidebar's one leading edge, 16 pt: the lockup, search, the
+        // month headers, the rows and the footer's first glyph.
+        .padding(.horizontal, Studio.Space.l)
         .padding(.top, Studio.Space.s)
         .padding(.bottom, Studio.Space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1582,7 +1584,7 @@ struct LibrarySidebar: View {
     /// The line about storage is deliberately not a claim about encryption,
     /// certification, or the network.
     private var libraryFooter: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: Studio.Space.s) {
             Menu {
                 Picker("Sort", selection: sort) {
                     ForEach(SessionSort.allCases) { order in
@@ -1618,6 +1620,8 @@ struct LibrarySidebar: View {
                 .foregroundStyle(Studio.textSecondary)
         }
         .foregroundStyle(Studio.textSecondary)
+        // 12, not 16: a borderless control draws its glyph 4 pt inside its
+        // frame, which puts the first one on the sidebar's 16 pt edge.
         .padding(.horizontal, Studio.Space.m)
         .padding(.vertical, Studio.Space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1680,6 +1684,9 @@ struct LibrarySidebar: View {
                         .font(.system(size: 11, weight: .medium))
                         .tracking(0.6)
                         .foregroundStyle(Studio.textSecondary)
+                        // The list sets headers 2 pt left of its rows; this
+                        // puts them on the sidebar's one 16 pt edge.
+                        .padding(.leading, 2)
                 }
             }
         }
@@ -1806,6 +1813,8 @@ private struct SessionRow: View {
 
     /// Recording keeps its own red, and a failure the error ink, each with
     /// the word beside it: a state that is only a colour is not a state.
+    /// The dot is the recording red every surface shares; the word beside
+    /// it is the recording ink, which reads as text.
     private var status: AnyShapeStyle {
         guard !inverted else { return secondary }
         if activity == .recording { return AnyShapeStyle(Studio.recordingInk) }
@@ -1815,27 +1824,36 @@ private struct SessionRow: View {
 
     /// The state as a shape beside its word (spec §4, §8): the recording
     /// dot, an honest spinner only while the app is working on it, an
-    /// hourglass in the queue, and the mark's symbol once it is idle.
+    /// hourglass in the queue, and the mark's symbol once it is idle. All in
+    /// one 12 pt slot and one symbol size, so every subtitle with a state
+    /// starts at the same place.
     @ViewBuilder
     private var statusShape: some View {
         switch activity {
         case .recording where model.paused:
-            Image(systemName: "pause.fill").font(.system(size: 8)).foregroundStyle(status)
-                .accessibilityHidden(true)
+            statusSymbol("pause.fill")
         case .recording:
-            Circle().fill(status).frame(width: 6, height: 6)
+            Circle().fill(inverted ? secondary : AnyShapeStyle(Studio.recordingDot)).frame(width: 7, height: 7)
+                .frame(width: Self.statusSlot, height: Self.statusSlot)
         case .transcribing, .summarizing:
-            ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10)
+            ProgressView().controlSize(.mini).scaleEffect(0.6)
+                .frame(width: Self.statusSlot, height: Self.statusSlot)
                 .accessibilityHidden(true)
         case .queued:
-            Image(systemName: "hourglass").font(.system(size: 10)).foregroundStyle(status)
-                .accessibilityHidden(true)
+            statusSymbol("hourglass")
         case .idle:
-            if let mark {
-                Image(systemName: mark.symbol).font(.system(size: 10)).foregroundStyle(status)
-                    .accessibilityHidden(true)
-            }
+            if let mark { statusSymbol(mark.symbol) }
         }
+    }
+
+    private static let statusSlot: CGFloat = 12
+
+    private func statusSymbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(status)
+            .frame(width: Self.statusSlot, height: Self.statusSlot)
+            .accessibilityHidden(true)
     }
 
     var body: some View {
@@ -1870,7 +1888,6 @@ private struct SessionRow: View {
             }
         }
         .padding(.vertical, Studio.Space.s)
-        .padding(.horizontal, Studio.Space.xs)
         .frame(minHeight: 52)
         // Increase Contrast: a selection that is more than a fill.
         .overlay {
