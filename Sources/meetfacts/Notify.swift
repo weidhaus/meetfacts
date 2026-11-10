@@ -270,6 +270,7 @@ enum Notifications {
                         options: Consent.isEnabled ? [.foreground] : [])
                 ],
                 intentIdentifiers: [], options: []),
+            StillPaused.notificationCategory,
         ])
     }
 
@@ -391,7 +392,8 @@ func notifyUser(
     content.userInfo = userInfo
     if let category {
         content.categoryIdentifier = category
-        if category == Notifications.Meeting.category || category == Notifications.StoppedUnexpectedly.category {
+        if category == Notifications.Meeting.category || category == Notifications.StoppedUnexpectedly.category
+            || category == StillPaused.category {
             Notifications.registerCategories()
         }
     }

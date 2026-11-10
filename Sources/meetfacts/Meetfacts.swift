@@ -608,7 +608,7 @@ final class AppController {
     private let health = Health(deferring: { id in
         AppController.holdsAlert(id, onboarding: AppController.onboardingVisible(), undecided: Notifications.isUndecided)
     }) {
-        notifyUser(title: $0.title, body: $0.body, userInfo: $0.link.map { [Notifications.linkKey: $0] } ?? [:])
+        notifyUser(title: $0.title, body: $0.body, id: $0.id, userInfo: $0.link.map { [Notifications.linkKey: $0] } ?? [:])
     }
     /// The self-check and heartbeat, once a minute whether or not recording.
     private var healthTimer: Timer?
@@ -720,6 +720,7 @@ final class AppController {
         noteLastInstall()
         menuBar.update(recording: false, elapsed: nil)
         health.onChange = { [weak self] in self?.showHealth() }
+        health.withdraw = Notifications.withdraw
         // Picking a mic used to wait for the next recording, silently. While
         // a resume opens the devices, it is taken once they are (`resumed`).
         menuBar.onMicPicked = { [weak self] in
@@ -853,7 +854,7 @@ final class AppController {
                 // Short on purpose: a banner truncates mid-sentence, and the
                 // button already says what to do.
                 body: "Not recording yet.",
-                category: Notifications.Meeting.category,
+                category: Notifications.Meeting.category, id: NoticeID.meetingNudge,
                 userInfo: [Notifications.linkKey: AppLink.menu])
         }
         meetingWatcher.start()
@@ -1521,7 +1522,9 @@ final class AppController {
         // Right as the meeting ends — not at the next look at the transcript.
         if !shortfalls.isEmpty {
             FileHandle.standardError.write(Data("  incomplete: \(shortfalls.joined(separator: " "))\n".utf8))
-            notifyUser(title: "Meetfacts — \(title) is incomplete", body: shortfalls.joined(separator: " "), userInfo: opens)
+            notifyUser(
+                title: "Meetfacts — \(title) is incomplete", body: shortfalls.joined(separator: " "),
+                id: "meetfacts.incomplete.\(session.dir.lastPathComponent)", userInfo: opens)
         }
         if automatically {
             // Replaces the countdown, under the same id.

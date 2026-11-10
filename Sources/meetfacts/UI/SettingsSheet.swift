@@ -481,7 +481,7 @@ struct MeetingSettings: View {
     /// On unless someone turns it off (`auto_stop`).
     @State private var autoStop = Config.load()?["auto_stop"] as? Bool ?? true
     /// On unless someone turns it off (`notify_transcript_ready`).
-    @State private var transcriptReady = Config.load()?["notify_transcript_ready"] as? Bool ?? true
+    @State private var transcriptReady = Config.notifyTranscriptReady()
     /// Kept beside the toggle because the two can disagree: the preference
     /// lives in Meetfacts’ config and the permission lives with macOS, and
     /// removing the app takes the second away without touching the first.
