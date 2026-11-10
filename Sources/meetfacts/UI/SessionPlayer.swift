@@ -196,8 +196,6 @@ final class SessionPlayer: ObservableObject {
 struct PlayerBar: View {
     @ObservedObject var player: SessionPlayer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.readingLayout) private var layout
 
     /// Non-nil while the scrubber is being dragged. The player is left alone
     /// until the drag ends: seeking on every frame restarts both tracks
@@ -230,16 +228,8 @@ struct PlayerBar: View {
             }
             .padding(.horizontal, Studio.Space.m)
             .padding(.vertical, Studio.Space.s)
-            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            // One diffuse shadow, the art direction's limit for a floating
-            // surface. Stronger in dark mode, where the raised grey alone is
-            // only a step lighter than the page.
-            .shadow(
-                color: .black.opacity(colorScheme == .dark ? 0.32 : 0.08),
-                radius: colorScheme == .dark ? 10 : 12, y: 3)
-            .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.horizontal, layout.padding)
+            .floatingSurface()
+            .readingColumn()
             .padding(.bottom, Studio.Space.m)
     }
 

@@ -1900,9 +1900,7 @@ private struct SessionDetail: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
         }
-        .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.horizontal, layout.padding)
+        .readingColumn()
         .padding(.top, layout.padding)
         .padding(.bottom, Studio.Space.m)
     }
@@ -2285,10 +2283,8 @@ private struct TranscriptPane: View {
             if blocks.isEmpty { pausedThroughout }
         }
         .scrollTargetLayout()
-        .padding(.horizontal, layout.padding)
+        .readingColumn()
         .padding(.vertical, layout.padding)
-        .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     /// The paragraph ⌘G last went to.
@@ -2487,9 +2483,9 @@ private struct TranscriptPane: View {
                 .accessibilityLabel("Next match")
         }
         .buttonStyle(.accessoryBar)
-        .padding(.horizontal, 12)
+        .readingColumn()
         .padding(.vertical, 6)
-        .background(.bar)
+        .bandBackground()
     }
 
     private func step(_ delta: Int, _ proxy: ScrollViewProxy) {
@@ -2764,10 +2760,9 @@ private struct SpeakerBar: View {
                         onMerge: { onMerge(speaker, $0) })
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.bar)
+            .readingColumn()
+            .padding(.vertical, Studio.Space.s)
+            .bandBackground()
         }
     }
 }
@@ -2962,6 +2957,10 @@ struct BlockView: View {
     @State private var hovering = false
 
     private var clock: String { Format.clock(block.startMs) }
+
+    /// The timestamps' column and the space after it, at the standard
+    /// reading size: what the page's column (`readingColumn`) leaves room for.
+    static let gutter: CGFloat = 44 + Studio.Space.m
 
     var body: some View {
         // A shared gutter so timestamps align down the page and the text
@@ -3414,13 +3413,11 @@ private struct SummaryPane: View {
         }
         .padding(.horizontal, Studio.Space.m)
         .padding(.vertical, Studio.Space.s)
-        .frame(maxWidth: Studio.readingMeasure)
-        .background(Studio.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .floatingSurface()
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Studio.Radius.floating, style: .continuous)
                 .strokeBorder(Studio.errorInk.opacity(0.6), lineWidth: 1))
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-        .padding(.horizontal, layout.padding)
+        .readingColumn()
         .padding(.top, Studio.Space.m)
         .accessibilityElement(children: .contain)
     }
@@ -3515,10 +3512,8 @@ private struct SummaryPane: View {
                 }
             }
         }
-        .padding(.horizontal, layout.padding)
+        .readingColumn()
         .padding(.vertical, layout.padding)
-        .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     /// Which model wrote this, and where it ran. Both matter, and the second
@@ -4222,6 +4217,34 @@ extension Empty where Actions == EmptyView {
         self.init(
             title: title, symbol: symbol, message: message, progress: progress,
             actions: { EmptyView() })
+    }
+}
+
+/// The column every block of a session's page sits in: its title, the
+/// player, the speakers, the match bar, the transcript and the summary. One
+/// modifier, so they share both edges at any width — the room round it, then
+/// at most the measure and the timestamp gutter, centred. Bars put their
+/// background on after it, so only the background runs the full width.
+private struct ReadingColumn: ViewModifier {
+    @Environment(\.readingLayout) private var layout
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, layout.padding)
+            .frame(maxWidth: Studio.readingMeasure + BlockView.gutter + 2 * layout.padding)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+extension View {
+    func readingColumn() -> some View { modifier(ReadingColumn()) }
+
+    /// A band across the page above the transcript — the speakers, the
+    /// match bar: the page's own surface, so nothing changes colour there,
+    /// and a rule under it.
+    fileprivate func bandBackground() -> some View {
+        background(Studio.surface).overlay(alignment: .bottom) { Rule() }
     }
 }
 
