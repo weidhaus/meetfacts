@@ -348,6 +348,9 @@ enum Notifications {
         }
     }
 
+    /// `withdrawNotification`, by the name `Health.withdraw` is set from.
+    static func withdraw(_ id: String) { withdrawNotification(id) }
+
     static func name(of status: UNAuthorizationStatus) -> String {
         switch status {
         case .notDetermined: return "not determined"
