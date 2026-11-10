@@ -10,6 +10,7 @@ extension SelfTest {
         try voiceMatching(c)
         try staleLoginItem(c)
         try clockSetBack(c)
+        try forgottenPause(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -168,5 +169,38 @@ extension SelfTest {
             c.expect(meta?["duration_seconds"] as? Int, 120, "length: meta.json says two minutes, not none")
             c.expect(MicRecorder.continuous >= k0, true, "length: the continuous clock never runs back")
         }
+    }
+
+    /// P1-2: a pause left on blocked meeting nudges and updates for good.
+    private func forgottenPause(_ c: Checks) throws {
+        print("\nR9 data: a forgotten pause")
+        let hour: TimeInterval = 3600
+        c.expect([1, 2, 11.9, 12, 30].map { AppController.afterPause($0 * hour, noted: false) },
+                 [.carryOn, .note, .note, .end, .end], "pause: a notice at 2 hours, the end at 12")
+        c.expect([2, 11.9, 12].map { AppController.afterPause($0 * hour, noted: true) }, [.carryOn, .carryOn, .end],
+                 "pause: the notice once, the end whatever")
+        try r9Scratch("pause") { root in
+            let session = try RecordingSession(root: root, consent: nil)
+            let k0 = session.startedClock, d0 = session.startedAt
+            c.expect(session.pausedFor(clock: k0 + 5), nil, "pause: none running, nothing to count")
+            session.pause(now: session.startedUptime + 600, clock: k0 + 600, date: d0.addingTimeInterval(600))
+            // Uptime stands still while the Mac sleeps; the continuous clock does not.
+            let later = k0 + 600 + 12 * hour
+            c.expect(session.pausedFor(clock: later), 12 * hour, "pause: counted on the clock that runs through sleep")
+            c.expect(AppController.afterPause(session.pausedFor(clock: later) ?? 0, noted: true), .end,
+                     "pause: so a weekend asleep ends it on waking")
+            c.expect(session.captured(at: later), 600, "pause: the recording stands where the pause began")
+            session.stop()
+            let meta = (try? Data(contentsOf: session.dir.appendingPathComponent("meta.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            c.expect([meta?["ended"] as? String, (meta?["duration_seconds"] as? Int).map(String.init)],
+                     [ISO8601DateFormatter().string(from: d0.addingTimeInterval(600)), "600"],
+                     "pause: ended where the pause began, ten minutes long")
+        }
+        c.expect(StillPaused.notice("Weekly sync").title, "Meetfacts — Still paused on Weekly sync",
+                 "still paused: names the meeting that looks live")
+        c.expect(StillPaused.notice(nil).title, "Meetfacts — Still paused on a meeting", "still paused: or says a meeting")
+        c.expect(StillPaused.notificationCategory.actions.map(\.title), ["Resume", "Stop and Record This"],
+                 "still paused: with Resume, and Stop and Record This")
     }
 }

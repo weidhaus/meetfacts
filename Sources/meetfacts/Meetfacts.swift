@@ -573,6 +573,9 @@ final class AppController {
     private var speechDownloading = false
     /// The call apps holding the microphone, as `watchCall` last saw them.
     private var callAppsOnMic: Set<String> = []
+    /// Those of them still holding it since the pause running now began
+    /// (`watchPausedCall`): a pause in the middle of a call is not news.
+    private var pausedOnCall: Set<String> = []
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
     private var session: RecordingSession? { didSet { libraryRecording() } }
@@ -816,9 +819,22 @@ final class AppController {
         // Every notification click, and every button on one, lands here.
         Notifications.onAction { [weak self] action, info in self?.handleNotification(action, info) }
         // Always running: whether Pro allows it is asked at each tick, so a
-        // trial or a licence applies without a restart.
-        meetingWatcher.isRecording = { [weak self] in self?.phase.busy == true }
-        meetingWatcher.onMeetingDetected = { context in
+        // trial or a licence applies without a restart. Paused counts as not
+        // recording here: a pause forgotten on Friday must not keep Monday's
+        // meeting from being noticed (`StillPaused`).
+        meetingWatcher.isRecording = { [weak self] in
+            guard let phase = self?.phase else { return false }
+            return phase.busy && phase != .paused
+        }
+        meetingWatcher.onMeetingDetected = { [weak self] context in
+            if self?.phase == .paused {
+                guard self?.pausedOnCall.isEmpty == true else { return }
+                let notice = StillPaused.notice(context?.title ?? context?.platform)
+                notifyUser(
+                    title: notice.title, body: notice.body, category: StillPaused.category, id: NoticeID.meetingNudge,
+                    userInfo: [Notifications.linkKey: AppLink.menu])
+                return
+            }
             let what = context?.title ?? context?.platform ?? "A meeting"
             notifyUser(
                 title: "Meetfacts — \(what) looks live",
@@ -990,6 +1006,12 @@ final class AppController {
             if let dir = Self.sessionDir(info[Notifications.sessionKey], root: root) { retryTranscription(dir) }
         case Notifications.AutoStop.keepRecording:
             keepRecording()
+        case StillPaused.resume:
+            setPaused(false)
+        case StillPaused.stopAndRecord:
+            guard phase == .paused else { return }
+            stopSession()
+            askThenStart()
         case UNNotificationDefaultActionIdentifier:
             if let dir = Self.sessionDir(info[Notifications.sessionKey], root: root) {
                 // The library lists the current folder only; a session in an
@@ -1427,6 +1449,7 @@ final class AppController {
             if quitting { session.writeMeta(endedAt: endedAt, endedClock: endedClock) }
             return
         }
+        if session.isPaused { withdrawNotification(NoticeID.meetingNudge) }
         let shortfalls = session.shortfalls()
         let lasted = session.captured(at: endedClock ?? MicRecorder.continuous)
         session.stop(endedAt: endedAt, endedClock: endedClock)
@@ -1525,7 +1548,10 @@ final class AppController {
         let mic = session.micName
         menuBar.update(
             recording: true, paused: session.isPaused, elapsed: Self.format(elapsed), title: recordingTitle, mic: mic)
-        guard phase.watched else { return longPause(session) }
+        guard phase.watched else {
+            watchPausedCall()
+            return longPause(session)
+        }
         watchCall()
         watchRecording(session, mic: mic, elapsed: elapsed)
         watchForMeetingEnd(session)
@@ -1546,6 +1572,15 @@ final class AppController {
         }
         if !capturing { oneSide.callSince = nil }
         autoStop.callAppCapturing = capturing
+    }
+
+    /// While paused, every five seconds: which of the call apps on the
+    /// microphone as the pause began still hold it.
+    private func watchPausedCall() {
+        let now = MicRecorder.uptime
+        guard !pausedOnCall.isEmpty, now - lastCallCheck >= 5 else { return }
+        lastCallCheck = now
+        pausedOnCall.formIntersection(AudioProcesses.capturingBundleIDs())
     }
 
     /// Once a second while recording: has the meeting ended without anyone
@@ -1607,6 +1642,7 @@ final class AppController {
         menuBar.setAutoStop(nil)
         health.clearAll("rec.")
         longPauseNoted = false
+        pausedOnCall = callAppsOnMic
         FileHandle.standardError.write(Data("\(Health.stamp()) ‖ paused · \(session.dir.path)\n".utf8))
         menuBar.update(
             recording: true, paused: true, elapsed: Self.format(session.captured()), title: recordingTitle,
@@ -1624,6 +1660,7 @@ final class AppController {
     /// (`stopSession`).
     private func resume(_ session: RecordingSession) {
         resuming = true
+        withdrawNotification(NoticeID.meetingNudge)
         let gap = session.endPause(micUID: Config.inputDeviceUID())
         menuBar.updateResuming()
         FileHandle.standardError.write(Data("\(Health.stamp()) resuming · \(session.dir.path)\n".utf8))
@@ -1653,18 +1690,44 @@ final class AppController {
     }
 
     /// Paused for `longPauseLimit`: said once, so a pause forgotten after
-    /// one meeting does not run on into the next. No limit beyond that.
+    /// one meeting does not run on into the next. Paused for `pauseLimit`,
+    /// the recording ends where the pause began, and says so once: left
+    /// paused, it held back every update. Counted across sleep, which does
+    /// not end a pause.
     private func longPause(_ session: RecordingSession) {
-        guard let since = session.pausedSince?.date, !longPauseNoted,
-              Date().timeIntervalSince(since) >= Self.longPauseLimit else { return }
-        longPauseNoted = true
-        notifyUser(
-            title: "Meetfacts is still paused",
-            body: "\(recordingTitle ?? "The recording") has been paused for 2 hours. Resume or stop it from the menu.",
-            userInfo: [Notifications.linkKey: AppLink.menu])
+        guard let paused = session.pausedFor() else { return }
+        switch Self.afterPause(paused, noted: longPauseNoted) {
+        case .carryOn:
+            return
+        case .note:
+            longPauseNoted = true
+            notifyUser(
+                title: "Meetfacts is still paused",
+                body: "\(recordingTitle ?? "The recording") has been paused for 2 hours. Resume or stop it from the menu; "
+                    + "it ends by itself after 12 hours.",
+                userInfo: [Notifications.linkKey: AppLink.menu])
+        case .end:
+            let title = recordingTitle ?? SessionStore.load(dir: session.dir).title
+            FileHandle.standardError.write(Data("\(Health.stamp()) paused for 12 hours — ending the recording\n".utf8))
+            stopSession()
+            notifyUser(
+                title: "Meetfacts — Recording ended after 12 hours paused",
+                body: "\(title) ends where you paused it. Start a new recording for what’s next.",
+                category: Notifications.Meeting.category, userInfo: [Notifications.sessionKey: session.dir.path])
+        }
+    }
+
+    enum AfterPause: Equatable { case carryOn, note, end }
+
+    /// What a pause `seconds` long calls for, `noted` once its 2-hour notice
+    /// has gone out. Pure.
+    nonisolated static func afterPause(_ seconds: TimeInterval, noted: Bool) -> AfterPause {
+        if seconds >= pauseLimit { return .end }
+        return seconds >= longPauseLimit && !noted ? .note : .carryOn
     }
 
     nonisolated static let longPauseLimit: TimeInterval = 2 * 3600
+    nonisolated static let pauseLimit: TimeInterval = 12 * 3600
 
     /// "Keep Recording": no auto-stop for the next 15 minutes.
     private func keepRecording() {
