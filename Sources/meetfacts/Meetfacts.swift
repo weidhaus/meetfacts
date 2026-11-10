@@ -650,6 +650,7 @@ final class AppController {
         Updater.shared.isRecording = isRecording
         SessionsWindowController.shared.isRecording = isRecording
         SessionsWindowController.shared.phase = { [weak self] in self?.phase ?? .idle }
+        SessionsWindowController.shared.isStopping = { [weak self] in self?.resuming == true && self?.stopOnceStarted == true }
         SessionsWindowController.shared.onSetPaused = { [weak self] in self?.setPaused($0) }
         menuBar.onToggle = { [weak self] in self?.toggle() }
         menuBar.onPause = { [weak self] in
