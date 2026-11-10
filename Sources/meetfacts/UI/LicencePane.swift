@@ -221,29 +221,29 @@ struct LicencePane: View {
                 : "Activating another key replaces the licence above on this Mac."
         ) {
             if let clipboardKey, typed.isEmpty { clipboardOffer(clipboardKey) }
-            TextField("Licence key", text: $typed, prompt: Text("MEETFACTS-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"))
-                // Outside a Form the title is neither drawn nor read out.
-                .accessibilityLabel("Licence key")
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12).monospaced())
-                .disabled(working != nil)
-                .onSubmit { if canActivate { activate() } }
-                // Pasted with the sentence around it from the email: the key
-                // alone is what the field keeps.
-                .onChange(of: typed) {
-                    if let key = LicenceKey.extract(from: typed), key != typed { typed = key }
-                }
+            // Labelled in the same column as This Mac below, so the two
+            // fields line up and each says what it is.
+            HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
+                fieldLabel("Key")
+                TextField("Licence key", text: $typed, prompt: Text("MEETFACTS-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"))
+                    // Outside a Form the title is neither drawn nor read out.
+                    .accessibilityLabel("Licence key")
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12).monospaced())
+                    .disabled(working != nil)
+                    .onSubmit { if canActivate { activate() } }
+                    // Pasted with the sentence around it from the email: the key
+                    // alone is what the field keeps.
+                    .onChange(of: typed) {
+                        if let key = LicenceKey.extract(from: typed), key != typed { typed = key }
+                    }
+            }
 
             // Always visible, never behind the toggle below. This is the one
             // field in the request that is personal data, and a disclosure a
             // user can activate without ever having opened is not a disclosure.
             HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
-                Text("This Mac")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Studio.textSecondary)
-                    .frame(width: 92, alignment: .leading)
-                    // The field's own name, so it is said once, with the field.
-                    .accessibilityHidden(true)
+                fieldLabel("This Mac")
                 TextField("This Mac", text: $label)
                     .accessibilityLabel("This Mac")
                     .textFieldStyle(.roundedBorder)
@@ -284,6 +284,16 @@ struct LicencePane: View {
                 problem(failure)
             }
         }
+    }
+
+    /// A field's name in the pane's label column. Hidden from VoiceOver: the
+    /// field carries it, so it is said once, with the field.
+    private func fieldLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(Studio.textSecondary)
+            .frame(width: 92, alignment: .leading)
+            .accessibilityHidden(true)
     }
 
     private var canActivate: Bool {

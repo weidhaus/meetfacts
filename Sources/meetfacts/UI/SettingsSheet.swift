@@ -260,8 +260,10 @@ private struct GeneralSettings: View {
                         Label {
                             Text(option.label)
                         } icon: {
+                            // The theme's ink, which is drawn on these
+                            // surfaces: four of the fills were 1.6:1 on white.
                             Image(systemName: "circle.fill")
-                                .foregroundStyle(Studio.Token(light: option.fillLight ?? option.fill, dark: option.fill).color)
+                                .foregroundStyle(Studio.Token(light: option.inkLight, dark: option.inkDark).color)
                         }
                         .tag(option.id)
                     }
@@ -623,8 +625,6 @@ private struct SummarySettings: View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
             ModelList()
 
-            Rule()
-
             SettingsSection(title: "After a recording", failure: failure) {
                 if model.allowsPro {
                     Toggle(
@@ -690,8 +690,10 @@ private struct SummarySettings: View {
                 }
                 .padding(.top, Studio.Space.s)
             } label: {
+                // Drawn as the Model list's own disclosures are: one style
+                // of "more" on the page.
                 Text("Advanced")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Studio.textSecondary)
             }
         }
