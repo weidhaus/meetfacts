@@ -143,9 +143,14 @@ final class MenuBarController: NSObject {
 
         let menu = menu
         menu.autoenablesItems = false
+        // Figures of one width, so the elapsed time and the auto-stop
+        // countdown tick in place rather than shuffle the line every second.
+        menu.font = .monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular)
 
-        stateLabel = NSMenuItem(title: "Idle", action: nil, keyEquivalent: "")
-        stateLabel.isEnabled = false
+        // Enabled, so it reads at full contrast: a dimmed row says "can't do
+        // this now" (HIG menus.md), and this one is the state, not a command.
+        // Clicking it opens the window, where the recording is.
+        stateLabel = NSMenuItem(title: "Idle", action: #selector(sessionsClicked), keyEquivalent: "")
         menu.addItem(stateLabel)
 
         liveMeterItem.view = liveMeter
@@ -294,7 +299,7 @@ final class MenuBarController: NSObject {
         menu.addItem(quit)
 
         for item in [
-            toggleItem, pauseItem, calendarItem, notificationsItem, retryItem, keepRecordingItem, updateItem, sessions, settings,
+            stateLabel, toggleItem, pauseItem, calendarItem, notificationsItem, retryItem, keepRecordingItem, updateItem, sessions, settings,
             quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove, licenceHint, setupItem,
             failedUpdateItem,
         ] {
@@ -898,13 +903,14 @@ extension MenuBarController: NSMenuDelegate {
     }
 
     /// The licence hint's row, or none for nil. A trial running out is
-    /// news, not a fault: an hourglass, not a warning sign — but a sign all
-    /// the same, as it shares its section with the problem rows.
+    /// news, not a fault: the trial's clock, as in Settings › Licence, not a
+    /// warning sign — but a sign all the same, as it shares its section with
+    /// the problem rows. (The hourglass is a session queued for transcription.)
     func showLicenceHint(_ text: String?, trial: Bool) {
         licenceHint.isHidden = text == nil
         licenceHint.title = text ?? ""
         licenceHint.image = trial
-            ? NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Trial")
+            ? NSImage(systemSymbolName: "clock", accessibilityDescription: "Trial")
             : Self.warningImage(.warning)
         showAlertsSection()
     }
