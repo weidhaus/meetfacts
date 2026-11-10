@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 
 /// Round 10, fixes only: one check per fix. Every file a check writes is in
 /// a scratch folder of its own; nothing reads or writes this Mac's settings,
@@ -12,6 +13,7 @@ extension SelfTest {
         try splitVoiceRenamed(c)
         fallbackAfterStop(c)
         try legacyLogNamesNobody(c)
+        soundCheckInCard(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -142,4 +144,32 @@ extension SelfTest {
                      "legacy: the log counts the voices that differ, and names nobody")
         }
     }
+
+    /// #2: in the welcome window, SwiftUI sized the Sound Check to no width
+    /// before its own, and the autoresizing bars kept the lost inset,
+    /// sticking out of their card. Never ordered in: off every screen.
+    private func soundCheckInCard(_ c: Checks) {
+        let frames: [String] = MainActor.assumeIsolated {
+            let meter = SoundCheckView(rows: 2)
+            let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 300, height: 120), styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+            window.alphaValue = 0
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: R10Meter(view: meter).frame(width: 260, height: 84))
+            let end = Date().addingTimeInterval(0.3)
+            while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            window.contentView?.layoutSubtreeIfNeeded()
+            defer { window.close() }
+            return meter.subviews.map { "\($0.frame.minX) \($0.frame.width)" }
+        }
+        c.expect(frames, Array(repeating: "20.0 220.0", count: 4),
+                 "Sound Check: in the welcome window's card, every row 20 pt in from each side")
+    }
+}
+
+/// The welcome window's meter, as it hosts it.
+private struct R10Meter: NSViewRepresentable {
+    let view: SoundCheckView
+    func makeNSView(context: Context) -> SoundCheckView { view }
+    func updateNSView(_ nsView: SoundCheckView, context: Context) {}
 }
