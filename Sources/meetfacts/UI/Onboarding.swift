@@ -358,7 +358,7 @@ struct OnboardingView: View {
             do {
                 try LoginItem.set(enabled: true)
             } catch {
-                FileHandle.standardError.write(Data("open at login was not set up: \(error.localizedDescription)\n".utf8))
+                logError(Data("open at login was not set up: \(error.localizedDescription)\n".utf8))
             }
         }
         onDone()

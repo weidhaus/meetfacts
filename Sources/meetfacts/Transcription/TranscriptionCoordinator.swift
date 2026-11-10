@@ -188,7 +188,7 @@ actor TranscriptionCoordinator {
             queue.append(.summary(dir))
         }
         if !transcribe.isEmpty || !summaries.isEmpty {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "resuming \(transcribe.count) untranscribed, \(summaries.count) unsummarized session(s)\n".utf8
             ))
             publishActivity()
@@ -197,7 +197,7 @@ actor TranscriptionCoordinator {
         // A crash that launchd relaunched within seconds left tracks written
         // within the minute, which reads as live until the minute is up.
         if recover, rescan, !live.isEmpty {
-            FileHandle.standardError.write(Data("left \(live.count) live-looking session(s) for now\n".utf8))
+            logError(Data("left \(live.count) live-looking session(s) for now\n".utf8))
             Task {
                 try? await Task.sleep(for: .seconds(Self.liveWindow + 15))
                 self.resumePending(roots: roots, recover: true, skipping: skipping, rescan: false)
@@ -491,7 +491,7 @@ actor TranscriptionCoordinator {
             guard (try? SetAside.keep(url, "corrupt")) != nil else { return }
         }
         try? data.write(to: url, options: .atomic)
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "recovered interrupted session \(dir.lastPathComponent) — track offsets unknown\n"
                 .utf8))
         compressIfPending(in: dir)
@@ -565,13 +565,13 @@ actor TranscriptionCoordinator {
             // Trashed or moved while it waited: nothing to transcribe, and
             // nothing to say — no "failed", no Retry for a folder that is gone.
             guard Self.exists(dir) else {
-                FileHandle.standardError.write(Data("skipping \(dir.lastPathComponent): the folder is gone\n".utf8))
+                logError(Data("skipping \(dir.lastPathComponent): the folder is gone\n".utf8))
                 continue
             }
             // Done already: an old banner's Retry, or a session queued twice.
             // Its transcript may have been edited, and a second run wrote over it.
             guard !Self.transcribed(dir) else {
-                FileHandle.standardError.write(Data("skipping \(dir.lastPathComponent): it has a transcript\n".utf8))
+                logError(Data("skipping \(dir.lastPathComponent): it has a transcript\n".utf8))
                 withdrawNotification(Self.failureNotice(dir))
                 continue
             }
@@ -599,7 +599,7 @@ actor TranscriptionCoordinator {
                 runHook(for: dir)
             } catch _ where !Self.exists(dir) {
                 // Went while it was being transcribed: as above, quietly.
-                FileHandle.standardError.write(Data("\(dir.lastPathComponent) went while it was transcribed\n".utf8))
+                logError(Data("\(dir.lastPathComponent) went while it was transcribed\n".utf8))
             } catch let problem as LocalModelProblem {
                 // The recording stays exactly where it is. With no
                 // transcript beside it, `resumePending` picks it up again the
@@ -617,7 +617,7 @@ actor TranscriptionCoordinator {
                         title: "Meetfacts — Speech model needed",
                         body: "\(title) is kept, not transcribed. Install the model under "
                             + "Settings › Models; it is transcribed once it’s there.",
-                        userInfo: [Notifications.linkKey: AppLink.models])
+                        id: NoticeID.speechModelNeeded, userInfo: [Notifications.linkKey: AppLink.models])
                 }
                 lastFailureWasModels = true
             } catch {
@@ -762,19 +762,17 @@ actor TranscriptionCoordinator {
                                 ?? SpeakerDiarizer.meetingThreshold)
                     self.diarizer = diarizer
                     let result = try await diarizer.diarize(audio)
-                    var registry = SpeakerRegistry()
-                    let built = SpeakerLabeler(result: result, registry: registry)
+                    let (built, noted) = await Self.matchVoices(result)
                     try built.writeSidecar(to: dir)
                     labeler = built
                     log(dir, "diarization: \(built.labelSummary)")
-                    // When each known voice was last heard, for the voices sheet.
-                    if !built.known.isEmpty {
-                        do {
-                            try registry.heard(built.known)
-                            log(dir, "voice profiles: noted \(built.known.sorted().joined(separator: ", ")) as heard")
-                        } catch {
-                            log(dir, "voice profiles: couldn’t note who was heard: \(error)")
-                        }
+                    switch noted {
+                    case .success:
+                        log(dir, "voice profiles: noted \(built.known.sorted().joined(separator: ", ")) as heard")
+                    case .failure(let error):
+                        log(dir, "voice profiles: couldn’t note who was heard: \(error)")
+                    case nil:
+                        break
                     }
                 } catch {
                     log(dir, "diarization failed (continuing with plain labels): \(error)")
@@ -782,6 +780,18 @@ actor TranscriptionCoordinator {
             }
         }
         return labeler
+    }
+
+    /// The diarized voices named from the registry, and when each known one
+    /// was last heard noted in it (nil when none was known). On the main
+    /// actor, where naming and the Speakers sheet change the voice file too:
+    /// each reads it whole and writes it back, and two at once lost one's
+    /// change — a voice forgotten that moment came back.
+    @MainActor
+    static func matchVoices(_ result: SpeakerDiarizer.Result) -> (labeler: SpeakerLabeler, noted: Result<Void, Error>?) {
+        var registry = SpeakerRegistry()
+        let labeler = SpeakerLabeler(result: result, registry: registry)
+        return (labeler, labeler.known.isEmpty ? nil : Result { try registry.heard(labeler.known) })
     }
 
     /// Each track transcribed and shifted by its start offset, merged by
@@ -885,7 +895,7 @@ actor TranscriptionCoordinator {
         let version = ParakeetEngine.version(forConfigured: configured)
         publish(.preparingModel)
         if version == nil {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "warning: unknown transcription engine \"\(configured)\" — using parakeet\n".utf8
             ))
         }
@@ -916,9 +926,12 @@ actor TranscriptionCoordinator {
     static func appendLog(_ dir: URL, _ message: String) {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         let url = dir.appendingPathComponent("transcribe.log")
+        // The throwing calls: the others raise an exception Swift can't
+        // catch when the disk is full (`logError`). Nothing written where
+        // the end can't be found: opened at its start, it would go over the log.
         if let handle = FileHandle(forWritingAtPath: url.path) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
+            guard (try? handle.seekToEnd()) != nil else { try? handle.close(); return }
+            try? handle.write(contentsOf: Data(line.utf8))
             try? handle.close()
         } else {
             try? Data(line.utf8).write(to: url)

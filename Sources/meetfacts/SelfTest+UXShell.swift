@@ -200,6 +200,7 @@ extension SelfTest {
                         return box.signal ? zoom : quiet
                     }
                     watcher.isRecording = { box.asked += 1; return box.recording }
+                    watcher.withdraw = { _ in }
                     watcher.onMeetingDetected = { notified.append($0?.platform) }
                     // Each start ticks once; the look comes back on the main
                     // queue, where it asks whether a recording runs.

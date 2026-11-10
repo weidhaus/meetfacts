@@ -169,7 +169,7 @@ enum Notifications {
     /// icon and nothing ever said why.
     static func prepare(ask: Bool = true) {
         guard isBundled else {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "notifications: running outside the app bundle — alerts will use the generic script icon\n"
                     .utf8))
             return
@@ -183,6 +183,7 @@ enum Notifications {
             let center = UNUserNotificationCenter.current()
             center.delegate = presenter
             registerCategories(on: center)
+            withdrawLeftovers()
             if ask {
                 request(nil)
             } else {
@@ -218,14 +219,14 @@ enum Notifications {
             if let error {
                 // A failed request is not a denial: read what the system holds.
                 refresh()
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "notifications: authorization failed — \(error.localizedDescription)\n".utf8))
             } else {
                 // Now, not on the next refresh, so the menu and the alerts
                 // held for this answer see it straight away.
                 setStatus(ok ? .authorized : .denied)
                 if !ok {
-                    FileHandle.standardError.write(Data(
+                    logError(Data(
                         "notifications: not allowed — System Settings › Notifications › Meetfacts\n".utf8))
                 }
             }
@@ -354,6 +355,42 @@ enum Notifications {
     /// `withdrawNotification`, by the name `Health.withdraw` is set from.
     static func withdraw(_ id: String) { withdrawNotification(id) }
 
+    /// The ids this run has posted under (`notifyUser`), never withdrawn as
+    /// an earlier run's. Behind `lock`.
+    nonisolated(unsafe) private static var posted: Set<String> = []
+
+    static func posting(_ id: String) {
+        lock.lock()
+        posted.insert(id)
+        lock.unlock()
+    }
+
+    /// At launch, from `prepare`, once the app has finished launching and
+    /// before anything is asked: withdraw what a run before this one left
+    /// delivered about a state that ended with it. Nothing in this run
+    /// would: `Health` withdraws only what it said itself, so a crash, a
+    /// quit or an update left "Only 1.8 GB left" up for good.
+    private static func withdrawLeftovers() {
+        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+            let ids = leftovers(delivered.map(\.request.identifier))
+            if !ids.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
+
+    /// Of the ids delivered, those an earlier run left (`leftOver`), less
+    /// any this run has posted under since: Health may say the same again.
+    static func leftovers(_ delivered: [String]) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return delivered.filter { leftOver($0) && !posted.contains($0) }
+    }
+
+    /// The notices no relaunch keeps true: the health alerts, the meeting
+    /// nudge or "Still paused", and the long pause's.
+    static func leftOver(_ id: String) -> Bool {
+        id.hasPrefix(Health.noticeID("")) || id == NoticeID.meetingNudge || id == NoticeID.longPause
+    }
+
     static func name(of status: UNAuthorizationStatus) -> String {
         switch status {
         case .notDetermined: return "not determined"
@@ -383,7 +420,7 @@ func notifyUser(
     // problem.
     guard Notifications.isAuthorized else {
         // Not the title: it can be a meeting's, and the log is no place for one.
-        FileHandle.standardError.write(Data("notification not shown (not allowed)\n".utf8))
+        logError(Data("notification not shown (not allowed)\n".utf8))
         return
     }
     let content = UNMutableNotificationContent()
@@ -397,6 +434,7 @@ func notifyUser(
             Notifications.registerCategories()
         }
     }
+    if let id { Notifications.posting(id) }
     UNUserNotificationCenter.current().add(
         UNNotificationRequest(identifier: id ?? UUID().uuidString, content: content, trigger: nil)
     ) { error in
@@ -404,7 +442,7 @@ func notifyUser(
         // authorization had not been granted *yet* is what made the icon
         // wrong every time.
         if let error {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "notification failed (\(error.localizedDescription)) — falling back\n".utf8))
             notifyViaAppleScript(title: title, body: body)
         }
@@ -445,4 +483,8 @@ func notifyViaAppleScriptForTest() {
 enum NoticeID {
     static func transcriptReady(_ dir: URL) -> String { "meetfacts.transcript-ready.\(dir.lastPathComponent)" }
     static let meetingNudge = "meetfacts.meeting-nudge"
+    /// "Meetfacts is still paused", 2 hours in: gone once it is resumed or stopped.
+    static let longPause = "meetfacts.long-pause"
+    /// "Speech model needed": gone once the model is installed.
+    static let speechModelNeeded = "meetfacts.speech-model-needed"
 }

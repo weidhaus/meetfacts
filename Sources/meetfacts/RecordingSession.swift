@@ -377,7 +377,7 @@ final class RecordingSession: @unchecked Sendable {
             defer { last = at }
             return String(format: "%@ %.0fms", name, (at - last) * 1000)
         }.joined(separator: " · ")
-        FileHandle.standardError.write(Data(
+        logError(Data(
             String(format: "start took %.0fms — %@\n", (marks.last?.1 ?? 0) * 1000, breakdown)
                 .utf8))
     }
@@ -478,7 +478,7 @@ final class RecordingSession: @unchecked Sendable {
             }
             let after = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             if before > 0, after > 0 {
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     String(
                         format: "  compressed %@ %.1f MB → %.1f MB\n", name,
                         Double(before) / 1_000_000, Double(after) / 1_000_000).utf8))

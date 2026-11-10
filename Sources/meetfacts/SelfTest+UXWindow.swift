@@ -1353,6 +1353,7 @@ extension SelfTest {
         let (builds, lists): ([Int], [[String]]) = MainActor.assumeIsolated {
             let model = SessionsModel(licence: { false })
             model.activityLookup = { nil }
+            model.withdraw = { _ in }
             func session(_ id: String, duration: TimeInterval, transcript: Bool = true) -> Session {
                 Session(
                     dir: URL(fileURLWithPath: "/tmp/\(id)"), started: nil, duration: duration, meeting: nil,
@@ -1428,6 +1429,7 @@ extension SelfTest {
             let licence = Licence()
             let model = SessionsModel(licence: { licence.pro })
             model.activityLookup = { nil }
+            model.withdraw = { _ in }
             model.reload()
             settle(model)
             seen.ids.append(model.sessions.map(\.id))
@@ -1493,6 +1495,7 @@ extension SelfTest {
         let selected: [[String]] = MainActor.assumeIsolated {
             let model = SessionsModel(licence: { false })
             model.activityLookup = { nil }
+            model.withdraw = { _ in }
             var selected: [[String]] = []
             // Opening with a search, or Needs Attention on, selects a row
             // the list shows — not the newest of every session.

@@ -95,10 +95,10 @@ enum LoginItem {
             try PropertyListSerialization.data(fromPropertyList: agent, format: .xml, options: 0)
                 .write(to: url, options: .atomic)
         } catch {
-            FileHandle.standardError.write(Data("open at login: couldn’t point \(url.path) at this copy: \(error)\n".utf8))
+            logError(Data("open at login: couldn’t point \(url.path) at this copy: \(error)\n".utf8))
             return false
         }
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "open at login started \(was.isEmpty ? "nothing that could be read" : was) — now \(executable)\n".utf8))
         return true
     }
@@ -152,7 +152,7 @@ enum LoginItem {
         } catch {
             return false
         }
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "cut \((path as NSString).lastPathComponent) from \(size >> 20) MB to its last \(kept >> 20) MB\n".utf8))
         return true
     }

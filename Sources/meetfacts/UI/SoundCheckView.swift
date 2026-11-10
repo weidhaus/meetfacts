@@ -11,29 +11,25 @@ final class SoundCheckView: NSView {
     /// rather than a flicker.
     private var shown: [Double] = []
 
+    private static let rowHeight: CGFloat = 38, inset: CGFloat = 20
+
     init(rows: Int) {
-        let rowHeight: CGFloat = 38, inset: CGFloat = 20
-        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: rowHeight * CGFloat(rows) + 8))
+        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: Self.rowHeight * CGFloat(rows) + 8))
         // A menu wider than 260 pt, from a long item elsewhere in it,
         // stretches the rows with it rather than leaving them short on the left.
         autoresizingMask = [.width]
         for row in 0..<rows {
-            let top = frame.height - 4 - rowHeight * CGFloat(row)
             let label = NSTextField(labelWithString: "")
             label.font = .menuFont(ofSize: NSFont.smallSystemFontSize)
             label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingTail
-            // The same inset both sides, the left one the menu titles' own.
-            label.frame = NSRect(x: inset, y: top - 16, width: frame.width - 2 * inset, height: 16)
-            label.autoresizingMask = [.width]
             // The bar below carries the row's name; read once, there. The
             // cell, not the field: a label field hands VoiceOver its cell,
             // and hiding the field alone left "Microphone" read twice.
             label.cell?.setAccessibilityElement(false)
             addSubview(label)
 
-            let bar = NSLevelIndicator(frame: NSRect(x: inset, y: top - 32, width: frame.width - 2 * inset, height: 12))
-            bar.autoresizingMask = [.width]
+            let bar = NSLevelIndicator()
             bar.levelIndicatorStyle = .continuousCapacity
             bar.minValue = 0
             bar.maxValue = 1
@@ -59,6 +55,20 @@ final class SoundCheckView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// The rows from the bounds as they are, the same inset both sides, the
+    /// left one the menu titles' own. Not autoresizing: SwiftUI sizes the
+    /// view to no width before its own, and the bars kept the lost inset,
+    /// sticking out of their card in the welcome window.
+    override func layout() {
+        super.layout()
+        let width = max(0, bounds.width - 2 * Self.inset)
+        for row in labels.indices {
+            let top = bounds.height - 4 - Self.rowHeight * CGFloat(row)
+            labels[row].frame = NSRect(x: Self.inset, y: top - 16, width: width, height: 16)
+            bars[row].frame = NSRect(x: Self.inset, y: top - 32, width: width, height: 12)
+        }
+    }
 
     /// The row's text, which is also its bar's name to VoiceOver: an
     /// unlabelled level indicator reads as "level indicator, 0.4".

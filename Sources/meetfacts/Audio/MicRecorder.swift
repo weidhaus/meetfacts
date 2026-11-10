@@ -68,6 +68,14 @@ final class MicRecorder: @unchecked Sendable {
         set { lock.lock(); defer { lock.unlock() }; _file = newValue }
     }
 
+    /// Stop has run: set on the main thread, read where a restart queued
+    /// before it builds (`rebuild`).
+    private var _stopped = false
+    private var stopped: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _stopped }
+        set { lock.lock(); defer { lock.unlock() }; _stopped = newValue }
+    }
+
     /// Preferred microphone, by uid, or nil to follow the system default.
     /// Resolved at each record start — see `attach`.
     var preferredDeviceUID: String?
@@ -187,7 +195,7 @@ final class MicRecorder: @unchecked Sendable {
             if counted { _padded += Double(frames) / file.processingFormat.sampleRate }
             lock.unlock()
         } catch {
-            FileHandle.standardError.write(Data("mic gap padding failed: \(error)\n".utf8))
+            logError(Data("mic gap padding failed: \(error)\n".utf8))
         }
     }
 
@@ -225,6 +233,7 @@ final class MicRecorder: @unchecked Sendable {
     /// duck the Mac's audio while the meter is open.
     func start(writingTo url: URL?) throws {
         guard !isRecording else { return }
+        stopped = false
         self.url = url
         let voice = url != nil && Config.micVoiceProcessing(), uid = preferredDeviceUID
         try engineQueue.sync { try attach(voiceProcessing: voice, onto: nil, device: uid) }
@@ -254,6 +263,7 @@ final class MicRecorder: @unchecked Sendable {
     func stop() {
         guard isRecording else { return }
         isRecording = false
+        stopped = true
         if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = nil
         // Restarting, the queue has the engine, and lets it go once the
@@ -355,7 +365,7 @@ final class MicRecorder: @unchecked Sendable {
                 try attach(voiceProcessing: false, onto: file, device: preferredDeviceUID)
             } catch {
                 // keepAlive tries again, as after a failed restart.
-                FileHandle.standardError.write(Data("mic resume failed: \(error) — retrying\n".utf8))
+                logError(Data("mic resume failed: \(error) — retrying\n".utf8))
             }
         }
     }
@@ -386,7 +396,7 @@ final class MicRecorder: @unchecked Sendable {
         // Restarting, the one running answers it; a device picked meanwhile is
         // taken once it is done (`restarted`).
         guard isRecording, !paused, url != nil, !restarting else { return }
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "\(Health.stamp()) warning: \(why) — restarting mic capture\n".utf8))
         restarting = true
         willRestart?()
@@ -401,25 +411,41 @@ final class MicRecorder: @unchecked Sendable {
         engineQueue.async { [self] in
             engine.stop()
             engine.inputNode.removeTap(onBus: 0)
+            let track = file
             do {
-                if discarding {
+                switch Self.rebuild(discarding: discarding, stopped: stopped, hasTrack: track != nil) {
+                case .nothing:
+                    break
+                case .newTrack:
                     file = nil
                     firstBufferAt = nil
                     if let url { try? FileManager.default.removeItem(at: url) }
                     try attach(voiceProcessing: false, onto: nil, device: uid)
-                } else if let track = file {
-                    // Never a new file: stopped meanwhile, there is no track,
-                    // and one made now would replace the recording.
+                case .sameTrack:
                     try attach(voiceProcessing: false, onto: track, device: uid)
                 }
             } catch {
-                FileHandle.standardError.write(Data((discarding
+                logError(Data((discarding
                     ? "mic raw fallback failed: \(error) — session continues without mic track\n"
                     : "mic restart failed: \(error) — retrying\n").utf8))
                 if discarding { file = nil }
             }
             DispatchQueue.main.async { self.restarted(asking: uid) }
         }
+    }
+
+    enum Rebuild: Equatable { case nothing, newTrack, sameTrack }
+
+    /// What a restart builds once `engineQueue` runs it: never anything
+    /// after a Stop that came first, whose track is finished. The
+    /// voice-processing fallback (`discarding`) deleted it then, opened a
+    /// new one and held the microphone until Stop let the engine go. Never
+    /// a new file but for that fallback: with no track there is nothing to
+    /// carry on, and one made now would replace the recording.
+    static func rebuild(discarding: Bool, stopped: Bool, hasTrack: Bool) -> Rebuild {
+        if stopped { return .nothing }
+        if discarding { return .newTrack }
+        return hasTrack ? .sameTrack : .nothing
     }
 
     /// Back on the main thread once a restart has its engine: watched from
@@ -580,7 +606,7 @@ final class MicRecorder: @unchecked Sendable {
                 defer { last = at }
                 return String(format: "%@ %.0fms", name, (at - last) * 1000)
             }.joined(separator: " · ")
-            FileHandle.standardError.write(Data("  mic: \(breakdown)\n".utf8))
+            logError(Data("  mic: \(breakdown)\n".utf8))
         }
 
         // A restart keeps writing the track it already has: reopening the URL
@@ -598,13 +624,13 @@ final class MicRecorder: @unchecked Sendable {
                     try input.auAudioUnit.setDeviceID(device.id)
                     activeDevice = device
                 } catch {
-                    FileHandle.standardError.write(Data(
+                    logError(Data(
                         "mic: could not select \(device.name) (\(error)) — using the system default\n"
                             .utf8))
                     activeDevice = nil
                 }
             } else {
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "mic: configured microphone is not connected (\(uid)) — using the system default\n"
                         .utf8))
                 activeDevice = nil
@@ -623,7 +649,7 @@ final class MicRecorder: @unchecked Sendable {
                 input.voiceProcessingOtherAudioDuckingConfiguration =
                     .init(enableAdvancedDucking: false, duckingLevel: .min)
             } catch {
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "warning: mic voice processing unavailable (\(error)) — recording raw mic\n".utf8
                 ))
                 voice = false
@@ -712,7 +738,7 @@ final class MicRecorder: @unchecked Sendable {
 
         let report = "mic: voiceProcessing=\(input.isVoiceProcessingEnabled) "
             + "input=\(input.outputFormat(forBus: 0)) tap=\(monoFormat)\n"
-        FileHandle.standardError.write(Data(report.utf8))
+        logError(Data(report.utf8))
     }
 
     /// Voice-processing path: the unit converts to the mono client format
@@ -820,7 +846,7 @@ struct WriteFailures {
             line = streak > 0 ? "\(track) track writes work again, after \(streak) failed\n" : nil
             streak = 0
         }
-        if let line { FileHandle.standardError.write(Data(line.utf8)) }
+        if let line { logError(Data(line.utf8)) }
         return line
     }
 }

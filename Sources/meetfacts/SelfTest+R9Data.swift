@@ -90,7 +90,7 @@ extension SelfTest {
             let ann: [Float] = [1, 0, 0], kai: [Float] = [0, 1, 0]
             try JSONEncoder().encode([P(name: "Ann", embedding: ann), P(name: "Kai", embedding: kai)]).write(to: file)
             try SetAside.keep(file, "legacy", copying: JSONEncoder().encode([
-                P(name: "Ann", embedding: [0.95, 0.1, 0]), P(name: "Annie", embedding: [0.9, 0, 0.2]),
+                P(name: "Ann", embedding: [0.95, 0.1, 0]), P(name: "Annie", embedding: [1, 0, 0.01]),
                 P(name: "Zoe", embedding: [0, 0, 1]),
             ]))
             try SetAside.keep(file, "corrupt", copying: JSONEncoder().encode([P(name: "Ann", embedding: ann)]))
@@ -103,7 +103,7 @@ extension SelfTest {
             try registry.forget("Anna")
             let left = copies.compactMap(SpeakerRegistry.profiles(at:)).joined()
             c.expect([left.map(\.name), SpeakerRegistry(file: file, legacy: nil).profiles.map(\.name)], [["Zoe"], ["Kai"]],
-                     "forget: after a rename, no trace in any copy — Annie, as close as Ann, with it")
+                     "forget: after a rename, no trace in any copy — Annie, Ann's voice print by her old name, with it")
             c.expect(FileManager.default.fileExists(atPath: copies[1].path), false,
                      "forget: and a copy left with nothing the registry lacks goes")
             registry = SpeakerRegistry(file: file, legacy: nil)
@@ -516,7 +516,7 @@ extension SelfTest {
     }
 
     /// What `body` writes to stderr, which is the LaunchAgent's log.
-    private func r9Logged(_ body: () throws -> Void) rethrows -> String {
+    func r9Logged(_ body: () throws -> Void) rethrows -> String {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-r9-stderr-\(UUID().uuidString)")
         FileManager.default.createFile(atPath: file.path, contents: nil)
         defer { try? FileManager.default.removeItem(at: file) }

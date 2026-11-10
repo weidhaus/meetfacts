@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.21 — 2026-11-10
+
+### Fixed
+
+- A full disk no longer makes Meetfacts quit in the middle of a recording, or again at every start.
+- Forgetting a voice no longer removes other people's voices from the older copy of your saved voices.
+- When you correct a speaker's name, the next meetings use the corrected name.
+- Renaming a speaker whose voice was split in two renames both parts.
+- Two saves of your voices at the same moment no longer lose a Forget or a new name.
+- Notifications left from before a restart are cleared when Meetfacts starts again. "Meetfacts is still paused" and "Speech model needed" go away once they no longer apply.
+- The level bars in the welcome window's Sound Check stay inside their card.
+- The log no longer writes speakers' names when an older copy of your voices is set aside.
+
 ## 1.2.20 — 2026-11-10
 
 ### Changed

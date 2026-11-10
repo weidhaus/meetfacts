@@ -228,7 +228,7 @@ enum Uninstall {
 
     static func removeLeftovers(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         for path in leftovers where (try? FileManager.default.removeItem(at: home.appendingPathComponent(path))) != nil {
-            FileHandle.standardError.write(Data("removed \(path), which nothing reads any more\n".utf8))
+            logError(Data("removed \(path), which nothing reads any more\n".utf8))
         }
     }
 
@@ -416,7 +416,7 @@ enum Uninstall {
             let left = removeFiles(plan, fileManager: FileManager())
             clearOnboarded(plan)
             if !left.isEmpty {
-                FileHandle.standardError.write(Data("uninstall: left \(left.joined(separator: ", "))\n".utf8))
+                logError(Data("uninstall: left \(left.joined(separator: ", "))\n".utf8))
             }
             await MainActor.run {
                 guard let app = plan.app else { return finished(true) }
@@ -431,7 +431,7 @@ enum Uninstall {
     static func recycle(_ url: URL, _ done: @escaping @MainActor (Bool) -> Void) {
         NSWorkspace.shared.recycle([url]) { _, error in
             if let error {
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "uninstall: the app could not go to the Trash: \(error.localizedDescription)\n".utf8))
             }
             DispatchQueue.main.async { MainActor.assumeIsolated { done(error == nil) } }

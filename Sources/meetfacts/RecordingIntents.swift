@@ -208,6 +208,6 @@ enum IntentsMetadata {
     }
 
     private static func note(_ why: String) {
-        FileHandle.standardError.write(Data("! no Metadata.appintents, so no Shortcuts or Siri actions: \(why)\n".utf8))
+        logError(Data("! no Metadata.appintents, so no Shortcuts or Siri actions: \(why)\n".utf8))
     }
 }

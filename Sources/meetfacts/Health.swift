@@ -121,7 +121,7 @@ final class Health {
             let at = now()
             var problem = Problem(id: id, text: text, detail: detail, settingsURL: settingsURL, raisedAt: at)
             problem.quiet = shown[id] != .resolved && cleared[id].map { at.timeIntervalSince($0) < Self.cooldown } ?? false
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "\(Self.stamp(at)) problem: \(text)\(problem.quiet ? " (again, quietly)" : "")\n".utf8))
             if !problem.quiet, !deferring(id) { announce(&problem) }
             let slot = problems.firstIndex { $0.severity > problem.severity } ?? problems.endIndex
@@ -191,7 +191,7 @@ final class Health {
     private func drop(_ id: String) -> Problem? {
         guard let i = problems.firstIndex(where: { $0.id == id }) else { return nil }
         let gone = problems.remove(at: i)
-        FileHandle.standardError.write(Data("\(Self.stamp(now())) resolved: \(gone.text)\n".utf8))
+        logError(Data("\(Self.stamp(now())) resolved: \(gone.text)\n".utf8))
         return gone
     }
 
@@ -280,7 +280,7 @@ enum Heartbeat {
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try encoder.encode(beat).write(to: url, options: .atomic)
         } catch {
-            FileHandle.standardError.write(Data("heartbeat write failed: \(error)\n".utf8))
+            logError(Data("heartbeat write failed: \(error)\n".utf8))
         }
     }
 

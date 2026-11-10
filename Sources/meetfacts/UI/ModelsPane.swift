@@ -115,7 +115,7 @@ final class ModelInstaller {
         let models = waitingForNetwork
         waitingForNetwork = []
         for model in models where downloads[model] == nil {
-            FileHandle.standardError.write(Data("back online — downloading the \(model.title) again\n".utf8))
+            logError(Data("back online — downloading the \(model.title) again\n".utf8))
             retried.insert(model)
             download(model)
         }

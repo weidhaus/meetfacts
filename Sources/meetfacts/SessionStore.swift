@@ -352,7 +352,7 @@ enum SessionStore {
             info.st_uid == getuid(), date(fromFolderName: dir.lastPathComponent) != nil
         else { return }
         guard chmod(dir.path, info.st_mode & ~0o077) == 0 else { return }
-        FileHandle.standardError.write(Data("made \(dir.lastPathComponent) owner-only, as recordings are now\n".utf8))
+        logError(Data("made \(dir.lastPathComponent) owner-only, as recordings are now\n".utf8))
     }
 
     /// One of each for every folder, rather than one per read: making a

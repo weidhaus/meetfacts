@@ -58,6 +58,10 @@ struct SpeakerRegistry {
     /// than "them 2".
     static let margin: Float = 0.05
 
+    /// Two embeddings this close are one voice print, as it was copied or
+    /// renamed, not two people's.
+    static let same: Float = 0.99
+
     private(set) var profiles: [Profile]
 
     /// The file was there and could not be read when this was loaded, so
@@ -93,7 +97,8 @@ struct SpeakerRegistry {
     /// when it holds nothing the new file doesn't — every voice in it is
     /// there by the same name with the same embedding; otherwise kept beside
     /// the registry (`speakers.json.legacy-<date>`), where `forget` and
-    /// Uninstall reach it, and the voices that differ are named in the log.
+    /// Uninstall reach it, and the voices that differ are counted in the log,
+    /// never named: the log is no place for people's names.
     /// Either way it is gone from where `init` copies forward from, so a
     /// forgotten voice never comes back. A check by name alone deleted a
     /// voice print whose name the new file held for someone else's voice,
@@ -109,7 +114,7 @@ struct SpeakerRegistry {
         let fm = FileManager.default
         if holds(new, every: old) {
             guard (try? fm.removeItem(at: legacy)) != nil else { return false }
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "removed the old copy of the voice profiles, \(legacy.path): every voice in it is in \(current.path)\n"
                     .utf8))
             return true
@@ -119,10 +124,10 @@ struct SpeakerRegistry {
                 ?? SetAside.keep(current, "legacy", copying: data),
             (try? fm.removeItem(at: legacy)) != nil
         else { return false }
-        let differing = old.filter { !holds(new, every: [$0]) }.map(\.name)
-        FileHandle.standardError.write(Data(
+        let differing = old.filter { !holds(new, every: [$0]) }.count
+        logError(Data(
             ("moved the old copy of the voice profiles, \(legacy.path), beside the new one as "
-                + "\(kept.lastPathComponent): \(differing.joined(separator: ", ")) differ from \(current.path)\n").utf8))
+                + "\(kept.lastPathComponent): \(differing) of its \(old.count) voices differ from \(current.path)\n").utf8))
         return true
     }
 
@@ -163,11 +168,11 @@ struct SpeakerRegistry {
             // the only copy of these voices that reads, so it comes forward,
             // and the new one is kept beside it rather than saved over later.
             if Self.unreadable(file), Self.profiles(at: legacy) != nil, let kept = try? SetAside.keep(file, "corrupt") {
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "voice profiles at \(file.path) couldn’t be read — kept as \(kept.lastPathComponent)\n".utf8))
             }
             if Self.migrate(from: legacy, to: file) {
-                FileHandle.standardError.write(Data("copied voice profiles to \(file.path)\n".utf8))
+                logError(Data("copied voice profiles to \(file.path)\n".utf8))
             }
             Self.retireLegacy(legacy, current: file)
         }
@@ -187,14 +192,22 @@ struct SpeakerRegistry {
     /// in a call both came out "Andres". Unless the two are within
     /// `threshold` of each other too: that is one voice the diarizer split
     /// in two, and both halves are named.
+    ///
+    /// A runner-up with the best profile's own voice print (`same`) is no
+    /// rival to it: that is one voice under two names, as a name corrected
+    /// before round 10 left it, and the margin left it unnamed in every
+    /// meeting after. The newer name, learned last, takes a tie. Two people
+    /// who only sound alike are still two rivals.
     func assign(_ voices: [String: [Float]]) -> [String: String] {
         var best: [String: (name: String, score: Float)] = [:]
         for (id, embedding) in voices {
-            let scores = profiles.map { ($0.name, Self.cosine($0.embedding, embedding)) }.sorted { $0.1 > $1.1 }
-            guard let top = scores.first, top.1 > Self.threshold,
-                top.1 - (scores.dropFirst().first?.1 ?? -1) >= Self.margin
-            else { continue }
-            best[id] = top
+            let scores = profiles.enumerated()
+                .map { (at: $0.offset, profile: $0.element, score: Self.cosine($0.element.embedding, embedding)) }
+                .sorted { ($0.score, $0.at) > ($1.score, $1.at) }
+            guard let top = scores.first, top.score > Self.threshold else { continue }
+            let rival = scores.dropFirst().first { Self.cosine($0.profile.embedding, top.profile.embedding) < Self.same }
+            guard top.score - (rival?.score ?? -1) >= Self.margin else { continue }
+            best[id] = (top.profile.name, top.score)
         }
         return best.filter { id, match in
             !best.contains { other in
@@ -270,11 +283,15 @@ struct SpeakerRegistry {
     mutating func forget(_ name: String) throws {
         // The voice as every copy has it, to find it there under another name.
         let voice = (profiles + copies.compactMap(Self.profiles(at:)).joined()).filter { $0.name == name }.map(\.embedding)
-        profiles.removeAll { $0.name == name }
+        // Here too: a name corrected before round 10 left the voice print
+        // under its old name beside the new one, still matching.
+        profiles.removeAll { kept in kept.name == name || voice.contains { Self.cosine($0, kept.embedding) >= Self.same } }
         try save()
         // Forgetting is the owner asking for a voice print to be gone, and an
         // older copy may still hold it (`copies`), by this name or — renamed
-        // since, or named otherwise — as a voice within `threshold` of it.
+        // since — under another with the same embedding (`same`). Not every
+        // voice within `threshold` of it: that took other people's out too,
+        // held nowhere else.
         // A copy goes once every other voice in it is in the saved file as
         // it is; until then it is written again without this one, never
         // deleted with voices nothing else holds readably.
@@ -282,7 +299,7 @@ struct SpeakerRegistry {
         for copy in copies {
             guard let old = Self.profiles(at: copy) else { continue }
             let rest = old.filter { kept in
-                kept.name != name && !voice.contains { Self.cosine($0, kept.embedding) > Self.threshold }
+                kept.name != name && !voice.contains { Self.cosine($0, kept.embedding) >= Self.same }
             }
             if Self.holds(new, every: rest) {
                 try FileManager.default.removeItem(at: copy)
@@ -317,7 +334,7 @@ struct SpeakerRegistry {
         if (unreadAtLoad && FileManager.default.fileExists(atPath: file.path)) || Self.unreadable(file) {
             let kept = try SetAside.keep(file, "corrupt")
             unreadAtLoad = false
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "voice profiles at \(file.path) couldn’t be read — kept as \(kept.lastPathComponent)\n".utf8))
         }
         try JSONEncoder().encode(profiles).write(to: file, options: .atomic)

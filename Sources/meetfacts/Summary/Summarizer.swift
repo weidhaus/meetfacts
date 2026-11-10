@@ -222,7 +222,7 @@ enum Summarizer {
                 summary, session: SessionStore.load(dir: dir),
                 listName: Config.remindersList())
         } catch {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "could not add reminders for \(dir.lastPathComponent): \(error)\n".utf8))
             return nil
         }
