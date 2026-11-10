@@ -53,6 +53,9 @@ enum AppIcon {
     /// (CFBundleIconName), when this is the checkout `binary` was built in and
     /// Xcode's actool compiles Branding/Meetfacts.icon: the layered icon macOS
     /// 26 lights with its own glass. Without it, says why and ships the .icns.
+    /// The same Assets.car carries the app's accent (NSAccentColorName), from
+    /// Branding/Assets.xcassets: the amber AppKit draws selection, checkboxes,
+    /// focus rings and default buttons in, where the system's blue was.
     static func bundle(into resources: URL, binary: String, minimumSystem: String) -> [String: String] {
         var keys: [String: String] = [:]
         if let icns = write(into: resources) { keys["CFBundleIconFile"] = icns }
@@ -75,9 +78,12 @@ enum AppIcon {
         // Every path absolute: actool hands the job to a shared ibtoold daemon,
         // which resolves relative paths against its own working directory.
         try? fm.createDirectory(at: out, withIntermediateDirectories: true)
-        let actool = Install().run("/usr/bin/xcrun", [
-            "actool", source.path, "--compile", out.path, "--platform", "macosx",
+        let catalog = source.deletingLastPathComponent().appendingPathComponent("Assets.xcassets", isDirectory: true)
+        let accent = fm.fileExists(atPath: catalog.appendingPathComponent("AccentColor.colorset/Contents.json").path)
+        let actool = Install().run("/usr/bin/xcrun", ["actool", source.path] + (accent ? [catalog.path] : []) + [
+            "--compile", out.path, "--platform", "macosx",
             "--minimum-deployment-target", minimumSystem, "--app-icon", "Meetfacts",
+        ] + (accent ? ["--accent-color", "AccentColor"] : []) + [
             "--output-partial-info-plist", out.appendingPathComponent("partial.plist").path,
         ])
         guard actool.status == 0 else {
@@ -92,6 +98,7 @@ enum AppIcon {
             return keys
         }
         keys["CFBundleIconName"] = "Meetfacts"
+        if accent { keys["NSAccentColorName"] = "AccentColor" }
         return keys
     }
 
