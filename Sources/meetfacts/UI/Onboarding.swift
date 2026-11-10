@@ -591,13 +591,13 @@ final class OnboardingSoundCheck {
         case .success(let name): meter.setLabel("Microphone · \(name)", row: 0)
         case .failure(let failure):
             micFailure = failure.text
-            meter.setLabel("⚠ \(failure.text)", row: 0)
+            meter.setLabel("⚠ \(failure.text)", row: 0) // R8-shell: warning: true
         }
         switch opened.system {
         case .success: meter.setLabel("System audio", row: 1)
         case .failure(let failure):
             systemFailure = failure.text
-            meter.setLabel("⚠ \(failure.text)", row: 1)
+            meter.setLabel("⚠ \(failure.text)", row: 1) // R8-shell: warning: true
         }
     }
 
