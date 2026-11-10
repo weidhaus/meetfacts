@@ -1308,6 +1308,12 @@ private struct DetailColumn: View {
         ZStack {
             content
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // One page colour behind every state of the column, up under the
+        // toolbar: the empty, loading and several-selected states sat on
+        // the window's own grey, and the page changed hue on selection.
+        .background(Studio.surface)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .animation(Motion.crossfade, value: selected?.id)
         // Nothing selected, or several: nothing to play.
         .onChange(of: selected?.id) { if selected == nil { model.player.stop() } }
@@ -4195,12 +4201,17 @@ private struct Empty<Actions: View>: View {
     var body: some View {
         ContentUnavailableView {
             // One heading, the title: the symbol only pictures it, and read
-            // aloud on its own it was "Mute" or "waveform".
-            Label(title, systemImage: symbol)
-                .foregroundStyle(Studio.textPrimary)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title)
-                .accessibilityAddTraits(.isHeader)
+            // aloud on its own it was "Mute" or "waveform". Title 2, under
+            // the session's own title, which it used to outrank.
+            Label {
+                Text(title).font(.title2.weight(.semibold))
+            } icon: {
+                Image(systemName: symbol)
+            }
+            .foregroundStyle(Studio.textPrimary)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isHeader)
         } description: {
             if let message {
                 Text(message).foregroundStyle(Studio.textSecondary)
