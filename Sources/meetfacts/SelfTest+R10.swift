@@ -49,6 +49,15 @@ extension SelfTest {
                      "forget: Carl, a voice close to Ann's that only the older copy holds, stays")
             c.expect(SpeakerRegistry(file: file, legacy: nil).profiles.map(\.name), ["Bob"],
                      "forget: and Ann is gone everywhere, from the copy under her name and under her old one")
+
+            // As 1.2.20 left a correction: Grace's voice print under Gracie too.
+            let grace: [Float] = [0.2, 0.9, 0.4]
+            try JSONEncoder().encode([P(name: "Gracie", embedding: grace), P(name: "Grace", embedding: grace),
+                                      P(name: "Kai", embedding: [0, 0, 1])]).write(to: file)
+            var corrected = SpeakerRegistry(file: file, legacy: nil)
+            try corrected.forget("Grace")
+            c.expect(SpeakerRegistry(file: file, legacy: nil).profiles.map(\.name), ["Kai"],
+                     "forget: Grace takes her voice print under Gracie with it")
         }
     }
 

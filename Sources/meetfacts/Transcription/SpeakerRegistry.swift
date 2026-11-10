@@ -283,7 +283,9 @@ struct SpeakerRegistry {
     mutating func forget(_ name: String) throws {
         // The voice as every copy has it, to find it there under another name.
         let voice = (profiles + copies.compactMap(Self.profiles(at:)).joined()).filter { $0.name == name }.map(\.embedding)
-        profiles.removeAll { $0.name == name }
+        // Here too: a name corrected before round 10 left the voice print
+        // under its old name beside the new one, still matching.
+        profiles.removeAll { kept in kept.name == name || voice.contains { Self.cosine($0, kept.embedding) >= Self.same } }
         try save()
         // Forgetting is the owner asking for a voice print to be gone, and an
         // older copy may still hold it (`copies`), by this name or — renamed
