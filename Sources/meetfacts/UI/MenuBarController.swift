@@ -777,11 +777,11 @@ final class MenuBarController: NSObject {
         guard soundCheckTimer != nil, let view = activeSoundCheck else { return }
         switch opened.mic {
         case .success(let name): view.setLabel("Microphone · \(name)", row: 0)
-        case .failure(let failure): view.setLabel("⚠ \(failure.text)", row: 0)
+        case .failure(let failure): view.setLabel(failure.text, row: 0, warning: true)
         }
         switch opened.system {
         case .success: view.setLabel("System audio", row: 1)
-        case .failure(let failure): view.setLabel("⚠ \(failure.text)", row: 1)
+        case .failure(let failure): view.setLabel(failure.text, row: 1, warning: true)
         }
     }
 

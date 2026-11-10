@@ -12,22 +12,28 @@ final class SoundCheckView: NSView {
     private var shown: [Double] = []
 
     init(rows: Int) {
-        let rowHeight: CGFloat = 38
+        let rowHeight: CGFloat = 38, inset: CGFloat = 20
         super.init(frame: NSRect(x: 0, y: 0, width: 260, height: rowHeight * CGFloat(rows) + 8))
+        // A menu wider than 260 pt, from a long item elsewhere in it,
+        // stretches the rows with it rather than leaving them short on the left.
+        autoresizingMask = [.width]
         for row in 0..<rows {
             let top = frame.height - 4 - rowHeight * CGFloat(row)
             let label = NSTextField(labelWithString: "")
             label.font = .menuFont(ofSize: NSFont.smallSystemFontSize)
             label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingTail
-            label.frame = NSRect(x: 20, y: top - 16, width: 226, height: 16)
+            // The same inset both sides, the left one the menu titles' own.
+            label.frame = NSRect(x: inset, y: top - 16, width: frame.width - 2 * inset, height: 16)
+            label.autoresizingMask = [.width]
             // The bar below carries the row's name; read once, there. The
             // cell, not the field: a label field hands VoiceOver its cell,
             // and hiding the field alone left "Microphone" read twice.
             label.cell?.setAccessibilityElement(false)
             addSubview(label)
 
-            let bar = NSLevelIndicator(frame: NSRect(x: 20, y: top - 32, width: 226, height: 12))
+            let bar = NSLevelIndicator(frame: NSRect(x: inset, y: top - 32, width: frame.width - 2 * inset, height: 12))
+            bar.autoresizingMask = [.width]
             bar.levelIndicatorStyle = .continuousCapacity
             bar.minValue = 0
             bar.maxValue = 1
@@ -37,6 +43,10 @@ final class SoundCheckView: NSView {
             if rows == 2 { bar.fillColor = (row == 0 ? Studio.Tokens.trackYou : Studio.Tokens.trackThem).nsColor }
             bar.warningValue = 0.85
             bar.criticalValue = 0.97
+            // Named rather than left to the indicator, whose defaults macOS
+            // has changed before: yellow for loud, red only near clipping.
+            bar.warningFillColor = .systemYellow
+            bar.criticalFillColor = .systemRed
             bar.isEditable = false
             bar.setAccessibilityValueDescription(Self.levelDescription(0))
             addSubview(bar)
@@ -52,9 +62,26 @@ final class SoundCheckView: NSView {
 
     /// The row's text, which is also its bar's name to VoiceOver: an
     /// unlabelled level indicator reads as "level indicator, 0.4".
-    func setLabel(_ text: String, row: Int) {
-        labels[row].stringValue = text
-        bars[row].setAccessibilityLabel(text)
+    /// `warning`: the source would not open, said with the menu's warning
+    /// sign in front, an SF Symbol rather than a "⚠" in the text.
+    func setLabel(_ text: String, row: Int, warning: Bool = false) {
+        let line = NSMutableAttributedString(string: text)
+        if warning, let font = labels[row].font,
+           let sign = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)?
+               .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
+                   .applying(.preferringMulticolor())) {
+            let attachment = NSTextAttachment()
+            attachment.image = sign
+            // Centred on the capitals, as a symbol sits beside text.
+            attachment.bounds = NSRect(
+                x: 0, y: ((font.capHeight - sign.size.height) / 2).rounded(), width: sign.size.width, height: sign.size.height)
+            line.insert(NSAttributedString(string: " "), at: 0)
+            line.insert(NSAttributedString(attachment: attachment), at: 0)
+        }
+        line.addAttributes([.font: labels[row].font as Any, .foregroundColor: NSColor.secondaryLabelColor],
+                           range: NSRange(location: 0, length: line.length))
+        labels[row].attributedStringValue = line
+        bars[row].setAccessibilityLabel(warning ? "Warning: \(text)" : text)
     }
 
     /// Feed one RMS reading (0…~1), or nil when there is no source to read.
