@@ -33,6 +33,11 @@ final class SessionPlayer: ObservableObject {
     private(set) var dir: URL?
     private var stamp: [TrackStamp] = []
 
+    /// Where playback is this instant, read from the track that is running
+    /// rather than from `time`, which the ticker moves four times a second:
+    /// for the scrubber, which is redrawn every frame while it plays.
+    var now: TimeInterval { players.first(where: \.isPlaying)?.currentTime ?? time }
+
     var hasYou: Bool { you != nil }
     var hasThem: Bool { them != nil }
     var isEmpty: Bool { you == nil && them == nil }
@@ -276,9 +281,16 @@ struct PlayerBar: View {
         .accessibilityLabel(label)
     }
 
+    /// Redrawn every frame while it plays, from where the audio actually is:
+    /// moved by the four-a-second ticker, the knob jumped twenty points a
+    /// step on a short recording. Paused, the timeline stops and costs nothing.
     private var scrubber: some View {
+        TimelineView(.animation(paused: !player.playing || scrub != nil)) { _ in slider }
+    }
+
+    private var slider: some View {
         Slider(
-            value: Binding(get: { scrub ?? player.time }, set: { scrub = $0 }),
+            value: Binding(get: { scrub ?? player.now }, set: { scrub = $0 }),
             // Never zero: a slider with an empty range draws as a dead line.
             in: 0...max(player.duration, 0.01),
             onEditingChanged: { editing in
@@ -333,12 +345,15 @@ struct PlayerBar: View {
         clock(player.duration).foregroundStyle(Studio.textSecondary)
     }
 
+    /// As wide as the recording's length takes and no wider, so the layout
+    /// does not shuffle as the digits change: a fixed 46 pt left a gap after
+    /// the skip button on anything under ten minutes.
     private func clock(_ seconds: TimeInterval) -> some View {
-        Text(Format.clock(Int(seconds * 1000)))
-            .font(.system(size: 11).monospacedDigit())
-            // Fixed, so the layout does not shuffle every time the minute
-            // digit changes width.
-            .frame(width: 46, alignment: .trailing)
+        ZStack(alignment: .trailing) {
+            Text(Format.clock(Int(player.duration * 1000))).hidden()
+            Text(Format.clock(Int(seconds * 1000)))
+        }
+        .font(.system(size: 11).monospacedDigit())
     }
 
     /// The two tracks, in the transcript's own words: the microphone is
