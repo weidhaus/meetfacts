@@ -114,11 +114,19 @@ enum AppIcon {
     /// reads "M Meetfacts".
     /// The handler is `@Sendable` because AppKit calls it on whatever thread
     /// draws the image; otherwise Swift 6 pins it to the main actor and traps.
+    /// A hairline of light round the tile's edge, as the system's glass gives
+    /// the icon: the warm dark tile is 1.11:1 on the dark sidebar, and
+    /// without it the M floated with no tile around it.
     static func image(points: CGFloat) -> NSImage {
         NSImage(size: NSSize(width: points, height: points), flipped: false) { @Sendable rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let margin = rect.width * 100 / 824
             BrandMark.drawIcon(ctx, in: rect.insetBy(dx: -margin, dy: -margin))
+            let rim = rect.insetBy(dx: 0.5, dy: 0.5)
+            ctx.addPath(BrandMark.squircle(rim, radius: rim.width * 0.225))
+            ctx.setStrokeColor(BrandMark.color(0xFFFFFF, 0.22))
+            ctx.setLineWidth(1)
+            ctx.strokePath()
             return true
         }
     }
