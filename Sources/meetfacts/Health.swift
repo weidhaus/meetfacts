@@ -19,7 +19,9 @@ import Foundation
 ///   When nobody was ever told, or the last word was "resolved", which must
 ///   not stay the last word, its return is news.
 /// - A quiet return that lasts five minutes is announced after all: it is
-///   no longer a flap.
+///   no longer a flap. One that means the meeting goes unrecorded
+///   (`Severity.critical`) is announced after a minute: waiting five for a
+///   mic that really failed lost five minutes of the meeting.
 /// - "Resolved" is said only for a problem that was announced and lasted a
 ///   minute, and once per problem until a recording starts, pauses or ends
 ///   (`clearAll`): a flaky mic said it every flap, 72 banners an hour.
@@ -165,7 +167,8 @@ final class Health {
         let at = now()
         var released = false
         for i in problems.indices where !problems[i].announced && !deferring(problems[i].id) {
-            guard !problems[i].quiet || at.timeIntervalSince(problems[i].raisedAt) >= Self.cooldown else { continue }
+            let after = problems[i].severity == .critical ? Self.resolvedAfter : Self.cooldown
+            guard !problems[i].quiet || at.timeIntervalSince(problems[i].raisedAt) >= after else { continue }
             announce(&problems[i])
             released = true
         }

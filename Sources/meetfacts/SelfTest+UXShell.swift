@@ -480,7 +480,7 @@ extension SelfTest {
     /// deferral ends; "resolved" only after a minute, and once per recording;
     /// a return is quiet until the problem has stayed clear for 5 min, unless
     /// the last word was "resolved", and a quiet return that lasts 5 min is
-    /// announced after all.
+    /// announced after all — a minute, when it leaves the meeting unrecorded.
     @MainActor
     private func alertPolicy(_ note: (Any?, Any?, String) -> Void) {
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -502,12 +502,15 @@ extension SelfTest {
         health.report(mic, jabra)
         note(alerts.count, 1, "policy: back 4 min after an announced flap, quietly")
         note(health.problems.map(\.id), [mic], "policy: but the menu shows it")
-        tick(60)
+        tick(59)
         health.releaseDeferred()
-        note(alerts.count, 1, "policy: a quiet return a minute old stays quiet: the last word was the alarm")
+        note(alerts.count, 1, "policy: a quiet return under a minute old stays quiet: the last word was the alarm")
+        tick(1)
+        health.releaseDeferred()
+        note(alerts.count, 2, "policy: a quiet return of a mic sending nothing is announced on the timer after a minute")
         tick(4 * 60)
         health.releaseDeferred()
-        note(alerts.count, 2, "policy: a quiet return that lasts 5 min is announced on the timer")
+        note(alerts.count, 2, "policy: and only once")
         tick(60)
         health.clear(mic, resolved: back)
         note(alerts.last?.title, "Meetfacts — \(back)", "policy: active 60 s and announced, resolved is said")

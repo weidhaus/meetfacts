@@ -76,6 +76,29 @@ extension SelfTest {
             health.clearAll("rec.")
             return out
         }
+        // Review: a mic that really failed, back quietly within the
+        // cooldown, waited five minutes to be told.
+        let quietReturn: (String) -> [Int] = { id in
+            MainActor.assumeIsolated {
+                var clock = Date(timeIntervalSince1970: 1_800_000_000)
+                var posted = 0
+                let health = Health(deferring: { _ in false }, now: { clock }) { _ in posted += 1 }
+                health.report(id, "Jabra stopped sending audio")
+                clock.addTimeInterval(10)
+                health.clear(id)
+                clock.addTimeInterval(10)
+                health.report(id, "Jabra stopped sending audio")
+                return [59, 60, 300].map { at in
+                    clock = Date(timeIntervalSince1970: 1_800_000_020 + TimeInterval(at))
+                    health.releaseDeferred()
+                    return posted
+                }
+            }
+        }
+        c.expect(quietReturn("rec.mic.stopped"), [1, 2, 2],
+                 "quiet return: one that leaves the meeting unrecorded is announced after a minute")
+        c.expect(quietReturn("rec.system.quiet"), [1, 1, 2], "quiet return: a warning, after five, as before")
+
         c.expect(steps, [
             "post meetfacts.health.doctor.microphone", "post meetfacts.health.doctor.microphone",
             "post meetfacts.health.disk.space", "withdraw meetfacts.health.disk.space",
