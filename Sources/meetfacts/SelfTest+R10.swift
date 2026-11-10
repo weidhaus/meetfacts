@@ -256,6 +256,18 @@ extension SelfTest {
             close(ends[1])
             signal(SIGPIPE, sigpipe)
             c.expect(true, true, "writes: a log line that can't be written, to err.log or transcribe.log, is dropped, not fatal")
+
+            // A transcribe.log whose end can't be found: a pipe, read here.
+            var open: [Int32] = [0, 0]
+            guard pipe(&open) == 0 else { return c.expect(false, true, "writes: a pipe to read") }
+            let log = dir.appendingPathComponent("transcribe.log")
+            try FileManager.default.removeItem(at: log)
+            try FileManager.default.createSymbolicLink(atPath: log.path, withDestinationPath: "/dev/fd/\(open[1])")
+            TranscriptionCoordinator.appendLog(dir, "over the start")
+            close(open[1])
+            let reader = FileHandle(fileDescriptor: open[0], closeOnDealloc: true)
+            c.expect((try? reader.readToEnd()).flatMap { $0 }?.count ?? 0, 0,
+                     "writes: where transcribe.log's end can't be found, nothing is written over its start")
         }
     }
 }

@@ -927,9 +927,10 @@ actor TranscriptionCoordinator {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         let url = dir.appendingPathComponent("transcribe.log")
         // The throwing calls: the others raise an exception Swift can't
-        // catch when the disk is full (`logError`).
+        // catch when the disk is full (`logError`). Nothing written where
+        // the end can't be found: opened at its start, it would go over the log.
         if let handle = FileHandle(forWritingAtPath: url.path) {
-            _ = try? handle.seekToEnd()
+            guard (try? handle.seekToEnd()) != nil else { try? handle.close(); return }
             try? handle.write(contentsOf: Data(line.utf8))
             try? handle.close()
         } else {
