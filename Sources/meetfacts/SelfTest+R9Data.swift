@@ -7,6 +7,7 @@ import Foundation
 extension SelfTest {
     func r9Data(_ c: Checks) throws {
         try legacyVoiceFile(c)
+        try forgetEveryCopy(c)
         try voiceMatching(c)
         try staleLoginItem(c)
         try clockSetBack(c)
@@ -75,6 +76,39 @@ extension SelfTest {
                      "uninstall: keeps the copy set aside, as it keeps the speaker names")
             c.expect(Uninstall.kept(recordings: home, earlier: 0, voiceNotes: nil, licence: false, olderVoices: true)
                 .contains("An older copy of your speaker names, beside them"), true, "uninstall: and says so")
+        }
+    }
+
+    /// Review: a voice renamed in the registry stayed under its old name in
+    /// the older copies, where Forget by the new name never reached it.
+    private func forgetEveryCopy(_ c: Checks) throws {
+        print("\nR9 data: forget reaches every copy")
+        try r9Scratch("copies") { dir in
+            typealias P = SpeakerRegistry.Profile
+            let file = dir.appendingPathComponent("speakers.json")
+            let ann: [Float] = [1, 0, 0], kai: [Float] = [0, 1, 0]
+            try JSONEncoder().encode([P(name: "Ann", embedding: ann), P(name: "Kai", embedding: kai)]).write(to: file)
+            try SetAside.keep(file, "legacy", copying: JSONEncoder().encode([
+                P(name: "Ann", embedding: [0.95, 0.1, 0]), P(name: "Annie", embedding: [0.9, 0, 0.2]),
+                P(name: "Zoe", embedding: [0, 0, 1]),
+            ]))
+            try SetAside.keep(file, "corrupt", copying: JSONEncoder().encode([P(name: "Ann", embedding: ann)]))
+            var registry = SpeakerRegistry(file: file, legacy: nil)
+            c.expect(registry.olderOnly.sorted(), ["Annie", "Zoe"], "copies: the names only an older copy holds")
+            try registry.rename("Ann", to: "Anna")
+            let copies = SetAside.kept(file, "legacy") + SetAside.kept(file, "corrupt")
+            func names() -> [[String]] { copies.map { (SpeakerRegistry.profiles(at: $0) ?? []).map(\.name) } }
+            c.expect(names(), [["Anna", "Annie", "Zoe"], ["Anna"]], "rename: renames the voice in every copy too")
+            try registry.forget("Anna")
+            let left = copies.compactMap(SpeakerRegistry.profiles(at:)).joined()
+            c.expect([left.map(\.name), SpeakerRegistry(file: file, legacy: nil).profiles.map(\.name)], [["Zoe"], ["Kai"]],
+                     "forget: after a rename, no trace in any copy — Annie, as close as Ann, with it")
+            c.expect(FileManager.default.fileExists(atPath: copies[1].path), false,
+                     "forget: and a copy left with nothing the registry lacks goes")
+            registry = SpeakerRegistry(file: file, legacy: nil)
+            try registry.forget("Zoe")
+            c.expect([registry.olderOnly, Array(names().joined())], [[], []],
+                     "forget: a voice only an older copy holds is forgotten there")
         }
     }
 

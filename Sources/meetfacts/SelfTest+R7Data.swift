@@ -349,8 +349,12 @@ extension SelfTest {
             let current = home.appendingPathComponent("Library/Application Support/Meetfacts/speakers.json")
             let five = ["Ada", "Kai", "Bob", "Eve", "Max"]
             let damaged = Data("[{\"name\":\"Ada\",\"embedding\":[0.1,".utf8)
+            /// Each name its own voice: Forget takes voices within the
+            /// threshold of the one forgotten out of the old copies too.
             func voices(_ names: [String]) -> Data {
-                try! JSONEncoder().encode(names.map { SpeakerRegistry.Profile(name: $0, embedding: [0.5, 0.5]) })
+                try! JSONEncoder().encode(names.map { name in
+                    SpeakerRegistry.Profile(name: name, embedding: (five + ["Zoe"]).map { $0 == name ? 1 : 0 })
+                })
             }
             func names(_ url: URL) -> [String]? { SpeakerRegistry.profiles(at: url)?.map(\.name) }
             /// The old copy, where it was or set aside beside the new file (round 9).

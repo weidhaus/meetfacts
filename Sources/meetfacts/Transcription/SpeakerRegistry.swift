@@ -234,7 +234,8 @@ struct SpeakerRegistry {
         try save()
     }
 
-    /// Rename a remembered voice.
+    /// Rename a remembered voice, in the older copies too (`copies`): a
+    /// Forget by the new name then reaches it there.
     ///
     /// Renaming onto a name that already exists blends the two embeddings —
     /// the same operation as merging two voices inside a session, and for the
@@ -246,30 +247,54 @@ struct SpeakerRegistry {
         else { return }
         let moved = profiles.remove(at: index)
         try learn(name: wanted, embedding: moved.embedding, samples: moved.samples ?? 1, heard: moved.lastHeard)
+        for copy in copies {
+            guard let old = Self.profiles(at: copy), old.contains(where: { $0.name == name }) else { continue }
+            let renamed = old.map { $0.name == name ? Profile(
+                name: wanted, embedding: $0.embedding, samples: $0.samples, lastHeard: $0.lastHeard) : $0 }
+            try JSONEncoder().encode(renamed).write(to: copy, options: .atomic)
+        }
     }
 
     /// Forget a voice. Transcripts that already carry the name keep it — this
     /// only stops future meetings being labelled automatically.
     mutating func forget(_ name: String) throws {
+        // The voice as every copy has it, to find it there under another name.
+        let voice = (profiles + copies.compactMap(Self.profiles(at:)).joined()).filter { $0.name == name }.map(\.embedding)
         profiles.removeAll { $0.name == name }
         try save()
         // Forgetting is the owner asking for a voice print to be gone, and an
-        // older copy may still hold it: the legacy file, while it is where it
-        // was, and each copy of it set aside beside the registry. A copy goes
-        // once every other voice in it is in the saved file as it is; until
-        // then it is written again without this one, never deleted with
-        // voices nothing else holds readably. No legacy file under an
-        // override (`migrationSource`); copies beside it are its own.
+        // older copy may still hold it (`copies`), by this name or — renamed
+        // since, or named otherwise — as a voice within `threshold` of it.
+        // A copy goes once every other voice in it is in the saved file as
+        // it is; until then it is written again without this one, never
+        // deleted with voices nothing else holds readably.
         guard let new = Self.profiles(at: file) else { return }
-        for copy in (legacy.map { [$0] } ?? []) + SetAside.kept(file, "legacy") {
+        for copy in copies {
             guard let old = Self.profiles(at: copy) else { continue }
-            let rest = old.filter { $0.name != name }
+            let rest = old.filter { kept in
+                kept.name != name && !voice.contains { Self.cosine($0, kept.embedding) > Self.threshold }
+            }
             if Self.holds(new, every: rest) {
                 try FileManager.default.removeItem(at: copy)
             } else if rest.count < old.count {
                 try JSONEncoder().encode(rest).write(to: copy, options: .atomic)
             }
         }
+    }
+
+    /// Every older copy of these voices: the legacy file, while it is where
+    /// it was, and each copy set aside beside the registry, older or
+    /// unreadable once (`SetAside`). No legacy file under an override
+    /// (`migrationSource`); copies beside it are its own.
+    private var copies: [URL] {
+        (legacy.map { [$0] } ?? []) + SetAside.kept(file, "legacy") + SetAside.kept(file, "corrupt")
+    }
+
+    /// The names only an older copy holds, for the Speakers sheet, where
+    /// Forget reaches them: a voice print the list never showed was one
+    /// nobody could ask to be gone.
+    var olderOnly: [String] {
+        Array(Set(copies.compactMap(Self.profiles(at:)).joined().map(\.name)).subtracting(profiles.map(\.name)))
     }
 
     /// A file that could not be read when this loaded — or still can't —

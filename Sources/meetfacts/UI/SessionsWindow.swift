@@ -4157,6 +4157,9 @@ struct SpeakerManager: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var names: [String] = []
+    /// The names only an older copy of the voices holds
+    /// (`SpeakerRegistry.olderOnly`): listed so they can be forgotten.
+    @State private var older: Set<String> = []
     /// The search field's text: a registry of hundreds of voices is a long
     /// scroll for the one to rename.
     @State private var query = ""
@@ -4254,13 +4257,22 @@ struct SpeakerManager: View {
                     .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button("Cancel") { renaming = nil }
             } else {
-                Text(name)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Studio.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(.system(size: 14))
+                        .foregroundStyle(Studio.textPrimary)
+                    if older.contains(name) {
+                        Text("Older copy")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Studio.textSecondary)
+                    }
+                }
                 Spacer(minLength: 0)
-                Button("Rename") {
-                    typed = name
-                    renaming = name
+                if !older.contains(name) {
+                    Button("Rename") {
+                        typed = name
+                        renaming = name
+                    }
                 }
                 Button("Forget", role: .destructive) { forgetting = name }
             }
@@ -4294,7 +4306,9 @@ struct SpeakerManager: View {
     }
 
     private func load() {
-        names = SpeakerRegistry().profiles.map(\.name)
+        let registry = SpeakerRegistry()
+        older = Set(registry.olderOnly)
+        names = (registry.profiles.map(\.name) + older)
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 

@@ -396,6 +396,28 @@ extension SelfTest {
         c.expect(all, ["Andrés", "Ann", "Bob", "Chiara"], "voices: every voice, before a search")
         c.expect(narrowed, ["Andrés", "Ann"], "voices: typing narrows the list")
         c.expect(none, true, "voices: and says when nothing matches")
+
+        // Review: a voice only an older copy held was never listed, so it
+        // could never be forgotten.
+        try SetAside.keep(SpeakerRegistry.url, "legacy", copying: JSONEncoder().encode([
+            SpeakerRegistry.Profile(name: "Zoe", embedding: (0..<8).map { Float($0 == 7 ? 1 : 0) }),
+        ]))
+        let drawn: () -> [String] = {
+            MainActor.assumeIsolated {
+                let shown = Offscreen(SpeakerManager {}, size: NSSize(width: 460, height: 460))
+                defer { shown.close() }
+                return shown.text
+            }
+        }
+        let older = drawn()
+        print("  voices sheet with an older copy: \(older.joined(separator: " | "))")
+        c.expect([older.contains("Zoe"), older.contains("Older copy"), older.filter { $0.contains("Rename") }.count == voices.count],
+                 [true, true, true],
+                 "voices: a voice only an older copy holds is listed, marked so, with Forget and no Rename")
+        var fresh = SpeakerRegistry()
+        try fresh.forget("Zoe")
+        c.expect(drawn().contains("Zoe") || !SpeakerRegistry().olderOnly.isEmpty, false,
+                 "voices: and once forgotten, it is gone from the list and every copy")
     }
 }
 
