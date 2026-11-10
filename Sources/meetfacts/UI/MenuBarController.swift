@@ -582,7 +582,7 @@ final class MenuBarController: NSObject {
         }
         showAlertsSection()
         if !problemMicMenus.isEmpty {
-            let mics = AudioDevices.inputs(), configured = Config.inputDeviceUID()
+            let mics = microphones, configured = Config.inputDeviceUID()
             for menu in problemMicMenus { fillMicMenu(menu, mics: mics, configured: configured) }
         }
         badge = problems.first.map { $0.severity == .critical ? .critical : .warning }
@@ -925,9 +925,14 @@ extension MenuBarController: NSMenuDelegate {
         showAlertsSection()
     }
 
+    /// The microphones the menus list: none without a status item, the
+    /// selftest's menu, which has no business asking CoreAudio about this
+    /// Mac's devices.
+    var microphones: [AudioDevices.Device] { statusItem == nil ? [] : AudioDevices.inputs() }
+
     func rebuildAudioMenus() {
         let configuredMic = Config.inputDeviceUID()
-        let mics = AudioDevices.inputs()
+        let mics = microphones
         for menu in [micMenu] + problemMicMenus {
             fillMicMenu(menu, mics: mics, configured: configuredMic)
         }

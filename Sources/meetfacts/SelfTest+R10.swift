@@ -15,6 +15,7 @@ extension SelfTest {
         try legacyLogNamesNobody(c)
         soundCheckInCard(c)
         noticesAtLaunch(c)
+        isolated(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -179,6 +180,16 @@ extension SelfTest {
                   Notifications.StoppedUnexpectedly.id, Updater.availableNotification, "meetfacts.incomplete.2026.11.10-1000"]
             .map(Notifications.leftOver), [false, false, false, false, false, false],
                  "launch: what is still true after it stays")
+    }
+
+    /// #8: the selftest itself reached this Mac's models folder and audio
+    /// devices (and its Notification Center and HTTP cache, which the checks
+    /// that did no longer touch).
+    private func isolated(_ c: Checks) {
+        c.expect(LocalModelStore.standard.root.path.hasPrefix(FileManager.default.temporaryDirectory.path), true,
+                 "selftest: the run has a models folder of its own")
+        let listed = MainActor.assumeIsolated { MenuBarController(statusBar: nil).microphones.count }
+        c.expect(listed, 0, "selftest: a menu with no status item lists no microphones, so asks CoreAudio about none")
     }
 }
 

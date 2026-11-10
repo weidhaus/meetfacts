@@ -158,9 +158,9 @@ struct SelfTest: ParsableCommand {
     }
 
     func run() throws {
-        // No section reads or writes the person's own settings, voices or
-        // recordings: the run has a config, a speaker registry and a
-        // recordings folder of its own. A section that wants a config of its
+        // No section reads or writes the person's own settings, voices,
+        // models or recordings: the run has a config, a speaker registry, a
+        // models folder and a recordings folder of its own. A section that wants a config of its
         // own still sets one, and puts this back (`setEnv`).
         let own = FileManager.default.temporaryDirectory
             .appendingPathComponent("meetfacts-selftest-\(UUID().uuidString)", isDirectory: true)
@@ -169,9 +169,11 @@ struct SelfTest: ParsableCommand {
             .write(to: own.appendingPathComponent("config.json"))
         let restoreConfig = Self.setEnv("MEETFACTS_CONFIG", own.appendingPathComponent("config.json").path)
         let restoreSpeakers = Self.setEnv("MEETFACTS_SPEAKERS", own.appendingPathComponent("speakers.json").path)
+        let restoreModels = Self.setEnv("MEETFACTS_MODELS", own.appendingPathComponent("Models").path)
         defer {
             restoreConfig()
             restoreSpeakers()
+            restoreModels()
             try? FileManager.default.removeItem(at: own)
             Self.removeScratchDefaults()
         }
@@ -438,7 +440,6 @@ struct SelfTest: ParsableCommand {
             // at all — harmless (nothing is sent either way) but it would
             // make "asked once" below a lie. Cleared so each case is a real
             // round trip; the case after these deliberately does not.
-            URLCache.shared.removeAllCachedResponses()
             OMLXEngine.session.configuration.urlCache?.removeAllCachedResponses()
             origin.plan(LoopbackHTTP.Reply(status: status, location: location))
             let answer = request()
@@ -515,7 +516,6 @@ struct SelfTest: ParsableCommand {
 
         // The other request path, allowed through: the model list is a GET,
         // and it is the one that offers the key without a body to go with it.
-        URLCache.shared.removeAllCachedResponses()
         OMLXEngine.session.configuration.urlCache?.removeAllCachedResponses()
         origin.plan(LoopbackHTTP.Reply(
             status: 200, body: #"{"models":[{"id":"a-model","model_type":"llm"}]}"#))
@@ -630,7 +630,6 @@ struct SelfTest: ParsableCommand {
         func offered(_ credential: OMLXEngine.Credential, method: String = "POST")
             -> (header: String?, lookups: Int)
         {
-            URLCache.shared.removeAllCachedResponses()
             OMLXEngine.session.configuration.urlCache?.removeAllCachedResponses()
             let engine = OMLXEngine(
                 host: URL(string: server.base)!, permission: .liveConfig,

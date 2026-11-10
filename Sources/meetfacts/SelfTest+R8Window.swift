@@ -80,6 +80,7 @@ extension SelfTest {
         let opened: [URL?] = MainActor.assumeIsolated {
             let model = SessionsModel(licence: { false })
             model.activityLookup = { nil }
+            model.withdraw = { _ in }
             model.sessions = dirs.map {
                 Session(dir: $0, started: nil, duration: 60, meeting: nil, hasTranscript: false, hasSummary: false,
                         hasSpeakers: false)
