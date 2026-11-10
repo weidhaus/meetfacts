@@ -135,7 +135,6 @@ struct Run: ParsableCommand {
         // in System Settings › Notifications. Not while the welcome window is
         // still to come: it asks at its own step, where the question makes sense.
         Notifications.prepare(ask: !AppController.onboardingPending())
-        Notifications.withdrawLeftovers()
         // Checks the feed once a day without asking first (SUEnableAutomaticChecks):
         // Sparkle's own question came at the second launch, out of nowhere.
         // Settings › About turns it off.

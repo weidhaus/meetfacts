@@ -183,6 +183,7 @@ enum Notifications {
             let center = UNUserNotificationCenter.current()
             center.delegate = presenter
             registerCategories(on: center)
+            withdrawLeftovers()
             if ask {
                 request(nil)
             } else {
@@ -354,17 +355,34 @@ enum Notifications {
     /// `withdrawNotification`, by the name `Health.withdraw` is set from.
     static func withdraw(_ id: String) { withdrawNotification(id) }
 
-    /// At launch: withdraw what a run before this one left delivered about
-    /// a state that ended with it (`leftOver`). Nothing in this run would:
-    /// `Health` withdraws only what it said itself, so a crash, a quit or an
-    /// update left "Only 1.8 GB left" up for good. Delivered before `launch`
-    /// only, so what this run has said meanwhile under the same id stays.
-    static func withdrawLeftovers(before launch: Date = Date()) {
-        guard isBundled else { return }
+    /// The ids this run has posted under (`notifyUser`), never withdrawn as
+    /// an earlier run's. Behind `lock`.
+    nonisolated(unsafe) private static var posted: Set<String> = []
+
+    static func posting(_ id: String) {
+        lock.lock()
+        posted.insert(id)
+        lock.unlock()
+    }
+
+    /// At launch, from `prepare`, once the app has finished launching and
+    /// before anything is asked: withdraw what a run before this one left
+    /// delivered about a state that ended with it. Nothing in this run
+    /// would: `Health` withdraws only what it said itself, so a crash, a
+    /// quit or an update left "Only 1.8 GB left" up for good.
+    private static func withdrawLeftovers() {
         UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
-            let ids = delivered.filter { $0.date < launch && leftOver($0.request.identifier) }.map(\.request.identifier)
+            let ids = leftovers(delivered.map(\.request.identifier))
             if !ids.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }
         }
+    }
+
+    /// Of the ids delivered, those an earlier run left (`leftOver`), less
+    /// any this run has posted under since: Health may say the same again.
+    static func leftovers(_ delivered: [String]) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return delivered.filter { leftOver($0) && !posted.contains($0) }
     }
 
     /// The notices no relaunch keeps true: the health alerts, the meeting
@@ -416,6 +434,7 @@ func notifyUser(
             Notifications.registerCategories()
         }
     }
+    if let id { Notifications.posting(id) }
     UNUserNotificationCenter.current().add(
         UNNotificationRequest(identifier: id ?? UUID().uuidString, content: content, trigger: nil)
     ) { error in

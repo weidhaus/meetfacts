@@ -217,6 +217,9 @@ extension SelfTest {
                   Notifications.StoppedUnexpectedly.id, Updater.availableNotification, "meetfacts.incomplete.2026.11.10-1000"]
             .map(Notifications.leftOver), [false, false, false, false, false, false],
                  "launch: what is still true after it stays")
+        Notifications.posting(Health.noticeID("disk.space"))
+        c.expect(Notifications.leftovers([Health.noticeID("disk.space"), NoticeID.meetingNudge, NoticeID.transcriptReady(dir)]),
+                 [NoticeID.meetingNudge], "launch: and what this run has said again under the same id stays too")
     }
 
     /// #8: the selftest itself reached this Mac's models folder and audio
