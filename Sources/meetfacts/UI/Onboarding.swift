@@ -149,8 +149,7 @@ struct OnboardingView: View {
                 .frame(width: 260, height: 84)
                 .padding(.vertical, Studio.Space.s)
                 .padding(.horizontal, Studio.Space.s)
-                .background(Studio.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
+                .floatingSurface()
                 // Each bar is its own element, named after its row and read
                 // as a level (`SoundCheckView`); the verdict is read below.
                 .accessibilityElement(children: .contain)
@@ -276,9 +275,11 @@ struct OnboardingView: View {
     private var footer: some View {
         VStack(spacing: Studio.Space.m) {
             HStack(spacing: 8) {
+                // The others in the control ink, 3:1 and more on the canvas:
+                // in the decorative line colour they were 1.3:1.
                 ForEach(Page.allCases, id: \.self) { each in
                     Circle()
-                        .fill(each == page ? Studio.accentInk : Studio.lineSubtle)
+                        .fill(each == page ? Studio.accentInk : Studio.controlBorder)
                         .frame(width: 6, height: 6)
                 }
             }
@@ -415,9 +416,15 @@ struct OnboardingView: View {
 
     private func advance() {
         guard let next = Page(rawValue: page.rawValue + 1) else { return finish() }
-        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .easeInOut(duration: 0.35)) { page = next }
+        withAnimation(Self.paging(reduceMotion)) { page = next }
         AccessibilityNotification.Announcement("Step \(next.rawValue + 1) of \(Page.allCases.count)").post()
         DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.2 : 0.4)) { titleFocused = true }
+    }
+
+    /// The art direction's ease-out for entrances (§6), or with Reduce
+    /// Motion a short fade, the push being dropped (`transition`).
+    nonisolated static func paging(_ reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeOut(duration: 0.15) : .timingCurve(0.16, 1, 0.3, 1, duration: 0.35)
     }
 
     // MARK: - System audio
@@ -660,16 +667,18 @@ private struct SoundCheckMeter: NSViewRepresentable {
 /// The accent capsule, drawn rather than tinted: a tinted system button
 /// greys out whenever the window is not key, and this one is the only
 /// thing on the screen to press.
-private struct PrimaryButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
+///
+/// It is disabled only while busy, and then it carries the news —
+/// "Downloading… 42%", "Listening… 5" — so it stays opaque and only stops
+/// taking clicks: faded to 60%, that text was 2.4:1.
+struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(Studio.onAccentFill)
             .frame(width: 240, height: 40)
             .background(Capsule().fill(Studio.accentFill))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.6)
+            .opacity(configuration.isPressed ? 0.8 : 1)
             .contentShape(Capsule())
     }
 }
