@@ -154,20 +154,25 @@ actor TranscriptionCoordinator {
     /// never queued either way. `rescan`: a folder that looked live is looked
     /// at once more, `liveWindow` later.
     func resumePending(roots: [URL], recover: Bool = true, skipping: [URL] = [], rescan: Bool = true) {
+        // Each meta.json read once for every pass below.
+        let metas = MetaReads()
         // Once a launch: tracks a full disk left uncompressed, now there is room.
         if recover, rescan {
-            for dir in roots.flatMap({ Self.compressionRetries(in: $0, skipping: skipping) }) { Self.compressIfPending(in: dir) }
+            for dir in roots.flatMap({ Self.compressionRetries(in: $0, skipping: skipping, meta: metas.json) }) {
+                Self.compressIfPending(in: dir)
+                metas.forget(dir)
+            }
         }
         guard Config.transcriptionEnabled() else {
             // Nothing to queue, but a recording a quit stopped before its
             // enqueue still has LPCM tracks and an on_stop hook to run.
-            for dir in roots.flatMap({ Self.uncompressed(in: $0, skipping: skipping) }) {
+            for dir in roots.flatMap({ Self.uncompressed(in: $0, skipping: skipping, meta: metas.json) }) {
                 Self.compressIfPending(in: dir)
                 runHook(for: dir)
             }
             return
         }
-        let found = roots.map { Self.pending(in: $0, recover: recover, skipping: skipping) }
+        let found = roots.map { Self.pending(in: $0, recover: recover, skipping: skipping, metas: metas) }
         let transcribe = found.flatMap(\.transcribe), live = found.flatMap(\.live)
         for dir in transcribe where !queue.contains(.session(dir)) && current != .session(dir) {
             queue.append(.session(dir))
@@ -212,7 +217,7 @@ actor TranscriptionCoordinator {
     /// folder in `skipping`. With `recover`, rebuilds a missing or unreadable
     /// meta.json first, except in the folders it returns as `live`.
     /// `interrupted`: sessions Meetfacts died transcribing.
-    static func pending(in root: URL, recover: Bool, skipping: [URL], now: Date = Date())
+    static func pending(in root: URL, recover: Bool, skipping: [URL], now: Date = Date(), metas: MetaReads = MetaReads())
         -> (transcribe: [URL], summarize: [URL], live: [URL], interrupted: [URL])
     {
         let fm = FileManager.default
@@ -229,11 +234,16 @@ actor TranscriptionCoordinator {
         // the transcript.
         // So is one whose meta.json a full disk or a power cut left unreadable:
         // it failed at every launch, and Retry could not help.
-        func metaReads(_ dir: URL) -> Bool { (try? SessionMeta.read(from: dir)) != nil }
+        func metaReads(_ dir: URL) -> Bool { (try? SessionMeta.read(metas.json(dir), at: dir)) != nil }
         var live: [URL] = []
         if recover {
             for dir in candidates where !has(dir, "meta.json") || (!has(dir, "transcript.json") && !metaReads(dir)) {
-                if isLive(dir, now: now) { live.append(dir) } else { recoverMeta(in: dir) }
+                if isLive(dir, now: now) {
+                    live.append(dir)
+                } else {
+                    recoverMeta(in: dir)
+                    metas.forget(dir)
+                }
             }
         }
         let untranscribed = candidates.filter { !has($0, "transcript.json") }
@@ -344,14 +354,13 @@ actor TranscriptionCoordinator {
 
     /// Sessions whose meta.json says their tracks are still LPCM and were
     /// never tried: one with `compress_failed` had its hook run then.
-    static func uncompressed(in root: URL, skipping: [URL]) -> [URL] {
+    static func uncompressed(
+        in root: URL, skipping: [URL], meta read: (URL) -> [String: Any]? = { MetaReads().json($0) }
+    ) -> [URL] {
         let skipped = Set(skipping.map(key))
         let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return entries.filter { dir in
-            guard !skipped.contains(key(dir)),
-                let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
-                let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return false }
+            guard !skipped.contains(key(dir)), let meta = read(dir) else { return false }
             return meta["compressed"] as? Bool == false && meta["compress_failed"] == nil
         }
     }
@@ -366,14 +375,13 @@ actor TranscriptionCoordinator {
     /// that left an hour at a gigabyte may have room by then; one that still
     /// hasn't is not filled up trying. `free` is the bytes free where a folder is.
     static func compressionRetries(
-        in root: URL, skipping: [URL], free: (URL) -> Int? = { TranscriptionCoordinator.freeBytes(at: $0) }
+        in root: URL, skipping: [URL], free: (URL) -> Int? = { TranscriptionCoordinator.freeBytes(at: $0) },
+        meta read: (URL) -> [String: Any]? = { MetaReads().json($0) }
     ) -> [URL] {
         let skipped = Set(skipping.map(key))
         let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return entries.filter { dir in
-            guard !skipped.contains(key(dir)),
-                let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
-                let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard !skipped.contains(key(dir)), let meta = read(dir),
                 let failed = meta["compress_failed"] as? [String],
                 (meta["compress_attempts"] as? Int ?? 0) < compressAttempts
             else { return false }
@@ -961,12 +969,13 @@ struct SessionMeta {
     }
 
     static func read(from dir: URL) throws -> SessionMeta {
+        try read(MetaReads().json(dir), at: dir)
+    }
+
+    /// From meta.json already read (`MetaReads`), nil when it couldn't be.
+    static func read(_ json: [String: Any]?, at dir: URL) throws -> SessionMeta {
         let url = dir.appendingPathComponent("meta.json")
-        guard
-            let data = try? Data(contentsOf: url),
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let files = json["files"] as? [String: String]
-        else { throw MetaError.unreadable(url) }
+        guard let json, let files = json["files"] as? [String: String] else { throw MetaError.unreadable(url) }
 
         // Sessions recorded before offsets were captured default to 0 —
         // tracks start within tens of milliseconds of each other anyway.
@@ -988,6 +997,28 @@ struct SessionMeta {
         }
         return SessionMeta(tracks: tracks, pauses: pauses)
     }
+}
+
+/// Each session folder's meta.json, read and parsed at most once for a
+/// whole launch scan (`resumePending`): read again by each of its passes,
+/// 5,000 sessions took 570 ms. Not shared between threads.
+final class MetaReads {
+    private var parsed: [String: [String: Any]?] = [:]
+    /// Files read so far, for the selftest.
+    private(set) var reads = 0
+
+    func json(_ dir: URL) -> [String: Any]? {
+        let key = TranscriptionCoordinator.key(dir)
+        if let known = parsed[key] { return known }
+        reads += 1
+        let json = (try? Data(contentsOf: dir.appendingPathComponent("meta.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        parsed[key] = .some(json)
+        return json
+    }
+
+    /// Written since: read again at the next ask.
+    func forget(_ dir: URL) { parsed[TranscriptionCoordinator.key(dir)] = nil }
 }
 
 // Transcript moved to Transcription/Transcript.swift so `meetfacts speakers`

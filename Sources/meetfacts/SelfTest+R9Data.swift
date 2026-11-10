@@ -296,6 +296,12 @@ extension SelfTest {
             let queued = TranscriptionCoordinator.pending(in: root, recover: false, skipping: []).transcribe
             c.expect(queued.map(\.lastPathComponent), ["2026.11.07-1000", "2026.11.07-1200", "2026.11.07-1300"],
                      "failures: after two, a session is left for Retry; one, or the models' wait, is tried again")
+
+            // P3-16: the launch scan read every meta.json in each of its passes.
+            let metas = MetaReads()
+            _ = TranscriptionCoordinator.compressionRetries(in: root, skipping: [], meta: metas.json)
+            let again = TranscriptionCoordinator.pending(in: root, recover: true, skipping: [], metas: metas).transcribe
+            c.expect([metas.reads, again.count], [4, 3], "scan: four sessions, four reads of meta.json, whatever the passes")
         }
         try r9Scratch("ready") { dir in
             let file = dir.appendingPathComponent("config.json")
