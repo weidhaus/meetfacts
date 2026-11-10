@@ -3781,6 +3781,11 @@ struct ActionRow: View {
 
     @Environment(\.readingSize) private var readingSize
 
+    /// The checkbox's column, and the space after it: where the task text
+    /// starts, so a line under it can start there too.
+    static let checkboxWidth: CGFloat = 16
+    static let textInset = checkboxWidth + Studio.Space.s
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
             // A real checkbox, named after its task: VoiceOver reads "Send
@@ -3788,6 +3793,7 @@ struct ActionRow: View {
             // hidden only visually, so the task text beside it stays
             // selectable rather than becoming the checkbox's click target.
             checkbox
+                .frame(width: Self.checkboxWidth, alignment: .leading)
 
             Text(item.task)
                 .readingText(readingSize)
@@ -3795,6 +3801,9 @@ struct ActionRow: View {
                 .foregroundStyle(item.done ? Studio.textSecondary : Studio.textPrimary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+                // The owners in one column at the end, not wherever the
+                // task's last word happened to stop.
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             // The owner as the person, not as a tag: an action item with a
             // name on it is the only kind that moves.
@@ -3968,7 +3977,7 @@ struct ActionItems: View {
                     .foregroundStyle(Studio.accentInk)
             }
             .buttonStyle(.plain)
-            .padding(.leading, 26)
+            .padding(.leading, ActionRow.textInset)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Studio.Space.l)
