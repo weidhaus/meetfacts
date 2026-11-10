@@ -471,7 +471,7 @@ enum MeetingSettingsNote {
 /// only be granted from a menu item that hid itself the moment it worked, so
 /// there was no way to see it was on and no way to turn it off again; meeting
 /// alerts were on by default and mentioned nowhere at all.
-private struct MeetingSettings: View {
+struct MeetingSettings: View {
     @Environment(SessionsModel.self) private var model
     @State private var calendar = Config.calendarEnabled()
     @State private var alerts = Config.meetingRemindersEnabled()
