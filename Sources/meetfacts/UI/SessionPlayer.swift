@@ -217,10 +217,13 @@ struct PlayerBar: View {
     var body: some View {
         let mine = player.dir == dir
         VStack(spacing: 0) {
-            if mine && !player.isEmpty {
-                bar.transition(.opacity)
-            } else if !mine && hadBar {
-                bar.hidden().accessibilityHidden(true)
+            // One branch, so the bar on its way out stays the same view and
+            // only fades: two branches swapped it for another in its place.
+            if (mine && !player.isEmpty) || (!mine && hadBar) {
+                bar.opacity(mine ? 1 : 0)
+                    .allowsHitTesting(mine)
+                    .accessibilityHidden(!mine)
+                    .transition(.opacity)
             }
         }
         .animation(Motion.spring(reduceMotion), value: player.duration)
