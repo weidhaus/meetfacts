@@ -11,6 +11,7 @@ extension SelfTest {
         try staleLoginItem(c)
         try clockSetBack(c)
         try forgottenPause(c)
+        diskHysteresis(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -217,5 +218,59 @@ extension SelfTest {
         c.expect(StillPaused.notice(nil).title, "Meetfacts — Still paused on a meeting", "still paused: or says a meeting")
         c.expect(StillPaused.notificationCategory.actions.map(\.title), ["Resume", "Stop and Record This"],
                  "still paused: with Resume, and Stop and Record This")
+    }
+
+    /// P2-5: free space around 2 GB raised and cleared the warning all day.
+    private func diskHysteresis(_ c: Checks) {
+        print("\nR9 data: disk space")
+        c.expect([1.95e9, 2.05e9].map { AppController.lowDisk(Int($0), showing: false) }, [true, false],
+                 "disk: raised under 2 GB")
+        c.expect([2.95e9, 3.05e9].map { AppController.lowDisk(Int($0), showing: true) }, [true, false],
+                 "disk: cleared only over 3 GB")
+        let banners = MainActor.assumeIsolated { Self.diskBanners() }
+        c.expect(banners[0], 1, "disk: 1.95 and 2.05 GB in turn for a day of checks, one banner")
+        c.expect([banners[1], banners[2]], [1, 1], "disk: idle, the menu row and no banner")
+        c.expect(banners[3], 2, "disk: a recording starting brings the banner")
+        c.expect(MainActor.assumeIsolated {
+            AppController.holdsAlert("doctor.microphone", onboarding: false, undecided: false, idle: true)
+        }, false, "disk: idle holds back nothing else")
+
+        print("\nR9 data: the microphone off on purpose")
+        let denied = AppController.problemID(Check(name: "microphone", status: .fail("denied"), remediation: nil))
+        c.expect([denied, "\(Health.severity(of: denied))"], ["doctor.microphone.off", "warning"],
+                 "mic off: switched off in Privacy & Security, a row that warns, not the filled badge")
+        let broken = AppController.problemID(Check(name: "microphone", status: .fail("unknown state"), remediation: nil))
+        c.expect([broken, "\(Health.severity(of: broken))"], ["doctor.microphone", "critical"],
+                 "mic off: anything else wrong with it still fills the badge")
+    }
+
+    /// "Only … left" banners after a day of flapping; banners and rows while
+    /// idle; banners once a recording starts.
+    @MainActor
+    private static func diskBanners() -> [Int] {
+        var idle = false, posts = 0, clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let health = Health(
+            deferring: { AppController.holdsAlert($0, onboarding: false, undecided: false, idle: idle) }, now: { clock }
+        ) { if !$0.title.contains("enough") { posts += 1 } }
+        func check(_ free: Double) {
+            if AppController.lowDisk(Int(free), showing: health.problems.contains { $0.id == "disk.space" }) {
+                health.report("disk.space", "Only a little disk space left")
+            } else {
+                health.clear("disk.space", resolved: "There’s enough disk space again")
+            }
+        }
+        for i in 0..<320 {
+            check(i.isMultiple(of: 2) ? 1.95e9 : 2.05e9)
+            clock.addTimeInterval(90)
+        }
+        let flapped = posts
+        check(3.5e9)
+        clock.addTimeInterval(3600)
+        idle = true
+        check(1.5e9)
+        let quiet = [posts, health.problems.count]
+        idle = false
+        health.releaseDeferred()
+        return [flapped] + quiet + [posts]
     }
 }

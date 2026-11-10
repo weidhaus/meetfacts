@@ -619,6 +619,8 @@ final class AppController {
     private var longRecordingNoted = false
     /// Said once per pause (`longPause`).
     private var longPauseNoted = false
+    /// "Microphone is off" was said this run, and it is still off (`startSession`).
+    private var micOffNoted = false
     /// The Transcribe drop folder, while `voice_notes.enabled` is on.
     private var voiceNotes: VoiceNoteWatcher?
     /// What the menu, the heartbeat and notifications call the recording
@@ -902,10 +904,16 @@ final class AppController {
     /// Whether problem `id` waits to alert: while notification permission is
     /// undecided (`Notifications.undecidedLimit` caps that), and while the
     /// welcome window is up, unless it is a recording's own problem, which is
-    /// news now whatever window is open.
-    static func holdsAlert(_ id: String, onboarding: Bool, undecided: Bool) -> Bool {
-        undecided || (onboarding && !id.hasPrefix("rec."))
+    /// news now whatever window is open. A disk getting full waits while
+    /// nothing records: the menu shows it, and the banner is for when a
+    /// recording may not fit — on a Mac that is always nearly full, it was
+    /// every day.
+    static func holdsAlert(_ id: String, onboarding: Bool, undecided: Bool, idle: Bool = idle) -> Bool {
+        undecided || (onboarding && !id.hasPrefix("rec.")) || (idle && id == "disk.space")
     }
+
+    /// Nothing records, starts or is paused (`libraryRecording` keeps it).
+    private(set) static var idle = true
 
     /// What the app is doing with session folder `dir` (`SessionActivity`):
     /// recording wins, then whatever the transcription queue said, then
@@ -1057,7 +1065,12 @@ final class AppController {
     private func refreshProblem() {
         checkedAt = Date()
         for check in DoctorReport.run(recordingsRoot: root) {
-            let id = "doctor.\(check.name)"
+            let id = Self.problemID(check)
+            if check.name == "microphone" {
+                let off = id.hasSuffix(".off")
+                health.clear(off ? "doctor.microphone" : "doctor.microphone.off",
+                             resolved: off ? nil : Self.sentence(check.name, nil).text)
+            }
             switch check.status {
             case .fail(let detail):
                 let said = Self.sentence(check.name, detail, root: root)
@@ -1089,7 +1102,7 @@ final class AppController {
             freeSpace = (bytes.map { Int($0) }, root, now)
         }
         let free = freeSpace?.bytes
-        if let free, free < Self.lowDiskBytes {
+        if let free, Self.lowDisk(free, showing: health.problems.contains { $0.id == "disk.space" }) {
             let gb = String(format: "%.1f", Double(free) / 1e9)
             health.report(
                 "disk.space", "Only \(gb) GB of disk space left", detail: "A long recording may not fit.",
@@ -1099,8 +1112,26 @@ final class AppController {
         }
     }
 
-    /// Under this much free space, the menu says a long recording may not fit.
+    /// The problem a startup check raises. Switched off in Privacy &
+    /// Security, the microphone is a choice: a row that warns
+    /// (`doctor.microphone.off`), not the filled badge, which stayed for
+    /// weeks for someone who records only the other side on purpose. Pure.
+    nonisolated static func problemID(_ check: Check) -> String {
+        if check.name == "microphone", case .fail("denied") = check.status { return "doctor.microphone.off" }
+        return "doctor.\(check.name)"
+    }
+
+    /// Under this much free space, the menu says a long recording may not
+    /// fit, and says so until there is `enoughDiskBytes` again: cleared at
+    /// the same 2 GB, free space going 1.95, 2.05, 1.95 gave 320 banners in
+    /// a day.
     nonisolated static let lowDiskBytes = 2_000_000_000
+    nonisolated static let enoughDiskBytes = 3_000_000_000
+
+    /// Whether `free` bytes is low, `showing` the warning already. Pure.
+    nonisolated static func lowDisk(_ free: Int, showing: Bool) -> Bool {
+        free < (showing ? enoughDiskBytes : lowDiskBytes)
+    }
 
     /// Whether to ask the volume for its free space again: every five
     /// minutes, but at every check (30 s) once within twice `lowDiskBytes`
@@ -1237,6 +1268,7 @@ final class AppController {
     /// The library's empty state offers Start Recording; it greys out for a
     /// start in flight, and with it, the second press that would stop it.
     private func libraryRecording() {
+        Self.idle = phase == .idle
         SessionsWindowController.shared.model.recording = phase.busy
         SessionsWindowController.shared.model.paused = phase == .paused
     }
@@ -1308,10 +1340,17 @@ final class AppController {
         menuBar.updateStarting(true)
         Task { @MainActor [weak self] in
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
+            // Said at the first start of a run with it off, not at every one:
+            // switched off on purpose, it was every meeting. The menu keeps
+            // the row.
+            let say = !granted && self?.micOffNoted == false
+            self?.micOffNoted = !granted
             if !granted {
                 // Still recorded: the other side is worth keeping on its own.
                 FileHandle.standardError.write(Data(
                     "microphone access is off — recording system audio only\n".utf8))
+            }
+            if say {
                 notifyUser(
                     title: "Meetfacts — Microphone is off",
                     body: "Only the other side will be recorded. Allow Meetfacts under Privacy & Security › Microphone.",
