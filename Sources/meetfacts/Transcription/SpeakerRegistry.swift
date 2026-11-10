@@ -193,10 +193,11 @@ struct SpeakerRegistry {
     /// `threshold` of each other too: that is one voice the diarizer split
     /// in two, and both halves are named.
     ///
-    /// A runner-up within `threshold` of the best profile is no rival to it:
-    /// that is one voice under two names — a name corrected in a session
-    /// learns the new one beside the old — and the margin left it unnamed
-    /// in every meeting after. The newer name, learned last, takes a tie.
+    /// A runner-up with the best profile's own voice print (`same`) is no
+    /// rival to it: that is one voice under two names, as a name corrected
+    /// before round 10 left it, and the margin left it unnamed in every
+    /// meeting after. The newer name, learned last, takes a tie. Two people
+    /// who only sound alike are still two rivals.
     func assign(_ voices: [String: [Float]]) -> [String: String] {
         var best: [String: (name: String, score: Float)] = [:]
         for (id, embedding) in voices {
@@ -204,7 +205,7 @@ struct SpeakerRegistry {
                 .map { (at: $0.offset, profile: $0.element, score: Self.cosine($0.element.embedding, embedding)) }
                 .sorted { ($0.score, $0.at) > ($1.score, $1.at) }
             guard let top = scores.first, top.score > Self.threshold else { continue }
-            let rival = scores.dropFirst().first { Self.cosine($0.profile.embedding, top.profile.embedding) <= Self.threshold }
+            let rival = scores.dropFirst().first { Self.cosine($0.profile.embedding, top.profile.embedding) < Self.same }
             guard top.score - (rival?.score ?? -1) >= Self.margin else { continue }
             best[id] = (top.profile.name, top.score)
         }

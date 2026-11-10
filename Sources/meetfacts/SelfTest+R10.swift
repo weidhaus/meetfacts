@@ -53,20 +53,47 @@ extension SelfTest {
     }
 
     /// #3: a name corrected in a session left two profiles of one voice,
-    /// which the margin took for two people as close, naming nobody.
+    /// which the margin took for two people as close, naming nobody. A
+    /// mistyped name's own voice print is renamed now; a name wrongly given
+    /// to someone else's voice keeps its profile, and the margin still holds
+    /// between two people who only sound alike (R9's own case, in r9Data).
     private func correctedName(_ c: Checks) throws {
         try r10Scratch("corrected") { dir in
-            let restore = Self.setEnv("MEETFACTS_SPEAKERS", dir.appendingPathComponent("speakers-registry.json").path)
+            let registryFile = dir.appendingPathComponent("speakers-registry.json")
+            let restore = Self.setEnv("MEETFACTS_SPEAKERS", registryFile.path)
             defer { restore() }
+            typealias P = SpeakerRegistry.Profile
+            /// A session whose one remote voice is labelled `label`.
+            func session(_ label: String, _ voice: [Float]) throws {
+                try Data(#"{"engine":"parakeet","model":"v3","created_at":"2026-11-10T10:00:00Z","segments":[{"speaker":"\#(label)","start_ms":0,"end_ms":900,"text":"Hi."}]}"#.utf8)
+                    .write(to: dir.appendingPathComponent("transcript.json"))
+                try SessionSpeakers(speakers: [.init(label: label, embedding: voice)]).write(to: dir)
+            }
             let grace: [Float] = [0.2, 0.9, 0.4]
-            try Data(#"{"engine":"parakeet","model":"v3","created_at":"2026-11-10T10:00:00Z","segments":[{"speaker":"them","start_ms":0,"end_ms":900,"text":"Hi."}]}"#.utf8)
-                .write(to: dir.appendingPathComponent("transcript.json"))
-            try SessionSpeakers(speakers: [.init(label: "them", embedding: grace)]).write(to: dir)
+            try session("them", grace)
             try SpeakerNaming.rename("them", to: "Gracie", in: dir)
             try SpeakerNaming.rename("Gracie", to: "Grace", in: dir)
-            let registry = SpeakerRegistry()
-            c.expect(registry.assign(["s1": [0.25, 0.85, 0.45]]), ["s1": "Grace"],
-                     "naming: Gracie corrected to Grace, the next meeting names Grace")
+            var registry = SpeakerRegistry()
+            c.expect(registry.profiles.map(\.name), ["Grace"], "naming: Gracie corrected to Grace renames her profile")
+            c.expect([registry.assign(["s1": grace]), registry.assign(["s1": [0.25, 0.85, 0.45]])], [["s1": "Grace"], ["s1": "Grace"]],
+                     "naming: and names Grace, for this meeting's voice and the next meeting's")
+
+            // As 1.2.20 left a correction: two names on one voice print.
+            try JSONEncoder().encode([P(name: "Gracie", embedding: grace), P(name: "Grace", embedding: grace)]).write(to: registryFile)
+            c.expect(SpeakerRegistry().assign(["s1": [0.25, 0.85, 0.45]]), ["s1": "Grace"],
+                     "naming: a registry with Gracie and Grace on one voice print names Grace")
+
+            // Ann's name given to Bea's voice by a meeting, and put right.
+            let ann: [Float] = [1, 0, 0], bea: [Float] = [0.9, 0.43589, 0]
+            try JSONEncoder().encode([P(name: "Ann", embedding: ann)]).write(to: registryFile)
+            try session("Ann", bea)
+            try SpeakerNaming.rename("Ann", to: "Bea", in: dir)
+            registry = SpeakerRegistry()
+            // A voice at 0.951 to Ann and 0.947 to Bea.
+            let y: Float = (0.947 - 0.9 * 0.951) / 0.43589
+            let between: [Float] = [0.951, y, (1 - 0.951 * 0.951 - y * y).squareRoot()]
+            c.expect([registry.profiles.map(\.name), registry.assign(["s1": between]).values.sorted()], [["Ann", "Bea"], []],
+                     "naming: Ann wrongly given and corrected to Bea keeps Ann's profile, and a voice between them is nobody's")
         }
     }
 

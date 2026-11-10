@@ -59,11 +59,21 @@ enum SpeakerNaming {
         // for a rename that then fails leaves a profile behind that no
         // transcript backs up. Every voice by that label: both halves of one
         // the diarizer split in two carry its name (`SpeakerRegistry.assign`).
+        // A name's own voice print, renamed: the name was mistyped, and a
+        // second profile beside it left two names on one voice. Any other
+        // voice under that name is someone it was wrongly given to, whose
+        // profile stays theirs.
         var learned = false
         if var speakers = SessionSpeakers.read(from: dir) {
             var registry = SpeakerRegistry()
             for index in speakers.speakers.indices where speakers.speakers[index].label.lowercased() == wanted.lowercased() {
-                try registry.learn(name: name, embedding: speakers.speakers[index].embedding)
+                let voice = speakers.speakers[index].embedding
+                if let mistyped = registry.profiles.first(where: { $0.name.lowercased() == wanted.lowercased() }),
+                   SpeakerRegistry.cosine(mistyped.embedding, voice) >= SpeakerRegistry.same {
+                    try registry.rename(mistyped.name, to: name)
+                } else {
+                    try registry.learn(name: name, embedding: voice)
+                }
                 speakers.speakers[index].label = name
                 learned = true
             }
