@@ -50,7 +50,10 @@ struct BrandMark: Sendable {
         switch state {
         case .idle: BrandMark(axis: 9, half: 5.75, foot: 4.15, apex: 13.9, vertex: 8, stem: 1.5, diagonal: 1.5, dot: 3.2, gap: 0.45)
         case .recording: BrandMark(axis: 9, half: 6.25, foot: 4.5, apex: 13.6, vertex: 7.8, stem: 2.5, diagonal: 2.5, dot: 4.6, gap: 1)
-        case .paused: BrandMark(axis: 9, half: 6.25, foot: 4.5, apex: 13.6, vertex: 7.8, stem: 2.5, diagonal: 2.5, dot: 4.6, gap: 1, bars: true)
+        // The recording's cuts (dot / 2 + gap is the same 3.3), and the
+        // whole circle up to them for the pause sign, which is bigger than
+        // the dot it replaces.
+        case .paused: BrandMark(axis: 9, half: 6.25, foot: 4.5, apex: 13.6, vertex: 7.8, stem: 2.5, diagonal: 2.5, dot: 6.6, gap: 0, bars: true)
         case .transcribing: BrandMark(axis: 9, half: 5.75, foot: 4.15, apex: 13.9, vertex: 7.8, stem: 1.5, diagonal: 1.5, dot: 5, gap: 0.8, ring: 1.2)
         }
     }
@@ -65,9 +68,10 @@ struct BrandMark: Sendable {
     /// a badge is looked for, in the room the M leaves there and inside the
     /// box. `badgeClear` is cut out of the M round it, which only nicks the
     /// apex, so the shoulder stays and it still reads as an M, not an "Mi".
-    static let badgeCentre = CGPoint(x: 16.05, y: 16.05)
-    static let badgeSize: CGFloat = 3.8
-    static let badgeWall: CGFloat = 1.1
+    /// On whole points, with a 1 pt wall, so the ring is whole pixels at 1x.
+    static let badgeCentre = CGPoint(x: 16, y: 16)
+    static let badgeSize: CGFloat = 4
+    static let badgeWall: CGFloat = 1
     static let badgeClear: CGFloat = 0.75
 
     /// The badge alone: a disc, or a ring of `badgeWall`.
@@ -119,16 +123,17 @@ struct BrandMark: Sendable {
     }
 
     /// The dot on V, the ring while transcribing, or the pause sign: two
-    /// round-ended bars, as the M's ends are round, as tall as fits inside
-    /// the dot's circle, so they keep its clearance from the cuts.
+    /// 1 pt bars, 4 pt tall and 2 pt apart, on whole points either side of
+    /// the axis, so they are whole pixels at 1x as well as 2x — bars 1.5 pt
+    /// wide came out as two grey specks at 1x. They sit a little below V,
+    /// where the M is open, inside the dot's circle and so clear of the cuts.
     var dotPath: CGPath {
         let v = CGPoint(x: axis, y: vertex)
         if bars {
-            let r = dot * 0.16, centre = dot * 0.09 + r, reach = dot / 2 - r - 0.05
-            let half = (reach * reach - centre * centre).squareRoot()
-            let bars = [-centre, centre].map { x -> CGPath in
-                let top = CGPoint(x: v.x + x, y: v.y + half), bottom = CGPoint(x: v.x + x, y: v.y - half)
-                return Self.line(bottom, top, 2 * r).union(Self.disc(top, 2 * r)).union(Self.disc(bottom, 2 * r))
+            let top = vertex.rounded(.down) + 2
+            let bars = [-2.0, 1.0].map { x -> CGPath in
+                let bar = CGRect(x: axis + x, y: top - 4, width: 1, height: 4)
+                return CGPath(roundedRect: bar, cornerWidth: 0.5, cornerHeight: 0.5, transform: nil)
             }
             return bars[0].union(bars[1])
         }
