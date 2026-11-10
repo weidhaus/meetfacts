@@ -104,6 +104,7 @@ struct Run: ParsableCommand {
         // login would start nothing, or an old copy.
         LoginItem.repairIfStale()
         Task.detached(priority: .utility) { LocalModelStore.standard.sweepLeftovers() }
+        if let logs = try? LoginItem.logPaths() { [logs.out, logs.err].forEach { LoginItem.trimLog(at: $0) } }
 
         // Report and carry on — this comment used to say "not fatal" directly
         // above a `throw`. meetfacts is LSUIElement, so exiting here means no

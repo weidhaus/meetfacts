@@ -115,6 +115,36 @@ enum LoginItem {
         )
     }
 
+    /// The LaunchAgent's logs are cut back at launch once past `logLimit`,
+    /// to their last `logKept`: nothing rotated them. About 0.3 MB a year,
+    /// so this is for a run that goes wrong and logs in a loop.
+    static let logLimit: UInt64 = 5 << 20
+    static let logKept: UInt64 = 1 << 20
+
+    /// Cut the log at `path` to its last `logKept`, from a line's start,
+    /// once it is past `logLimit`. In place: launchd holds it open for
+    /// appending, and a file renamed over it would be written to no more.
+    /// True when it cut it, which the log then says.
+    @discardableResult
+    static func trimLog(at path: String, limit: UInt64 = logLimit, kept: UInt64 = logKept) -> Bool {
+        guard let handle = FileHandle(forUpdatingAtPath: path) else { return false }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd(), size > limit else { return false }
+        do {
+            try handle.seek(toOffset: size - kept)
+            var tail = try handle.readToEnd() ?? Data()
+            // ponytail: a line logged between this read and the cut is lost.
+            if let newline = tail.firstIndex(of: 0x0A) { tail = tail[tail.index(after: newline)...] }
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: tail)
+        } catch {
+            return false
+        }
+        FileHandle.standardError.write(Data(
+            "cut \((path as NSString).lastPathComponent) from \(size >> 20) MB to its last \(kept >> 20) MB\n".utf8))
+        return true
+    }
+
     static func write(executable: String) throws {
         let logs = try logPaths()
         let url = plistURL

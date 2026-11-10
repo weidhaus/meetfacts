@@ -15,6 +15,7 @@ extension SelfTest {
         try failedTranscriptions(c)
         try modelLeftovers(c)
         try transcriptRoundTrip(c)
+        try loggedWrites(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -395,6 +396,64 @@ extension SelfTest {
                      ["Bob", "0.93", "Ann", "1", "4"], "round trip: a speaker renamed, pauses, mic and the rest kept")
             c.expect(SessionStore.transcript(in: dir)?.segments.map(\.others.isEmpty), [true, true],
                      "round trip: a read only to show it skips the segments' extras")
+        }
+    }
+
+    /// What `body` writes to stderr, which is the LaunchAgent's log.
+    private func r9Logged(_ body: () throws -> Void) rethrows -> String {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-r9-stderr-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: file) }
+        fflush(stderr)
+        let saved = dup(2), log = open(file.path, O_WRONLY | O_APPEND)
+        dup2(log, 2)
+        close(log)
+        defer {
+            fflush(stderr)
+            dup2(saved, 2)
+            close(saved)
+        }
+        try body()
+        return (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+    }
+
+    /// P3-21/23: writes on the app's own schedule said nothing, and the logs
+    /// were never cut back.
+    private func loggedWrites(_ c: Checks) throws {
+        print("\nR9 data: writes the app makes by itself, and its logs")
+        try r9Scratch("writes") { home in
+            let fm = FileManager.default
+            let session = home.appendingPathComponent("2026.11.07-1000", isDirectory: true)
+            try fm.createDirectory(at: session, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+            let tightened = r9Logged { SessionStore.tighten(session) }
+            c.expect([tightened.contains("made 2026.11.07-1000 owner-only"), r9Logged { SessionStore.tighten(session) }.isEmpty],
+                     [true, true], "logged: a session folder made owner-only, once")
+            let licence = home.appendingPathComponent(Uninstall.leftovers[0])
+            try fm.createDirectory(at: licence.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: licence)
+            let removed = r9Logged { Uninstall.removeLeftovers(home: home) }
+            c.expect([removed.contains("removed Library/Application Support/Meetfacts/licence.txt"),
+                      r9Logged { Uninstall.removeLeftovers(home: home) }.isEmpty], [true, true],
+                     "logged: the old licence file removed, once")
+            let config = home.appendingPathComponent("config.json")
+            try Data(#"{"alerts_ntfy_url":"https://example.invalid","auto_stop":true}"#.utf8).write(to: config)
+            let restore = Self.setEnv("MEETFACTS_CONFIG", config.path)
+            defer { restore() }
+            let dropped = r9Logged { Config.dropRetiredKeys() }
+            c.expect([dropped.contains("removed the old ntfy settings"), Config.load()?["auto_stop"] as? Bool == true],
+                     [true, true], "logged: retired settings removed, the rest kept")
+
+            let log = home.appendingPathComponent("meetfacts.err.log")
+            let line = Data(String(repeating: "x", count: 99).utf8) + Data([0x0A])
+            var big = Data()
+            for _ in 0..<60_000 { big.append(line) }
+            big.append(Data("the last line\n".utf8))
+            try big.write(to: log)
+            c.expect(LoginItem.trimLog(at: log.path, limit: 5_000_000, kept: 1_000_000), true, "logs: past 5 MB, cut")
+            let kept = try Data(contentsOf: log)
+            c.expect([kept.count <= 1_000_000, kept.first == 0x78, String(decoding: kept.suffix(14), as: UTF8.self) == "the last line\n"],
+                     [true, true, true], "logs: to the last 1 MB, from a line's start, its end as it was")
+            c.expect(LoginItem.trimLog(at: log.path, limit: 5_000_000, kept: 1_000_000), false, "logs: under 5 MB, left alone")
         }
     }
 }

@@ -227,7 +227,9 @@ enum Uninstall {
     static let leftovers = ["Library/Application Support/Meetfacts/licence.txt"]
 
     static func removeLeftovers(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
-        for path in leftovers { try? FileManager.default.removeItem(at: home.appendingPathComponent(path)) }
+        for path in leftovers where (try? FileManager.default.removeItem(at: home.appendingPathComponent(path))) != nil {
+            FileHandle.standardError.write(Data("removed \(path), which nothing reads any more\n".utf8))
+        }
     }
 
     // MARK: - Paths

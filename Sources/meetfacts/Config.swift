@@ -300,6 +300,7 @@ enum Config {
         guard let object = try? settings(), retiredKeys.contains(where: { object[$0] != nil }) else { return }
         do {
             try remove(retiredKeys)
+            FileHandle.standardError.write(Data("removed the old ntfy settings from \(path.path)\n".utf8))
         } catch {
             FileHandle.standardError.write(Data("could not remove the old ntfy settings from \(path.path): \(error)\n".utf8))
         }
