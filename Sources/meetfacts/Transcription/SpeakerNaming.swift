@@ -71,6 +71,8 @@ enum SpeakerNaming {
         }
 
         let old = relabel(&transcript, from: wanted, to: name)
+        // Your own track, under its new name: still yours.
+        if old.lowercased() == (transcript.mic ?? "me").lowercased() { transcript.mic = name }
         try transcript.write(to: dir)
         return Renamed(previous: old, voiceLearned: learned)
     }

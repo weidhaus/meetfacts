@@ -21,6 +21,7 @@ struct ModelList: View {
     @State private var host = OMLXEngine(model: "").host
     @State private var insecureOptIn = Config.omlxInsecureOptIn()
     @State private var showingServer = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     /// oMLX's own admin panel, wherever the server actually is.
     private var dashboard: URL { host.appending(path: "/admin") }
@@ -50,7 +51,8 @@ struct ModelList: View {
                     }
                 }
             }
-            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
+            .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
+            .raisedCardEdge(contrast)
 
             serverSettings
 

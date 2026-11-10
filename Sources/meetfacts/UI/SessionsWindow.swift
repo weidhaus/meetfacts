@@ -70,6 +70,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         didSet { pauseItem.isHidden = onSetPaused == nil }
     }
     var phase: (() -> AppController.Phase)?
+    /// A Stop pressed while a resume opens the devices, waiting for them
+    /// (`AppController.stopSession`). Set by the daemon; nil, nothing waits.
+    var isStopping: (() -> Bool)?
 
     /// `model` for the selftest, one that never reads the licence.
     init(model: SessionsModel = SessionsModel()) {
@@ -535,14 +538,15 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
     private func validateSessionItem(_ item: NSMenuItem, session: Session?, inLibrary: Bool) -> Bool {
         switch item.action {
         case #selector(toggleRecording):
+            let shown = Self.recordingItems(phase?() ?? .idle, stopping: isStopping?() == true).record
             item.isHidden = onToggleRecording == nil
-            item.title = isRecording?() == true ? "Stop Recording" : "Start Recording"
-            return onToggleRecording != nil
+            item.title = shown.title
+            return onToggleRecording != nil && shown.enabled
         case #selector(togglePause):
-            let phase = phase?() ?? .idle
+            let shown = Self.recordingItems(phase?() ?? .idle, stopping: isStopping?() == true).pause
             item.isHidden = onSetPaused == nil
-            item.title = MenuBarController.pauseTitle(paused: phase == .paused || phase == .resuming)
-            return phase == .recording || phase == .paused
+            item.title = shown.title
+            return shown.enabled
         case #selector(showActionItems), #selector(showSpeakers): return inLibrary
         case #selector(transcriptionCommand):
             let command = session.flatMap { model.transcriptionCommand?.for($0) }
@@ -559,6 +563,33 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
             return !menu.locked
         default: return true
         }
+    }
+}
+
+extension SessionsWindowController {
+    struct MenuItemState: Equatable {
+        let title: String
+        let enabled: Bool
+    }
+
+    /// Controls › Start/Stop Recording and Pause/Resume Recording, saying
+    /// what the status menu says. While a resume opens the devices, Resume
+    /// is "Resuming…" and greyed out there and here; a Stop pressed then
+    /// waits for them, as "Stopping…". During a start this already says
+    /// Stop Recording: the press is kept until the recording runs
+    /// (`AppController.toggling`).
+    nonisolated static func recordingItems(
+        _ phase: AppController.Phase, stopping: Bool
+    ) -> (record: MenuItemState, pause: MenuItemState) {
+        let record = stopping
+            ? MenuItemState(title: "Stopping…", enabled: false)
+            : MenuItemState(title: phase.busy ? "Stop Recording" : "Start Recording", enabled: true)
+        let pause = phase == .resuming
+            ? MenuItemState(title: "Resuming…", enabled: false)
+            : MenuItemState(
+                title: MenuBarController.pauseTitle(paused: phase == .paused),
+                enabled: phase.acts(pausing: phase != .paused))
+        return (record, pause)
     }
 }
 
@@ -654,7 +685,16 @@ final class SessionsModel {
     }
     /// A set, not one id: the list supports shift- and command-click so a
     /// run of old sessions can be cleared in one go.
-    var selection: Set<Session.ID> = []
+    ///
+    /// The player follows it here, before any view sees the change: opened
+    /// from the pane's own task, the new page drew a frame with the last
+    /// session's times, then slid when its bar came or went.
+    var selection: Set<Session.ID> = [] {
+        didSet {
+            guard selection != oldValue else { return }
+            if let selected { player.open(selected.dir) } else { player.stop() }
+        }
+    }
     var query = ""
     var hits: [Session.ID: Int] = [:] { didSet { libraryInputs &+= 1 } }
     /// The sidebar's order, remembered between launches.
@@ -1308,9 +1348,13 @@ private struct DetailColumn: View {
         ZStack {
             content
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // One page colour behind every state of the column, up under the
+        // toolbar: the empty, loading and several-selected states sat on
+        // the window's own grey, and the page changed hue on selection.
+        .background(Studio.surface)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .animation(Motion.crossfade, value: selected?.id)
-        // Nothing selected, or several: nothing to play.
-        .onChange(of: selected?.id) { if selected == nil { model.player.stop() } }
         // The title is in the content header, once. The toolbar does not
         // repeat it; the window keeps it as its accessible name and in the
         // Window menu through the navigation title.
@@ -1336,7 +1380,7 @@ private struct DetailColumn: View {
             // Not "nothing selected" — several are, and saying otherwise
             // reads as though the click failed.
             Empty(
-                title: "\(model.selection.count) Sessions Selected", symbol: "checklist",
+                title: "\(model.selection.count) Sessions Selected", symbol: "rectangle.stack",
                 message: "Choose one to read it, or move them all to the Trash."
             ) {
                 Button("Move \(model.selection.count) Sessions to Trash…", role: .destructive) {
@@ -1370,11 +1414,14 @@ private struct DetailColumn: View {
     private var emptyLibrary: some View {
         if SessionsWindowController.shared.onToggleRecording != nil {
             Empty(
-                title: "No Recordings", symbol: "waveform",
+                title: "No Recordings", symbol: "record.circle",
                 message: "Start one here, or from the M in the menu bar."
             ) {
-                Button(model.paused ? "Recording Paused" : model.recording ? "Starting…" : "Start Recording") {
+                Button {
                     try? RecordingIntents.press(start: true)
+                } label: {
+                    Text(model.paused ? "Recording Paused" : model.recording ? "Starting…" : "Start Recording")
+                        .onAccentLabel()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.recording)
@@ -1382,7 +1429,7 @@ private struct DetailColumn: View {
             }
         } else {
             Empty(
-                title: "No Recordings", symbol: "waveform",
+                title: "No Recordings", symbol: "record.circle",
                 message: "Start one from the M in the menu bar.")
         }
     }
@@ -1512,7 +1559,7 @@ struct LibrarySidebar: View {
                     text: Binding(get: { model.query }, set: { model.query = $0 }),
                     prompt: "Search all transcripts",
                     focusRequests: model.searchFocusRequests)
-                    .padding(.horizontal, Studio.Space.m)
+                    .padding(.horizontal, Studio.Space.l)
             }
             .padding(.bottom, Studio.Space.s)
             // The list scrolls on under both bars: without a ground of their
@@ -1550,7 +1597,9 @@ struct LibrarySidebar: View {
                 .kerning(-0.3)
                 .foregroundStyle(Studio.textPrimary)
         }
-        .padding(.horizontal, Studio.Space.m)
+        // The sidebar's one leading edge, 16 pt: the lockup, search, the
+        // month headers, the rows and the footer's first glyph.
+        .padding(.horizontal, Studio.Space.l)
         .padding(.top, Studio.Space.s)
         .padding(.bottom, Studio.Space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1566,7 +1615,7 @@ struct LibrarySidebar: View {
     /// The line about storage is deliberately not a claim about encryption,
     /// certification, or the network.
     private var libraryFooter: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: Studio.Space.s) {
             Menu {
                 Picker("Sort", selection: sort) {
                     ForEach(SessionSort.allCases) { order in
@@ -1602,6 +1651,8 @@ struct LibrarySidebar: View {
                 .foregroundStyle(Studio.textSecondary)
         }
         .foregroundStyle(Studio.textSecondary)
+        // 12, not 16: a borderless control draws its glyph 4 pt inside its
+        // frame, which puts the first one on the sidebar's 16 pt edge.
         .padding(.horizontal, Studio.Space.m)
         .padding(.vertical, Studio.Space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1664,6 +1715,9 @@ struct LibrarySidebar: View {
                         .font(.system(size: 11, weight: .medium))
                         .tracking(0.6)
                         .foregroundStyle(Studio.textSecondary)
+                        // The list sets headers 2 pt left of its rows; this
+                        // puts them on the sidebar's one 16 pt edge.
+                        .padding(.leading, 2)
                 }
             }
         }
@@ -1790,6 +1844,8 @@ private struct SessionRow: View {
 
     /// Recording keeps its own red, and a failure the error ink, each with
     /// the word beside it: a state that is only a colour is not a state.
+    /// The dot is the recording red every surface shares; the word beside
+    /// it is the recording ink, which reads as text.
     private var status: AnyShapeStyle {
         guard !inverted else { return secondary }
         if activity == .recording { return AnyShapeStyle(Studio.recordingInk) }
@@ -1799,27 +1855,36 @@ private struct SessionRow: View {
 
     /// The state as a shape beside its word (spec §4, §8): the recording
     /// dot, an honest spinner only while the app is working on it, an
-    /// hourglass in the queue, and the mark's symbol once it is idle.
+    /// hourglass in the queue, and the mark's symbol once it is idle. All in
+    /// one 12 pt slot and one symbol size, so every subtitle with a state
+    /// starts at the same place.
     @ViewBuilder
     private var statusShape: some View {
         switch activity {
         case .recording where model.paused:
-            Image(systemName: "pause.fill").font(.system(size: 8)).foregroundStyle(status)
-                .accessibilityHidden(true)
+            statusSymbol("pause.fill")
         case .recording:
-            Circle().fill(status).frame(width: 6, height: 6)
+            Circle().fill(inverted ? secondary : AnyShapeStyle(Studio.recordingDot)).frame(width: 7, height: 7)
+                .frame(width: Self.statusSlot, height: Self.statusSlot)
         case .transcribing, .summarizing:
-            ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10)
+            ProgressView().controlSize(.mini).scaleEffect(0.6)
+                .frame(width: Self.statusSlot, height: Self.statusSlot)
                 .accessibilityHidden(true)
         case .queued:
-            Image(systemName: "hourglass").font(.system(size: 10)).foregroundStyle(status)
-                .accessibilityHidden(true)
+            statusSymbol("hourglass")
         case .idle:
-            if let mark {
-                Image(systemName: mark.symbol).font(.system(size: 10)).foregroundStyle(status)
-                    .accessibilityHidden(true)
-            }
+            if let mark { statusSymbol(mark.symbol) }
         }
+    }
+
+    private static let statusSlot: CGFloat = 12
+
+    private func statusSymbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(status)
+            .frame(width: Self.statusSlot, height: Self.statusSlot)
+            .accessibilityHidden(true)
     }
 
     var body: some View {
@@ -1854,12 +1919,11 @@ private struct SessionRow: View {
             }
         }
         .padding(.vertical, Studio.Space.s)
-        .padding(.horizontal, Studio.Space.xs)
         .frame(minHeight: 52)
         // Increase Contrast: a selection that is more than a fill.
         .overlay {
             if contrast == .increased && isSelected {
-                RoundedRectangle(cornerRadius: 6).strokeBorder(primary, lineWidth: 2)
+                RoundedRectangle(cornerRadius: Studio.Radius.inline).strokeBorder(primary, lineWidth: 2)
                     .padding(-Studio.Space.xs)
             }
         }
@@ -1867,6 +1931,13 @@ private struct SessionRow: View {
 }
 
 // MARK: - Detail
+
+extension ReadingLayout {
+    /// The session's title over reading text of `size`: the window's own
+    /// size, or a fifth larger than the text once that is bigger. At 30 pt
+    /// the body outranked a 24 pt title.
+    func titleSize(reading size: CGFloat) -> CGFloat { max(titleSize, (size * 1.2).rounded()) }
+}
 
 private struct SessionDetail: View {
     let session: Session
@@ -1879,6 +1950,7 @@ private struct SessionDetail: View {
 
     @Environment(SessionsModel.self) private var model
     @Environment(\.readingLayout) private var layout
+    @Environment(\.readingSize) private var readingSize
     /// nil while the title is just a title. Non-nil is the text being typed.
     @State private var titleDraft: String?
     @FocusState private var titleFocused: Bool
@@ -1897,9 +1969,7 @@ private struct SessionDetail: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
         }
-        .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.horizontal, layout.padding)
+        .readingColumn()
         .padding(.top, layout.padding)
         .padding(.bottom, Studio.Space.m)
     }
@@ -1918,7 +1988,7 @@ private struct SessionDetail: View {
                 text: Binding(get: { titleDraft ?? "" }, set: { titleDraft = $0 })
             )
             .textFieldStyle(.plain)
-            .font(.system(size: layout.titleSize, weight: .semibold))
+            .font(.system(size: layout.titleSize(reading: readingSize), weight: .semibold))
             .foregroundStyle(Studio.textPrimary)
             .focused($titleFocused)
             .onSubmit(commitTitle)
@@ -1928,7 +1998,7 @@ private struct SessionDetail: View {
             .onExitCommand { titleDraft = nil }
         } else {
             Text(session.title)
-                .font(.system(size: layout.titleSize, weight: .semibold))
+                .font(.system(size: layout.titleSize(reading: readingSize), weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
                 .lineLimit(2)
                 .onTapGesture(perform: beginRename)
@@ -1961,7 +2031,7 @@ private struct SessionDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             documentHeader
-            PlayerBar(player: model.player)
+            PlayerBar(player: model.player, dir: session.dir)
             Rule()
             panes
         }
@@ -2136,21 +2206,16 @@ private struct TranscriptPane: View {
 
     var body: some View {
         Group {
-            if !blocks.isEmpty {
+            // Pauses and no words: the pause markers, and under them why
+            // there is nothing else (`column`).
+            if !blocks.isEmpty || !trailingPauses.isEmpty {
                 ScrollViewReader { proxy in
                     reading(proxy)
                 }
             } else if loaded && nothingSaid {
                 // Not "Not Transcribed Yet": it was, and transcribing it
                 // again would write the same empty file.
-                Empty(
-                    title: "Nothing Was Said", symbol: "speaker.slash",
-                    message: "Meetfacts transcribed this recording and found no speech in it, so "
-                        + "there is nothing to read or summarize. If people were talking, test the "
-                        + "microphone and system audio with Sound Check in the M menu."
-                ) {
-                    Button("Move to Trash…") { model.requestTrash([session]) }
-                }
+                nothingWasSaid
             } else if loaded {
                 NoTranscriptView(
                     session: session, reason: noTranscript, logTail: logTail,
@@ -2212,7 +2277,7 @@ private struct TranscriptPane: View {
             .focusEffectDisabled()
             .focused($surfaceFocused)
             .overlay {
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: Studio.Radius.inline)
                     .strokeBorder(Studio.controlBorder, lineWidth: 1)
                     .padding(2)
                     .opacity(surfaceFocused ? 1 : 0)
@@ -2277,12 +2342,15 @@ private struct TranscriptPane: View {
                 .id(block.id)
             }
             ForEach(trailingPauses, id: \.self) { PauseMarker(pause: $0) }
+            // Paused for all of it, and nothing about the microphone went
+            // wrong. Recorded for longer with no words, it needs the advice.
+            if blocks.isEmpty {
+                if session.pausedThroughout { pausedThroughout } else { nothingWasSaid.frame(maxWidth: .infinity) }
+            }
         }
         .scrollTargetLayout()
-        .padding(.horizontal, layout.padding)
+        .readingColumn()
         .padding(.vertical, layout.padding)
-        .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     /// The paragraph ⌘G last went to.
@@ -2307,7 +2375,7 @@ private struct TranscriptPane: View {
             // Above the transcript rather than behind a tab: naming a voice is
             // something you do while reading what they said.
             SpeakerBar(
-                session: session, speakers: speakerOrder, locked: editing != nil,
+                session: session, speakers: speakerOrder, slots: slots, locked: editing != nil,
                 naming: $naming, failure: speakerFailure,
                 onRename: rename, onMerge: askToMerge)
             if !matches.isEmpty {
@@ -2316,13 +2384,38 @@ private struct TranscriptPane: View {
         }
     }
 
+    private var nothingWasSaid: some View {
+        Empty(
+            title: "Nothing Was Said", symbol: "speaker.slash",
+            message: "Meetfacts transcribed this recording and found no speech in it, so "
+                + "there is nothing to read or summarize. If people were talking, test the "
+                + "microphone and system audio with Sound Check in the M menu."
+        ) {
+            Button("Move to Trash…") { model.requestTrash([session]) }
+        }
+    }
+
+    /// Under the pause markers of a recording with no words outside them.
+    private var pausedThroughout: some View {
+        VStack(spacing: Studio.Space.m) {
+            Text("Nothing was said outside the pauses, so there is nothing to read or summarize.")
+                .font(.system(size: 13))
+                .foregroundStyle(Studio.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Move to Trash…") { model.requestTrash([session]) }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, Studio.Space.s)
+    }
+
     private func load() {
         let transcript = SessionStore.transcript(in: session.dir)
         let pauses = transcript?.pauses ?? []
         blocks = SessionStore.blocks(from: transcript?.segments ?? [], pauses: pauses)
         trailingPauses = Array(pauses.dropFirst(blocks.map(\.pausesBefore.count).reduce(0, +)))
         speakerOrder = SessionStore.speakerOrder(in: blocks)
-        slots = SpeakerPalette.slots(for: speakerOrder)
+        slots = SpeakerPalette.slots(for: speakerOrder, mic: transcript?.mic)
         rotorLabels = blocks.map { "\($0.speaker), \(Format.clock($0.startMs))" }
         findMatches()
         nothingSaid = transcript != nil && blocks.isEmpty
@@ -2467,9 +2560,9 @@ private struct TranscriptPane: View {
                 .accessibilityLabel("Next match")
         }
         .buttonStyle(.accessoryBar)
-        .padding(.horizontal, 12)
+        .readingColumn()
         .padding(.vertical, 6)
-        .background(.bar)
+        .bandBackground()
     }
 
     private func step(_ delta: Int, _ proxy: ScrollViewProxy) {
@@ -2578,7 +2671,7 @@ struct NoTranscriptView: View {
                 title: "Not Transcribed", symbol: "text.alignleft",
                 message: "Transcription is switched off, so this recording is kept as audio only."
             ) {
-                Button("Turn On Transcription") { turnOn() }
+                Button { turnOn() } label: { Text("Turn On Transcription").onAccentLabel() }
                     .buttonStyle(.borderedProminent)
                 if let problem { problemLine(problem) }
             }
@@ -2588,7 +2681,7 @@ struct NoTranscriptView: View {
                 message: "The recording is kept. It is transcribed as soon as the speech models are "
                     + "installed."
             ) {
-                Button("Open Settings › Models") { model.openSettings(on: .models) }
+                Button { model.openSettings(on: .models) } label: { Text("Open Settings › Models").onAccentLabel() }
                     .buttonStyle(.borderedProminent)
             }
         case .failed:
@@ -2599,7 +2692,7 @@ struct NoTranscriptView: View {
                 message: "The recording is kept, but it is not waiting to be transcribed."
             ) {
                 if retry != nil {
-                    Button("Transcribe Now") { requeue() }
+                    Button { requeue() } label: { Text("Transcribe Now").onAccentLabel() }
                         .buttonStyle(.borderedProminent)
                 }
             }
@@ -2633,7 +2726,7 @@ struct NoTranscriptView: View {
         ) {
             HStack {
                 if retry != nil {
-                    Button("Retry") { requeue() }
+                    Button { requeue() } label: { Text("Retry").onAccentLabel() }
                         .buttonStyle(.borderedProminent)
                 }
                 Button("Show in Finder") {
@@ -2719,6 +2812,7 @@ struct FlowLayout: Layout {
 private struct SpeakerBar: View {
     let session: Session
     let speakers: [String]
+    let slots: [String: Int]
     /// A correction is open: renaming or merging would renumber the
     /// paragraphs under it, so the chips wait until it is saved or cancelled.
     var locked = false
@@ -2729,7 +2823,6 @@ private struct SpeakerBar: View {
 
     var body: some View {
         if !speakers.isEmpty {
-            let slots = SpeakerPalette.slots(for: speakers)
             FlowLayout(spacing: 8, lineSpacing: 6) {
                 ForEach(speakers, id: \.self) { speaker in
                     SpeakerChip(
@@ -2744,10 +2837,9 @@ private struct SpeakerBar: View {
                         onMerge: { onMerge(speaker, $0) })
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.bar)
+            .readingColumn()
+            .padding(.vertical, Studio.Space.s)
+            .bandBackground()
         }
     }
 }
@@ -2888,7 +2980,9 @@ private struct SpeakerChip: View {
 
             HStack {
                 Spacer()
-                Button("Save") { onRename(typed) }
+                // The default button wears the accent, so its label is the
+                // on-accent ink, as the prominent buttons' are.
+                Button { onRename(typed) } label: { Text("Save").onAccentLabel() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -2910,7 +3004,7 @@ struct PauseMarker: View {
             .font(.system(size: ReadingSize.scaled(12, at: readingSize)))
             .foregroundStyle(Studio.textSecondary)
             .frame(maxWidth: .infinity)
-            .accessibilityLabel("Recording paused for \(MenuAnnouncer.spoken(TimeInterval(pause.wall_seconds)))")
+            .accessibilityLabel(pause.spoken)
     }
 }
 
@@ -2943,11 +3037,16 @@ struct BlockView: View {
 
     private var clock: String { Format.clock(block.startMs) }
 
+    /// The timestamps' column and the space after it, at the standard
+    /// reading size: what the page's column (`readingColumn`) leaves room for.
+    static let gutter: CGFloat = 44 + Studio.Space.m
+
     var body: some View {
         // A shared gutter so timestamps align down the page and the text
         // forms one column, rather than every turn starting at its own
-        // indent.
-        HStack(alignment: .top, spacing: Studio.Space.m) {
+        // indent. The timestamp sits on the speaker's name, baseline to
+        // baseline, at every reading size.
+        HStack(alignment: .speakerName, spacing: Studio.Space.m) {
             Button(action: onSeek) {
                 Text(clock)
                     .font(.system(size: ReadingSize.scaled(11, at: readingSize)).monospacedDigit())
@@ -2957,7 +3056,6 @@ struct BlockView: View {
             }
             .buttonStyle(.plain)
             .focused(focus, equals: .timestamp(block.id))
-            .padding(.top, ReadingSize.scaled(3, at: readingSize))
             .help("Play from here")
             .accessibilityLabel("Play from \(clock)")
 
@@ -2997,10 +3095,10 @@ struct BlockView: View {
             // visible outline, so it is clear which of the highlighted
             // paragraphs is the one you just jumped to. With Increase
             // Contrast the surface is opaque and the outline heavier.
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: Studio.Radius.inline)
                 .fill(matchFill))
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: Studio.Radius.inline)
                 .stroke(Studio.accentInk, lineWidth: contrast == .increased ? 2.5 : 1.5)
                 .opacity(isCurrentMatch ? 1 : 0))
         .animation(Motion.spring(reduceMotion), value: isCurrentMatch)
@@ -3026,6 +3124,7 @@ struct BlockView: View {
             Text(block.speaker)
                 .font(.system(size: ReadingSize.scaled(13, at: readingSize), weight: .semibold))
                 .foregroundStyle(SpeakerPalette.ink(slot))
+                .alignmentGuide(.speakerName) { $0[.firstTextBaseline] }
             Spacer(minLength: 0)
             if isEditing {
                 Button("Cancel", action: onCancel)
@@ -3048,6 +3147,9 @@ struct BlockView: View {
                 .focused(focus, equals: .edit(block.id))
                 .disabled(!canEdit)
                 .opacity(canEdit && (hovering || focus.wrappedValue == .edit(block.id)) ? 1 : 0)
+                // Faded in and out rather than snapping: a fade is not
+                // movement, so Reduce Motion keeps it.
+                .animation(Motion.crossfade, value: hovering)
                 .help("Correct this paragraph (⌘E)")
                 .accessibilityLabel("Edit paragraph")
             }
@@ -3063,8 +3165,8 @@ struct BlockView: View {
                 .frame(minHeight: 72)
                 .scrollContentBackground(.hidden)
                 .padding(6)
-                .background(Studio.raised, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Studio.controlBorder, lineWidth: 1))
+                .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.inline))
+                .overlay(RoundedRectangle(cornerRadius: Studio.Radius.inline).stroke(Studio.controlBorder, lineWidth: 1))
                 .onAppear { focus.wrappedValue = .editor }
                 // Escape inside a text view asks for completions; here it
                 // means "never mind".
@@ -3084,6 +3186,17 @@ struct BlockView: View {
             }
         }
     }
+}
+
+extension VerticalAlignment {
+    /// The baseline of the speaker's name over a turn, which the turn's
+    /// timestamp sits on. Anything else in the row sits on its own first
+    /// baseline.
+    private enum SpeakerName: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context[.firstTextBaseline] }
+    }
+
+    fileprivate static let speakerName = VerticalAlignment(SpeakerName.self)
 }
 
 /// A turn of the transcript, to VoiceOver: one element — who, when, and what
@@ -3235,13 +3348,19 @@ private struct SummaryPane: View {
         // the current one until the new one lands — and if this fails,
         // nothing was lost, which the banner says.
         .overlay(alignment: .top) {
-            if generating && summary?.isEmpty == false {
-                working
-            } else if let failure, !generating, summary?.isEmpty == false {
-                // Over a summary that is still there. With none, the empty
-                // state below says it, with Try Again.
-                failureBanner(failure)
+            Group {
+                if generating && summary?.isEmpty == false {
+                    working
+                } else if let failure, !generating, summary?.isEmpty == false {
+                    // Over a summary that is still there. With none, the empty
+                    // state below says it, with Try Again.
+                    failureBanner(failure)
+                }
             }
+            // Faded, not snapped, in and out and from one to the other.
+            .transition(.opacity)
+            .animation(Motion.crossfade, value: generating)
+            .animation(Motion.crossfade, value: failure)
         }
         .onAppear {
             guard !loaded else { return }
@@ -3316,13 +3435,16 @@ private struct SummaryPane: View {
             // that would fail.
             BuyPro(bundle: false)
         case .openSettings:
-            Button("Open Settings › Summaries") { model.openSettings(on: .summaries) }
-                .buttonStyle(.borderedProminent)
+            Button { model.openSettings(on: .summaries) } label: {
+                Text("Open Settings › Summaries").onAccentLabel()
+            }
+            .buttonStyle(.borderedProminent)
         case .generate, .tryAgain:
             Button {
                 generate()
             } label: {
                 Label(action == .generate ? "Generate Summary" : "Try Again", systemImage: "sparkles")
+                    .onAccentLabel()
             }
             .buttonStyle(.borderedProminent)
         }
@@ -3332,8 +3454,9 @@ private struct SummaryPane: View {
         readStamps = Self.stamps(session.dir)
         summary = SessionStore.summary(in: session.dir)
         lastFailure = SummaryFailure.load(in: session.dir)
-        let blocks = SessionStore.blocks(from: SessionStore.transcript(in: session.dir)?.segments ?? [])
-        slots = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks))
+        let transcript = SessionStore.transcript(in: session.dir)
+        let blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+        slots = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks), mic: transcript?.mic)
     }
 
     /// What is happening, and for how long.
@@ -3356,9 +3479,9 @@ private struct SummaryPane: View {
             }
             .padding(.horizontal, Studio.Space.m)
             .padding(.vertical, Studio.Space.s)
-            .background(Studio.raised, in: Capsule())
+            // A capsule: any radius over half its height draws one.
+            .floatingSurface(cornerRadius: 100)
             .overlay(Capsule().stroke(Studio.lineSubtle, lineWidth: 1))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
             .padding(.top, Studio.Space.m)
         }
     }
@@ -3391,13 +3514,11 @@ private struct SummaryPane: View {
         }
         .padding(.horizontal, Studio.Space.m)
         .padding(.vertical, Studio.Space.s)
-        .frame(maxWidth: Studio.readingMeasure)
-        .background(Studio.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .floatingSurface(cornerRadius: Studio.Radius.card)
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous)
                 .strokeBorder(Studio.errorInk.opacity(0.6), lineWidth: 1))
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-        .padding(.horizontal, layout.padding)
+        .readingColumn()
         .padding(.top, Studio.Space.m)
         .accessibilityElement(children: .contain)
     }
@@ -3492,10 +3613,8 @@ private struct SummaryPane: View {
                 }
             }
         }
-        .padding(.horizontal, layout.padding)
+        .readingColumn()
         .padding(.vertical, layout.padding)
-        .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     /// Which model wrote this, and where it ran. Both matter, and the second
@@ -3713,6 +3832,11 @@ struct ActionRow: View {
 
     @Environment(\.readingSize) private var readingSize
 
+    /// The checkbox's column, and the space after it: where the task text
+    /// starts, so a line under it can start there too.
+    static let checkboxWidth: CGFloat = 16
+    static let textInset = checkboxWidth + Studio.Space.s
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
             // A real checkbox, named after its task: VoiceOver reads "Send
@@ -3720,6 +3844,7 @@ struct ActionRow: View {
             // hidden only visually, so the task text beside it stays
             // selectable rather than becoming the checkbox's click target.
             checkbox
+                .frame(width: Self.checkboxWidth, alignment: .leading)
 
             Text(item.task)
                 .readingText(readingSize)
@@ -3727,6 +3852,9 @@ struct ActionRow: View {
                 .foregroundStyle(item.done ? Studio.textSecondary : Studio.textPrimary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+                // The owners in one column at the end, not wherever the
+                // task's last word happened to stop.
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             // The owner as the person, not as a tag: an action item with a
             // name on it is the only kind that moves.
@@ -3900,7 +4028,7 @@ struct ActionItems: View {
                     .foregroundStyle(Studio.accentInk)
             }
             .buttonStyle(.plain)
-            .padding(.leading, 26)
+            .padding(.leading, ActionRow.textInset)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Studio.Space.l)
@@ -3945,8 +4073,10 @@ struct ActionItems: View {
             // cache speaker order beside the summary if long libraries feel it.
             var slots: [Session.ID: [String: Int]] = [:]
             for session in Set(items.map(\.session.dir)) where !known.contains(session.lastPathComponent) {
-                let blocks = SessionStore.blocks(from: SessionStore.transcript(in: session)?.segments ?? [])
-                slots[session.lastPathComponent] = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks))
+                let transcript = SessionStore.transcript(in: session)
+                let blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+                slots[session.lastPathComponent] = SpeakerPalette.slots(
+                    for: SessionStore.speakerOrder(in: blocks), mic: transcript?.mic)
             }
             return (items, slots)
         }.value
@@ -4177,12 +4307,17 @@ private struct Empty<Actions: View>: View {
     var body: some View {
         ContentUnavailableView {
             // One heading, the title: the symbol only pictures it, and read
-            // aloud on its own it was "Mute" or "waveform".
-            Label(title, systemImage: symbol)
-                .foregroundStyle(Studio.textPrimary)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title)
-                .accessibilityAddTraits(.isHeader)
+            // aloud on its own it was "Mute" or "waveform". Title 2, under
+            // the session's own title, which it used to outrank.
+            Label {
+                Text(title).font(.title2.weight(.semibold))
+            } icon: {
+                Image(systemName: symbol)
+            }
+            .foregroundStyle(Studio.textPrimary)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isHeader)
         } description: {
             if let message {
                 Text(message).foregroundStyle(Studio.textSecondary)
@@ -4199,6 +4334,34 @@ extension Empty where Actions == EmptyView {
         self.init(
             title: title, symbol: symbol, message: message, progress: progress,
             actions: { EmptyView() })
+    }
+}
+
+/// The column every block of a session's page sits in: its title, the
+/// player, the speakers, the match bar, the transcript and the summary. One
+/// modifier, so they share both edges at any width — the room round it, then
+/// at most the measure and the timestamp gutter, centred. Bars put their
+/// background on after it, so only the background runs the full width.
+private struct ReadingColumn: ViewModifier {
+    @Environment(\.readingLayout) private var layout
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, layout.padding)
+            .frame(maxWidth: Studio.readingMeasure + BlockView.gutter + 2 * layout.padding)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+extension View {
+    func readingColumn() -> some View { modifier(ReadingColumn()) }
+
+    /// A band across the page above the transcript — the speakers, the
+    /// match bar: the page's own surface, so nothing changes colour there,
+    /// and a rule under it.
+    fileprivate func bandBackground() -> some View {
+        background(Studio.surface).overlay(alignment: .bottom) { Rule() }
     }
 }
 

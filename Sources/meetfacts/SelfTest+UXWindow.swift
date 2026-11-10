@@ -374,19 +374,43 @@ extension SelfTest {
                     "\(pair.name): \(what) is at least 4.5:1 (\(hex(ink)) on \(hex(ground)), "
                         + String(format: "%.2f", ratio) + ":1)")
             }
+            let increased: [(String, UInt32, UInt32)] = [
+                ("light name on the page", pair.inkLightHC, Self.surfaceLight),
+                ("light initials on the disc", pair.inkLightHC, pair.tintLight),
+                ("dark name on the page", pair.inkDarkHC, Self.surfaceDark),
+                ("dark initials on the disc", pair.inkDarkHC, pair.tintDark),
+            ]
+            for (what, ink, ground) in increased {
+                let ratio = Contrast.ratio(ink, ground)
+                c.expect(ratio >= 7, true, "\(pair.name), Increase Contrast: \(what) at least 7:1 ("
+                    + String(format: "%.2f", ratio) + ":1)")
+            }
         }
         c.expect(
             Set(SpeakerPalette.pairs.map(\.inkLight)).count, SpeakerPalette.pairs.count,
-            "six different light inks")
+            "five different light inks")
         c.expect(
             Set(SpeakerPalette.pairs.map(\.inkDark)).count, SpeakerPalette.pairs.count,
-            "six different dark inks")
+            "five different dark inks")
+        c.expect(SpeakerPalette.pairs.map(\.name), ["amber", "blue", "mauve", "sea", "slate"],
+                 "amber for you, then blue, mauve, sea and slate; no sage, HoldFn's retired hue")
+        let you = SpeakerPalette.pairs[0], them = SpeakerPalette.pairs[1], tokens = Studio.Tokens.self
+        c.expect([you.inkLight, you.inkDark, you.inkLightHC, you.inkDarkHC],
+                 [tokens.trackYouInk.light, tokens.trackYouInk.dark, tokens.trackYouInk.lightHC!, tokens.trackYouInk.darkHC!],
+                 "your colour is the Me track's ink")
+        c.expect([them.inkLight, them.inkDark, them.inkLightHC, them.inkDarkHC],
+                 [tokens.trackThemInk.light, tokens.trackThemInk.dark, tokens.trackThemInk.lightHC!,
+                  tokens.trackThemInk.darkHC!],
+                 "the first remote voice is the Them track's ink")
 
         let order = ["them 2", "me", "Ada", "them 1", "them 3", "them 4", "them 5"]
         let slots = SpeakerPalette.slots(for: order)
         c.expect(
-            order.map { slots[$0] ?? -1 }, [0, 1, 2, 3, 4, 5, 0],
-            "colours go by order of first appearance, and wrap after six")
+            order.map { slots[$0] ?? -1 }, [1, 0, 2, 3, 4, 1, 2],
+            "you are amber whoever speaks first; the others go by first appearance and wrap after four")
+        c.expect(SpeakerPalette.slots(for: ["them", "Me"]), ["them": 1, "Me": 0], "a call where they speak first")
+        c.expect(SpeakerPalette.slots(for: ["them 1", "them 2"]).values.contains(0), false,
+                 "no remote voice is ever amber, with or without you in the transcript")
         c.expect(
             Set(order.prefix(4).map { SpeakerPalette.pair(slots[$0]).inkLight }).count, 4,
             "the first four voices are four different colours (the hash gave three of four brown)")
@@ -402,7 +426,8 @@ extension SelfTest {
     }
 
     /// Palette C: the amber's text and fills, and the two tracks' inks on
-    /// their own 14 % tint over the player's raised strip, all at 4.5:1.
+    /// their own 14 % tint over the player's raised strip, all at 4.5:1;
+    /// with Increase Contrast, 7:1, and each track's fill 3:1 against the strip.
     private func paletteC(_ c: Checks) {
         let amber = Studio.Theme.amber, tokens = Studio.Tokens.self
         func over(_ fg: UInt32, _ bg: UInt32) -> UInt32 {
@@ -412,6 +437,7 @@ extension SelfTest {
             }
         }
         let pairs: [(String, UInt32, UInt32)] = [
+            // The welcome window's button, which is the fill under its own label.
             ("white on the light amber fill", amber.onFillLight, amber.fillLight ?? amber.fill),
             ("dark ink on the dark amber fill", amber.onFillDark, amber.fill),
             ("light amber ink on the canvas", amber.inkLight, tokens.canvas.light),
@@ -427,6 +453,28 @@ extension SelfTest {
         for (what, ink, ground) in pairs {
             let ratio = Contrast.ratio(ink, ground)
             c.expect(ratio >= 4.5, true, "palette C: \(what) at " + String(format: "%.2f", ratio) + ":1")
+        }
+        // A prominent button is filled with the ink, not the fill, and its
+        // label is `onAccentInk` (`onAccentLabel`), in every theme.
+        for theme in Studio.Theme.all {
+            let label = Studio.onAccentInk(theme)
+            for (mode, ink, fill) in [("light", label.light, theme.inkLight), ("dark", label.dark, theme.inkDark)] {
+                let ratio = Contrast.ratio(ink, fill)
+                c.expect(ratio >= 4.5, true,
+                         "\(theme.label), \(mode): label on the prominent ink at " + String(format: "%.2f", ratio) + ":1")
+            }
+        }
+        let chips: [(String, Studio.Token, Studio.Token)] = [
+            ("Me", tokens.trackYouInk, tokens.trackYou), ("Them", tokens.trackThemInk, tokens.trackThem),
+        ]
+        for (name, ink, fill) in chips {
+            for (mode, raised, match) in [("light", tokens.raised.light, NSAppearance.Name.accessibilityHighContrastAqua),
+                                          ("dark", tokens.raised.dark, .accessibilityHighContrastDarkAqua)] {
+                let chip = Contrast.ratio(ink.value(for: match), over(fill.value(for: match), raised))
+                let bar = Contrast.ratio(fill.value(for: match), raised)
+                c.expect(chip >= 7 && bar >= 3, true, "Increase Contrast, \(name) \(mode): chip "
+                    + String(format: "%.2f", chip) + ":1, fill " + String(format: "%.2f", bar) + ":1")
+            }
         }
     }
 

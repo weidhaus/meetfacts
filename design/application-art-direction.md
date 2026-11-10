@@ -4,7 +4,7 @@
 
 **Two distinctive Mac applications, built from the same material language: a conversation becomes a record; a thought becomes text.**
 
-Meetfacts should feel like opening a carefully composed recording notebook. HoldFn should feel like a precise instrument that appears when you speak and gets out of the way when you continue. Their shared identity comes from graphite, satin silver, disciplined typography, and a small amount of warm or sage colour. Their different silhouettes and working surfaces make them immediately distinguishable.
+Meetfacts should feel like opening a carefully composed recording notebook. HoldFn should feel like a precise instrument that appears when you speak and gets out of the way when you continue. Their shared identity comes from cool slate neutrals, disciplined typography, and two hues they share and lead with in turn (palette C, "Sister pair", November 2026): Meetfacts leads with amber, HoldFn with blue. Their different silhouettes and working surfaces make them immediately distinguishable.
 
 Prepared 21 September 2026. Scope confirmed by the user: **application art direction, logo concepts, and UI concepts**. This package does not implement or install changes to either native app. The generated images are concept plates, not screenshots of working software, final vector logo masters, or tested accessibility results.
 
@@ -12,7 +12,7 @@ This direction extends [the holdfn website art direction](/Users/cweidhaus/DEV/q
 
 ### The deliverables
 
-- [Family board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/identity-board.png): Chronato, HoldFn and Meetfacts with their icons, wordmarks, lines and idle menu-bar glyphs, rendered from the apps' own marks on 9 October 2026. It replaces the generated identity concept board.
+- [Family board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/identity-board.png): Chronato, HoldFn and Meetfacts with their icons, wordmarks, lines and idle menu-bar glyphs, rendered from the apps' own marks on 9 October 2026. It replaces the generated identity concept board. It predates palette C, so its graphite tiles, silver marks and accents are out of date, and no script regenerates it; each app's `Branding/brand-board.png`, drawn by `make icon`, shows the current icon.
 - [Meetfacts, dark transcript](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-dark-concept.png): proposed reading workspace.
 - [Meetfacts, light summary](/Users/cweidhaus/DEV/meetfacts/design/application-assets/meetfacts-light-summary-concept.png): corresponding light appearance and summary composition.
 - [HoldFn interface board](/Users/cweidhaus/DEV/meetfacts/design/application-assets/holdfn-concept.png): dictation overlay, proposed popover, and state studies.
@@ -48,7 +48,8 @@ Retain the information architecture. Strengthen the title, separate navigation f
 | Product role | Meeting recording and searchable transcripts | Dictation into the application already in use |
 | Emotional character | Composed, attentive, durable | Immediate, expressive, unobtrusive |
 | Core mark | An M whose two halves stop just short of an amber dot | Two lines of text and a caret where the text continues |
-| Mark accent | Amber, the dot only | Ocean, the caret only |
+| Mark accent | Amber, the dot only | Amber, the caret only |
+| UI accent (leads) | Amber | Blue (Ocean) |
 | Main surface | A resizable reading window | A small overlay and menu-bar controls |
 | Brand line | Keep the conversation. | Speak. Continue. |
 
@@ -59,12 +60,12 @@ These lines belong in onboarding or brand presentations. Do not place a marketin
 Meetfacts and HoldFn sit in the menu bar and the Dock beside **Chronato**, the third member of the family, and their marks are built the way Chronato's is:
 
 - **Chronato: Progress C.** A thick ring cut into a C, with a tomato dot on the ring just ahead of the arc's head: the time tracked, and now.
-- **HoldFn: The line continues.** Two lines of text and an ocean-blue caret standing just past the short lower line, where the next words land.
+- **HoldFn: The line continues.** Two lines of text and an amber caret standing just past the short lower line, where the next words land.
 - **Meetfacts: Meeting point.** An M whose two halves stop just short of an amber dot, the fact the meeting lands on.
 
-All three share the graphite tile (`#30333A` → `#141518`), a mark of white into satin silver (`#FFFFFF` → `#D9DCE0`) and one small accent that colours that piece and nothing else. They draw the same way: round outer ends, a straight cut, and a gap before the accent. Each has an 18 pt template glyph in the menu bar, an optical redraw rather than a scaled copy, whose states differ by shape and weight so they read without colour.
+Each has its own dark tile, a light flat mark and one small accent that colours that piece and nothing else: Meetfacts a warm dark tile (`#2A2113`), a cream M (`#F3E6D2`) and the amber dot (`#FFB547`); HoldFn a navy tile (`#1E2547` → `#11152A`), pale blue lines (`#DDE3FF`) and the amber caret. Chronato's colours are in its own guide. They draw the same way: round outer ends, a straight cut, and a gap before the accent. Each has an 18 pt template glyph in the menu bar, an optical redraw rather than a scaled copy, whose states differ by shape and weight so they read without colour.
 
-**The family accent rule:** the accent's top stop is about 1.4:1 against the mark's silver `#D9DCE0` and its bottom stop about 2:1, so at 16 to 32 px it parts from the mark by brightness, not only by hue. Meetfacts' amber (`#EBB06A` → `#D98E3A`) is 1.39 → 1.94:1, HoldFn's ocean (`#78ADFA` → `#5E9BF5`) 1.67 → 2.04:1, Chronato's tomato (`#F2705A` → `#E5533D`) 2.11 → 2.71:1. The icon accent is not the UI accent: it is used only in the mark, and each app's Studio tokens below stay as they are.
+**The accent in the mark** parts from the mark by brightness where it can and by hue where it can't: Meetfacts' amber dot is 1.43:1 against the cream M, HoldFn's amber caret 1.38:1 against its pale blue lines, which the hue carries. `make icon` checks each. The icon accent is used only in the mark; the UI accent is the Studio theme's, below.
 
 Each app's `Branding/brand.md` is the source of truth for construction, sizes, colours, menu-bar states and usage: Meetfacts' is [Branding/brand.md](../Branding/brand.md) in this repository, HoldFn's and Chronato's are `Branding/brand.md` in weidhaus/holdfn and weidhaus/Chronato. Where this document and a brand guide disagree, the brand guide wins.
 
@@ -76,7 +77,7 @@ Make the tile about twice the wordmark cap height and set it roughly half the ca
 
 ### Icon family and material recipe
 
-The icons use Chronato's recipe: the graphite tile, the mark in white into satin silver, and the accent, each a soft top light only, with no bevel, relief or baked shadow. In the Icon Composer documents the fills are flat and the system adds glass, light and shadow. The logo must still work as a completely flat one-colour silhouette. Colours and the light variant for print are in each brand guide.
+The icons share Chronato's recipe: a dark tile, a light mark and the accent, flat or with a soft top light only, with no bevel, relief or baked shadow. In the Icon Composer documents the fills are flat and the system adds glass, light and shadow. The logo must still work as a completely flat one-colour silhouette. Colours and the light variant for print are in each brand guide.
 
 Use a separate path for the tiny menu-bar glyph and the large app icon. Apple’s current layered-icon workflow uses square, unmasked artwork and system-applied treatments; keep the recognisable silhouette across its appearances. [Apple app-icon guidance](https://developer.apple.com/design/human-interface-guidelines/app-icons)
 
@@ -86,9 +87,9 @@ Meetfacts ships both. The .app always carries the `.icns` it draws at install ti
 
 ### Appearance and colour
 
-Default to the user's system appearance. Offer **System / Light / Dark** in the proposed appearance controls. Meetfacts currently has accent selection, not this complete custom appearance system. Preserve existing stored accent preferences. Add a clearly named **Studio** brand-accent option rather than silently rewriting an existing preference.
+Default to the user's system appearance, with **System / Light / Dark** in Settings. A theme changes only the accent: Meetfacts offers Amber (the brand and the default), Graphite, Ocean, Moss and Plum; HoldFn the same five, Ocean first. The surfaces stay the cool slate neutrals below in every theme. Semantic recording and error colours remain independent of the brand accent.
 
-The concept plates use Studio. Where the user chooses the system accent, use it for focus and selection while preserving the neutral material hierarchy. Semantic recording and error colours remain independent of the brand accent.
+The accent reaches two kinds of control. What SwiftUI tints (`.tint` at the window's root: prominent buttons, switches, sliders, links) follows the theme. What AppKit draws from the app's accent colour (sidebar selection, checkboxes, radio buttons, focus rings, default buttons) follows Meetfacts' `AccentColor` asset, amber in every theme, and only while the accent in System Settings is Multicolor: a colour chosen there replaces it ([Apple color guidance](https://developer.apple.com/design/human-interface-guidelines/color), App accent colors).
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
@@ -100,17 +101,22 @@ The concept plates use Studio. Where the user chooses the system accent, use it 
 | `text-secondary` | `#B5BEC2` | `#53636B` | Metadata, timestamps, helper text |
 | `line-subtle` | `#3C484E` | `#CFD7DA` | Decorative separators |
 | `control-border` | `#80929B` | `#687A84` | Essential control boundaries |
-| `meetfacts-accent-ink` | `#E6BA85` | `#805019` | Active labels and focus |
-| `holdfn-accent-ink` | `#B9D8C5` | `#355B47` | Active labels and focus |
-| `on-accent-fill` | `#171A1B` | `#171A1B` | Text over amber/sage fills |
-| `recording-ink` | `#FFB3AA` | `#9A2D25` | Recording dot plus explicit label |
+| `meetfacts-accent-ink` | `#FFB547` | `#8A4B00` | Active labels, tint, the fill of prominent buttons |
+| `meetfacts-accent-fill` | `#FFB547` | `#B85A00` | Drawn fills, such as the welcome window's button |
+| `on-accent-fill` | `#14100A` | `#FFFFFF` | Text over the Meetfacts amber fill |
+| `on-accent-ink` | the theme's dark ink (`#14100A` for amber) | `#FFFFFF` | The label of a prominent button, which macOS fills with the accent ink (`onAccentLabel`) |
+| `holdfn-accent-ink` | `#8EAAFF` | `#2F5BFF` | HoldFn's Ocean: active labels, tint, selection |
+| `track-you` / ink | `#FFB547` / `#FFC977` | `#E08A00` / `#8A4B00` | Your microphone: meter bars, the Me chip, "me" in a transcript |
+| `track-them` / ink | `#7FA2FF` / `#ADC2FF` | `#2F5BFF` / `#1F3FB8` | Everyone else: meter bars, the Them chip, the first remote voice |
+| `recording-dot` | system red | system red | The dot that says "recording", as the menu-bar glyph |
+| `recording-ink` | `#FFB3AA` | `#9A2D25` | Text that says "recording" |
 | `error-ink` | `#FFB3AA` | `#9A2D25` | Error symbol and explanation |
 
-Amber fill stays `#E6BA85`; sage fill stays `#B9D8C5` in both themes. Do not use the pale fill colour as small text on a light background. Decorative separators need not outline every content block. Essential boundaries and focus indicators use the stronger control token.
+Do not use a pale fill colour as small text on a light background: `#FFB547` is 1.8:1 on white, so light-mode amber text is `#8A4B00`. Decorative separators need not outline every content block. Essential boundaries and focus indicators use the stronger control token. With Increase Contrast, the secondary text, lines, control border and the four track tokens have values of their own, and every ink reaches 7:1 on its ground.
 
-Selection uses a low-intensity accent-tinted background, a leading 3-point indicator, and a label weight change. At high contrast, add a solid outline. The indicator makes selection legible without depending on tint alone. Test the final composited colour, including hover, selected, disabled, and material states.
+Selection is the system's sidebar selection in the app's accent, with a label weight change; it carries no custom indicator. Test the final composited colour, including hover, selected, disabled, and material states.
 
-Use muted amber, sage, slate blue, and mauve for speaker identities. Maintain the same mapping within a session and supply names or initials alongside colour. Assigning a universal cross-session identity colour would need a stable person identifier; do not promise it from a per-session palette.
+Speaker identities are the two sides of the call first: you ("me") always in the amber track ink, the first remote voice in the blue track ink, then mauve, sea and slate for further voices, in the order they first speak. Maintain the same mapping within a session and supply names or initials alongside colour. Assigning a universal cross-session identity colour would need a stable person identifier; do not promise it from a per-session palette.
 
 ### Typography
 
@@ -134,9 +140,9 @@ Do not use uppercase microtext for essential information. Month group labels can
 
 ### Surfaces, spacing, and depth
 
-Use a 4-point base spacing unit: 4, 8, 12, 16, 24, 32, and 40. Native control sizing takes priority where it has platform-defined metrics. Use 8-point rounding for selected rows, 10–12 for small control groups, and 14 for custom popovers. Preserve the system's window rounding and traffic lights.
+Use a 4-point base spacing unit: 4, 8, 12, 16, 24, 32, and 40. Native control sizing takes priority where it has platform-defined metrics. Corner radii are three tokens, nested with the padding between them (`Studio.Radius`): 6 for inline marks, chips and fields, 10 for cards in a page, 12 for surfaces floating over it. Preserve the system's window rounding and traffic lights.
 
-The transcript is an open reading surface, not a stack of floating cards. Popovers and editors are raised because they perform a different task. Use at most one quiet shadow per floating surface. Material transparency is optional and restricted to secondary chrome; reading and preview text always have a reliable opaque backing.
+The transcript is an open reading surface, not a stack of floating cards. Popovers and editors are raised because they perform a different task. A floating surface has one recipe (`floatingSurface`): one quiet shadow in light mode, a hairline of light along the top edge in dark mode, where a shadow on graphite barely shows, and a control-border edge with Increase Contrast. Material transparency is optional and restricted to secondary chrome; reading and preview text always have a reliable opaque backing.
 
 ## 4. Meetfacts: the conversation workspace
 
@@ -182,7 +188,7 @@ HoldFn remains a menu-bar utility. It does not acquire a permanent dashboard sim
 
 ### The overlay
 
-Use a graphite capsule with six sage level bars, a hairline separator, and up to two lines of preview text. The waveform occupies about 44 × 22 points; label and preview occupy the flexible area. Start compact before the first preview arrives. Expand smoothly as words become available, up to a visible width near 520 points inside a proposed **560 × 84** transparent panel. The extra height is an explicit change from today's 560 × 64 panel to accommodate a state helper without clipping.
+Use a graphite capsule with six level bars in HoldFn's blue accent, a hairline separator, and up to two lines of preview text. The waveform occupies about 44 × 22 points; label and preview occupy the flexible area. Start compact before the first preview arrives. Expand smoothly as words become available, up to a visible width near 520 points inside a proposed **560 × 84** transparent panel. The extra height is an explicit change from today's 560 × 64 panel to accommodate a state helper without clipping.
 
 The overlay remains nonactivating and click-through. No copy button, settings button, draggable handle, or close button belongs inside a panel that ignores mouse input. Put recovery and controls in the menu-bar surface. Respect the screen's usable frame and avoid the Dock. If the implementation changes active-display placement, test it as a new behaviour.
 
@@ -216,7 +222,7 @@ Cinema comes from controlled lighting, a coherent sense of depth, and a legible 
 |---|---|---|
 | Meetfacts session change | Content opacity transition, stable outer layout | 100–140 ms; no staggered paragraph reveal |
 | Transcript / Summary switch | Brief crossfade, retain title and controls | 120 ms |
-| Selected row change | Fill and leading indicator transition | 100 ms |
+| Selected row change | Fill transition | 100 ms |
 | Editor/popover appearance | Native behaviour; restrained opacity if custom | 120–160 ms |
 | HoldFn overlay appears | Opacity plus 4-point vertical settle | 160 ms |
 | First preview expands capsule | Animate width, keep baseline stable | 180–220 ms |
@@ -270,8 +276,8 @@ Four high-resolution raster concept plates (the identity board among them, since
 
 | Asset | Required versions |
 |---|---|
-| Meetfacts mark | Vector master, black, white, satin-silver presentation, optical small-size glyph |
-| HoldFn mark | Vector master, black, white, satin-silver presentation, optical small-size glyph |
+| Meetfacts mark | Vector master, black, white, on-tile presentation, optical small-size glyph |
+| HoldFn mark | Vector master, black, white, on-tile presentation, optical small-size glyph |
 | Wordmarks | The system font (SF Pro Semibold) in the lockup; no outlined artwork |
 | Legacy app icons | Full existing `.iconset` size set and tested `.icns` for both apps |
 | Modern app icons | Layered source if packaging adopts the supported Composer workflow |

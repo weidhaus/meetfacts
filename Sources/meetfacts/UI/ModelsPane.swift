@@ -372,12 +372,21 @@ struct ModelsPane: View {
                 }
             }
             Spacer(minLength: Studio.Space.s)
+            actions(model, installed: state.installed, notInstalled: state.text == "Not installed")
+        }
+    }
+
+    /// The row's button and its More menu, centred on each other: in the
+    /// row's top-aligned stack the borderless menu sat 4 pt above the button.
+    @ViewBuilder
+    private func actions(_ model: LocalModel, installed: Bool, notInstalled: Bool) -> some View {
+        HStack(spacing: Studio.Space.s) {
             if installer.isDownloading(model) {
                 Button("Cancel") { installer.cancel(model) }
             } else if installer.busy.contains(model) {
                 ProgressView().controlSize(.small)
             } else {
-                if state.installed {
+                if installed {
                     Button("Verify") { installer.verify(model) }
                         .accessibilityLabel("Verify \(Self.name(model))")
                 } else if installer.failedDownloads.contains(model) {
@@ -390,17 +399,20 @@ struct ModelsPane: View {
                 }
                 Menu {
                     Button("Import Folder…") { chooseFolder(for: model) }
-                    if state.installed {
+                    if installed {
                         Button("Download Again") { installer.download(model) }
                     }
                     Button("Remove…") { removing = model }
-                        .disabled(state.text == "Not installed")
+                        .disabled(notInstalled)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                // The control ink, as the buttons beside it: in the accent
+                // it read as the row's main action.
+                .tint(Studio.textSecondary)
                 .accessibilityLabel("More for \(Self.name(model))")
             }
         }

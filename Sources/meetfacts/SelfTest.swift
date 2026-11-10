@@ -103,6 +103,7 @@ struct SelfTest: ParsableCommand {
             ("health", health),
             ("uxShell", uxShell),
             ("uxWindow", uxWindow),
+            ("r8Window", r8Window),
             ("summaryParsing", summaryParsing),
             ("meetingDetection", meetingDetection),
             ("audioProcesses", audioProcesses),
@@ -149,6 +150,7 @@ struct SelfTest: ParsableCommand {
             ("r7Data", r7Data),
             ("r7Privacy", r7Privacy),
             ("pauseRecording", pauseRecording),
+            ("r8Shell", r8Shell),
         ]
     }
 

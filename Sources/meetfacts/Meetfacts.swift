@@ -98,6 +98,8 @@ struct Run: ParsableCommand {
             if agent == nil { Updater.cancelComeback() }
         }
 
+        Config.dropRetiredKeys()
+
         // Report and carry on — this comment used to say "not fatal" directly
         // above a `throw`. meetfacts is LSUIElement, so exiting here means no
         // window, no icon and no message: a denied microphone made the app
@@ -648,6 +650,7 @@ final class AppController {
         Updater.shared.isRecording = isRecording
         SessionsWindowController.shared.isRecording = isRecording
         SessionsWindowController.shared.phase = { [weak self] in self?.phase ?? .idle }
+        SessionsWindowController.shared.isStopping = { [weak self] in self?.resuming == true && self?.stopOnceStarted == true }
         SessionsWindowController.shared.onSetPaused = { [weak self] in self?.setPaused($0) }
         menuBar.onToggle = { [weak self] in self?.toggle() }
         menuBar.onPause = { [weak self] in
@@ -1411,6 +1414,7 @@ final class AppController {
         guard let session else { return }
         if resuming {
             stopOnceStarted = true
+            menuBar.updateStopping()
             if quitting { session.writeMeta(endedAt: endedAt) }
             return
         }

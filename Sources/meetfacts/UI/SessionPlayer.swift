@@ -33,6 +33,11 @@ final class SessionPlayer: ObservableObject {
     private(set) var dir: URL?
     private var stamp: [TrackStamp] = []
 
+    /// Where playback is this instant, read from the track that is running
+    /// rather than from `time`, which the ticker moves four times a second:
+    /// for the scrubber, which is redrawn every frame while it plays.
+    var now: TimeInterval { players.first(where: \.isPlaying)?.currentTime ?? time }
+
     var hasYou: Bool { you != nil }
     var hasThem: Bool { them != nil }
     var isEmpty: Bool { you == nil && them == nil }
@@ -195,9 +200,14 @@ final class SessionPlayer: ObservableObject {
 /// appears with Reduce Motion.
 struct PlayerBar: View {
     @ObservedObject var player: SessionPlayer
+    /// The session this page is for. The player follows the selection
+    /// before the pages crossfade (`SessionsModel.selection`), so a page on
+    /// its way out finds another session's audio open: it keeps the room
+    /// its bar had, empty, rather than showing the other session's times or
+    /// dropping out and sliding the page under the fade.
+    let dir: URL
+    @State private var hadBar = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.readingLayout) private var layout
 
     /// Non-nil while the scrubber is being dragged. The player is left alone
     /// until the drag ends: seeking on every frame restarts both tracks
@@ -205,12 +215,19 @@ struct PlayerBar: View {
     @State private var scrub: Double?
 
     var body: some View {
+        let mine = player.dir == dir
         VStack(spacing: 0) {
-            if !player.isEmpty {
-                bar.transition(.opacity)
+            // One branch, so the bar on its way out stays the same view and
+            // only fades: two branches swapped it for another in its place.
+            if (mine && !player.isEmpty) || (!mine && hadBar) {
+                bar.opacity(mine ? 1 : 0)
+                    .allowsHitTesting(mine)
+                    .accessibilityHidden(!mine)
+                    .transition(.opacity)
             }
         }
         .animation(Motion.spring(reduceMotion), value: player.duration)
+        .onChange(of: mine && !player.isEmpty, initial: true) { _, shown in if mine { hadBar = shown } }
     }
 
     private var bar: some View {
@@ -230,16 +247,8 @@ struct PlayerBar: View {
             }
             .padding(.horizontal, Studio.Space.m)
             .padding(.vertical, Studio.Space.s)
-            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            // One diffuse shadow, the art direction's limit for a floating
-            // surface. Stronger in dark mode, where the raised grey alone is
-            // only a step lighter than the page.
-            .shadow(
-                color: .black.opacity(colorScheme == .dark ? 0.32 : 0.08),
-                radius: colorScheme == .dark ? 10 : 12, y: 3)
-            .frame(maxWidth: Studio.readingMeasure + 56, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.horizontal, layout.padding)
+            .floatingSurface()
+            .readingColumn()
             .padding(.bottom, Studio.Space.m)
     }
 
@@ -275,9 +284,20 @@ struct PlayerBar: View {
         .accessibilityLabel(label)
     }
 
+    /// Redrawn while it plays, from where the audio actually is: moved by
+    /// the four-a-second ticker, the knob jumped twenty points a step on a
+    /// short recording. Every frame for a short one, and a 4000th of the
+    /// length for a long one, a fraction of a point a step, rather than 60
+    /// redraws a second for an hour. Paused, the timeline stops.
     private var scrubber: some View {
+        TimelineView(.animation(
+            minimumInterval: max(1.0 / 60, player.duration / 4000), paused: !player.playing || scrub != nil)
+        ) { _ in slider }
+    }
+
+    private var slider: some View {
         Slider(
-            value: Binding(get: { scrub ?? player.time }, set: { scrub = $0 }),
+            value: Binding(get: { scrub ?? player.now }, set: { scrub = $0 }),
             // Never zero: a slider with an empty range draws as a dead line.
             in: 0...max(player.duration, 0.01),
             onEditingChanged: { editing in
@@ -332,12 +352,15 @@ struct PlayerBar: View {
         clock(player.duration).foregroundStyle(Studio.textSecondary)
     }
 
+    /// As wide as the recording's length takes and no wider, so the layout
+    /// does not shuffle as the digits change: a fixed 46 pt left a gap after
+    /// the skip button on anything under ten minutes.
     private func clock(_ seconds: TimeInterval) -> some View {
-        Text(Format.clock(Int(seconds * 1000)))
-            .font(.system(size: 11).monospacedDigit())
-            // Fixed, so the layout does not shuffle every time the minute
-            // digit changes width.
-            .frame(width: 46, alignment: .trailing)
+        ZStack(alignment: .trailing) {
+            Text(Format.clock(Int(player.duration * 1000))).hidden()
+            Text(Format.clock(Int(seconds * 1000)))
+        }
+        .font(.system(size: 11).monospacedDigit())
     }
 
     /// The two tracks, in the transcript's own words: the microphone is

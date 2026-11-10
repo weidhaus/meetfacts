@@ -121,7 +121,8 @@ struct Speakers: ParsableCommand {
 
             let labeler = SpeakerLabeler(result: result, registry: SpeakerRegistry())
             var transcript = try Transcript.read(from: dir)
-            for i in transcript.segments.indices where transcript.segments[i].speaker != "me" {
+            let mic = transcript.mic ?? "me"
+            for i in transcript.segments.indices where transcript.segments[i].speaker != mic {
                 let seg = transcript.segments[i]
                 let start = TimeInterval(seg.start_ms) / 1000 - offset
                 let end = TimeInterval(seg.end_ms) / 1000 - offset

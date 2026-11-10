@@ -130,26 +130,42 @@ final class ConsentModel {
 
 struct ConsentView: View {
     @Bindable var model: ConsentModel
+    /// The question's height, which the later phases keep, so the panel
+    /// does not jump from the question to "Starting…" to the second ask.
+    @State private var askingHeight: CGFloat = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.m) {
-            if model.phase == .asking { asking } else { afterStart }
+        // On top of each other, not one under the other, while one fades
+        // out and the next in.
+        ZStack(alignment: .topLeading) {
+            if model.phase == .asking {
+                asking.transition(.opacity)
+            } else {
+                afterStart.transition(.opacity)
+            }
         }
         .padding(Studio.Space.xl)
         .frame(width: 440)
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
+            if model.phase == .asking { askingHeight = height }
+        }
+        .frame(minHeight: askingHeight, alignment: .top)
+        // An opacity change, which Reduce Motion keeps (`Motion`).
+        .animation(Motion.crossfade, value: model.phase)
+        .background(Studio.surface)
     }
 
     private var asking: some View {
-        Group {
+        VStack(alignment: .leading, spacing: Studio.Space.m) {
             VStack(alignment: .leading, spacing: Studio.Space.xs) {
                 Text("Meetfacts isn’t recording yet.").font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 Text("In Germany, recording someone without their agreement is an offence (§ 201 StGB). Ask first.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if model.settingsUnreadable {
                     Text(ConsentView.unreadableNote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Studio.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -163,7 +179,7 @@ struct ConsentView: View {
             question(model.language.question(elsewhere: model.summaryElsewhere))
             Text("If anyone says no, don’t record.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Studio.textSecondary)
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { model.onClose() }
@@ -182,12 +198,12 @@ struct ConsentView: View {
     }
 
     private var afterStart: some View {
-        Group {
+        VStack(alignment: .leading, spacing: Studio.Space.m) {
             if model.phase == .recording {
                 Label {
                     Text("Meetfacts is recording.")
                 } icon: {
-                    Image(systemName: "circle.fill").imageScale(.small).foregroundStyle(Studio.recordingInk)
+                    Image(systemName: "circle.fill").imageScale(.small).foregroundStyle(Studio.recordingDot)
                 }
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
@@ -196,7 +212,7 @@ struct ConsentView: View {
                 question(model.language.afterStart)
                 Text("Wait for the yes.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Studio.textSecondary)
             } else {
                 // No question yet: it says the recording runs, and opening the
                 // devices has stalled for seconds before; asked now, the yes
@@ -204,6 +220,7 @@ struct ConsentView: View {
                 Text("Starting…").font(.headline)
                     .accessibilityAddTraits(.isHeader)
             }
+            Spacer(minLength: 0)
             HStack {
                 Spacer()
                 // Dismisses, doesn't confirm: a second Return after "Everyone

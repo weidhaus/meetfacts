@@ -24,11 +24,13 @@ enum Studio {
 
         /// The two sides of a call (palette C, "Sister pair"): your
         /// microphone amber, everyone else blue. The fills are for bars and
-        /// tints; the inks, from the same hues, for text over them.
-        static let trackYou = Token(light: 0xE08A00, dark: 0xFFB547)
-        static let trackThem = Token(light: 0x2F5BFF, dark: 0x7FA2FF)
-        static let trackYouInk = Token(light: 0x8A4B00, dark: 0xFFC977)
-        static let trackThemInk = Token(light: 0x1F3FB8, dark: 0xADC2FF)
+        /// tints; the inks, from the same hues, for text over them. With
+        /// Increase Contrast each ink is at least 7:1 on its 14 % tint over
+        /// the raised strip, and each fill at least 3:1 against it.
+        static let trackYou = Token(light: 0xE08A00, dark: 0xFFB547, lightHC: 0xB86A00, darkHC: 0xFFC266)
+        static let trackThem = Token(light: 0x2F5BFF, dark: 0x7FA2FF, lightHC: 0x2448D6, darkHC: 0x99B5FF)
+        static let trackYouInk = Token(light: 0x8A4B00, dark: 0xFFC977, lightHC: 0x6B3A00, darkHC: 0xFFE2B3)
+        static let trackThemInk = Token(light: 0x1F3FB8, dark: 0xADC2FF, lightHC: 0x16308C, darkHC: 0xD3DEFF)
     }
 
     // MARK: Surfaces
@@ -66,6 +68,11 @@ enum Studio {
     /// theme gives light mode a deeper fill of its own (Amber, under white).
     static var accentFill: Color { dynamic(light: current.fillLight ?? current.fill, dark: current.fill) }
     static var onAccentFill: Color { dynamic(light: current.onFillLight, dark: current.onFillDark) }
+    /// The label of a prominent button, which macOS fills with the ink
+    /// (`onAccentLabel`): white on the deep light-mode ink, the theme's dark
+    /// ink on the pale dark-mode one. The system's white on #FFB547 was 1.76:1.
+    static var onAccentInk: Color { onAccentInk(current).color }
+    static func onAccentInk(_ theme: Theme) -> Token { Token(light: 0xFFFFFF, dark: theme.onFillDark) }
 
     /// Read at every colour lookup rather than captured once, so changing it
     /// in Settings repaints without relaunching.
