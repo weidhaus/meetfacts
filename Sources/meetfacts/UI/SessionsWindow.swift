@@ -70,6 +70,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         didSet { pauseItem.isHidden = onSetPaused == nil }
     }
     var phase: (() -> AppController.Phase)?
+    /// A Stop pressed while a resume opens the devices, waiting for them
+    /// (`AppController.stopSession`). Set by the daemon; nil, nothing waits.
+    var isStopping: (() -> Bool)?
 
     /// `model` for the selftest, one that never reads the licence.
     init(model: SessionsModel = SessionsModel()) {
@@ -535,14 +538,15 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
     private func validateSessionItem(_ item: NSMenuItem, session: Session?, inLibrary: Bool) -> Bool {
         switch item.action {
         case #selector(toggleRecording):
+            let shown = Self.recordingItems(phase?() ?? .idle, stopping: isStopping?() == true).record
             item.isHidden = onToggleRecording == nil
-            item.title = isRecording?() == true ? "Stop Recording" : "Start Recording"
-            return onToggleRecording != nil
+            item.title = shown.title
+            return onToggleRecording != nil && shown.enabled
         case #selector(togglePause):
-            let phase = phase?() ?? .idle
+            let shown = Self.recordingItems(phase?() ?? .idle, stopping: isStopping?() == true).pause
             item.isHidden = onSetPaused == nil
-            item.title = MenuBarController.pauseTitle(paused: phase == .paused || phase == .resuming)
-            return phase == .recording || phase == .paused
+            item.title = shown.title
+            return shown.enabled
         case #selector(showActionItems), #selector(showSpeakers): return inLibrary
         case #selector(transcriptionCommand):
             let command = session.flatMap { model.transcriptionCommand?.for($0) }
@@ -559,6 +563,33 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
             return !menu.locked
         default: return true
         }
+    }
+}
+
+extension SessionsWindowController {
+    struct MenuItemState: Equatable {
+        let title: String
+        let enabled: Bool
+    }
+
+    /// Controls › Start/Stop Recording and Pause/Resume Recording, saying
+    /// what the status menu says. While a resume opens the devices, Resume
+    /// is "Resuming…" and greyed out there and here; a Stop pressed then
+    /// waits for them, as "Stopping…". During a start this already says
+    /// Stop Recording: the press is kept until the recording runs
+    /// (`AppController.toggling`).
+    nonisolated static func recordingItems(
+        _ phase: AppController.Phase, stopping: Bool
+    ) -> (record: MenuItemState, pause: MenuItemState) {
+        let record = stopping
+            ? MenuItemState(title: "Stopping…", enabled: false)
+            : MenuItemState(title: phase.busy ? "Stop Recording" : "Start Recording", enabled: true)
+        let pause = phase == .resuming
+            ? MenuItemState(title: "Resuming…", enabled: false)
+            : MenuItemState(
+                title: MenuBarController.pauseTitle(paused: phase == .paused),
+                enabled: phase.acts(pausing: phase != .paused))
+        return (record, pause)
     }
 }
 
