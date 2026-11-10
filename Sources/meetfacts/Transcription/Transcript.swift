@@ -18,10 +18,28 @@ struct Transcript: Codable {
 
         /// "— paused 4 min —", the line the transcript shows there.
         var marker: String {
-            let s = max(1, wall_seconds), minutes = Int((Double(s) / 60).rounded())
-            let length = s < 60 ? "\(s) s" : minutes < 60 ? "\(minutes) min"
-                : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
-            return "— paused \(length) —"
+            let (h, m, s) = length
+            let text = h == 0 && m == 0 ? "\(s) s" : h == 0 ? "\(m) min" : m == 0 ? "\(h) h" : "\(h) h \(m) min"
+            return "— paused \(text) —"
+        }
+
+        /// The marker as VoiceOver says it: "Recording paused for 2 minutes".
+        var spoken: String {
+            let (h, m, s) = length
+            func count(_ n: Int, _ unit: String) -> String { "\(n) \(unit)\(n == 1 ? "" : "s")" }
+            let parts = h == 0 && m == 0 ? [count(s, "second")]
+                : [h > 0 ? count(h, "hour") : nil, m > 0 ? count(m, "minute") : nil].compactMap { $0 }
+            return "Recording paused for " + parts.joined(separator: " ")
+        }
+
+        /// How long, rounded once for the line and for VoiceOver alike: to
+        /// the second under a minute, to the nearest minute above. Rounded
+        /// apart, 90 s read "2 min" and was heard as "1 minute".
+        private var length: (hours: Int, minutes: Int, seconds: Int) {
+            let s = max(1, wall_seconds)
+            guard s >= 60 else { return (0, 0, s) }
+            let minutes = Int((Double(s) / 60).rounded())
+            return (minutes / 60, minutes % 60, 0)
         }
     }
 

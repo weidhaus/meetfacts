@@ -178,6 +178,8 @@ struct SettingsSection<Content: View>: View {
     var failure: SettingFailure?
     @ViewBuilder var content: Content
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
     private var mine: SettingFailure? { failure?.section == title ? failure : nil }
 
     var body: some View {
@@ -201,9 +203,24 @@ struct SettingsSection<Content: View>: View {
             }
             .padding(Studio.Space.m)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
+            .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
+            .raisedCardEdge(contrast)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension View {
+    /// With Increase Contrast, a raised card's edge in the control ink: the
+    /// raised grey alone is 1.07:1 against the page there. Cards that float
+    /// (`floatingSurface`) draw their own.
+    func raisedCardEdge(_ contrast: ColorSchemeContrast) -> some View {
+        overlay {
+            if contrast == .increased {
+                RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous)
+                    .strokeBorder(Studio.controlBorder, lineWidth: 1)
+            }
+        }
     }
 }
 
@@ -260,8 +277,10 @@ private struct GeneralSettings: View {
                         Label {
                             Text(option.label)
                         } icon: {
+                            // The theme's ink, which is drawn on these
+                            // surfaces: four of the fills were 1.6:1 on white.
                             Image(systemName: "circle.fill")
-                                .foregroundStyle(Studio.Token(light: option.fillLight ?? option.fill, dark: option.fill).color)
+                                .foregroundStyle(Studio.Token(light: option.inkLight, dark: option.inkDark).color)
                         }
                         .tag(option.id)
                     }
@@ -623,8 +642,6 @@ private struct SummarySettings: View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
             ModelList()
 
-            Rule()
-
             SettingsSection(title: "After a recording", failure: failure) {
                 if model.allowsPro {
                     Toggle(
@@ -690,8 +707,10 @@ private struct SummarySettings: View {
                 }
                 .padding(.top, Studio.Space.s)
             } label: {
+                // Drawn as the Model list's own disclosures are: one style
+                // of "more" on the page.
                 Text("Advanced")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Studio.textSecondary)
             }
         }
