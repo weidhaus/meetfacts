@@ -284,11 +284,15 @@ struct PlayerBar: View {
         .accessibilityLabel(label)
     }
 
-    /// Redrawn every frame while it plays, from where the audio actually is:
-    /// moved by the four-a-second ticker, the knob jumped twenty points a
-    /// step on a short recording. Paused, the timeline stops and costs nothing.
+    /// Redrawn while it plays, from where the audio actually is: moved by
+    /// the four-a-second ticker, the knob jumped twenty points a step on a
+    /// short recording. Every frame for a short one, and a 4000th of the
+    /// length for a long one, a fraction of a point a step, rather than 60
+    /// redraws a second for an hour. Paused, the timeline stops.
     private var scrubber: some View {
-        TimelineView(.animation(paused: !player.playing || scrub != nil)) { _ in slider }
+        TimelineView(.animation(
+            minimumInterval: max(1.0 / 60, player.duration / 4000), paused: !player.playing || scrub != nil)
+        ) { _ in slider }
     }
 
     private var slider: some View {
