@@ -654,7 +654,16 @@ final class SessionsModel {
     }
     /// A set, not one id: the list supports shift- and command-click so a
     /// run of old sessions can be cleared in one go.
-    var selection: Set<Session.ID> = []
+    ///
+    /// The player follows it here, before any view sees the change: opened
+    /// from the pane's own task, the new page drew a frame with the last
+    /// session's times, then slid when its bar came or went.
+    var selection: Set<Session.ID> = [] {
+        didSet {
+            guard selection != oldValue else { return }
+            if let selected { player.open(selected.dir) } else { player.stop() }
+        }
+    }
     var query = ""
     var hits: [Session.ID: Int] = [:] { didSet { libraryInputs &+= 1 } }
     /// The sidebar's order, remembered between launches.
@@ -1315,8 +1324,6 @@ private struct DetailColumn: View {
         .background(Studio.surface)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .animation(Motion.crossfade, value: selected?.id)
-        // Nothing selected, or several: nothing to play.
-        .onChange(of: selected?.id) { if selected == nil { model.player.stop() } }
         // The title is in the content header, once. The toolbar does not
         // repeat it; the window keeps it as its accessible name and in the
         // Window menu through the navigation title.
@@ -1968,7 +1975,7 @@ private struct SessionDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             documentHeader
-            PlayerBar(player: model.player)
+            PlayerBar(player: model.player, dir: session.dir)
             Rule()
             panes
         }

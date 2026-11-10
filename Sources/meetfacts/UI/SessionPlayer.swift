@@ -195,6 +195,13 @@ final class SessionPlayer: ObservableObject {
 /// appears with Reduce Motion.
 struct PlayerBar: View {
     @ObservedObject var player: SessionPlayer
+    /// The session this page is for. The player follows the selection
+    /// before the pages crossfade (`SessionsModel.selection`), so a page on
+    /// its way out finds another session's audio open: it keeps the room
+    /// its bar had, empty, rather than showing the other session's times or
+    /// dropping out and sliding the page under the fade.
+    let dir: URL
+    @State private var hadBar = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Non-nil while the scrubber is being dragged. The player is left alone
@@ -203,12 +210,16 @@ struct PlayerBar: View {
     @State private var scrub: Double?
 
     var body: some View {
+        let mine = player.dir == dir
         VStack(spacing: 0) {
-            if !player.isEmpty {
+            if mine && !player.isEmpty {
                 bar.transition(.opacity)
+            } else if !mine && hadBar {
+                bar.hidden().accessibilityHidden(true)
             }
         }
         .animation(Motion.spring(reduceMotion), value: player.duration)
+        .onChange(of: mine && !player.isEmpty, initial: true) { _, shown in if mine { hadBar = shown } }
     }
 
     private var bar: some View {
