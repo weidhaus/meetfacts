@@ -3505,9 +3505,9 @@ private struct SummaryPane: View {
         }
         .padding(.horizontal, Studio.Space.m)
         .padding(.vertical, Studio.Space.s)
-        .floatingSurface()
+        .floatingSurface(cornerRadius: Studio.Radius.card)
         .overlay(
-            RoundedRectangle(cornerRadius: Studio.Radius.floating, style: .continuous)
+            RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous)
                 .strokeBorder(Studio.errorInk.opacity(0.6), lineWidth: 1))
         .readingColumn()
         .padding(.top, Studio.Space.m)
