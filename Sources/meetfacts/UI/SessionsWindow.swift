@@ -2972,7 +2972,9 @@ private struct SpeakerChip: View {
 
             HStack {
                 Spacer()
-                Button("Save") { onRename(typed) }
+                // The default button wears the accent, so its label is the
+                // on-accent ink, as the prominent buttons' are.
+                Button { onRename(typed) } label: { Text("Save").onAccentLabel() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
             }

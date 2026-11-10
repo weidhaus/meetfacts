@@ -76,7 +76,8 @@ struct UninstallSheet: View {
             HStack {
                 Spacer()
                 if stuck || held {
-                    Button("Quit Meetfacts") { quit() }
+                    // The default button wears the accent: the on-accent ink.
+                    Button { quit() } label: { Text("Quit Meetfacts").onAccentLabel() }
                         .keyboardShortcut(.defaultAction)
                 } else {
                     if working { ProgressView().controlSize(.small) }
