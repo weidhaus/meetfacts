@@ -230,7 +230,7 @@ private struct GeneralSettings: View {
     @Environment(SessionsModel.self) private var model
 
     @State private var theme = Config.theme() ?? Studio.Theme.amber.id
-    @State private var launchAtLogin = LoginItem.isEnabled
+    @State private var login = LoginItem.status
     @State private var commandQQuits = Config.commandQQuits()
     @State private var folder = Config.resolveRoot(cliOverride: nil)
     /// A folder chosen here: the next recording goes there.
@@ -252,12 +252,7 @@ private struct GeneralSettings: View {
                     : "Meetfacts lives in the menu bar. Without this it only runs when you open it.",
                 failure: failure
             ) {
-                Toggle(
-                    "Open Meetfacts at login",
-                    isOn: $launchAtLogin.saving(in: "Startup", $failure) {
-                        try LoginItem.set(enabled: $0)
-                    })
-                    .disabled(AppLocation.isTemporary && !launchAtLogin)
+                StartupControls(login: $login, failure: $failure)
             }
 
             SettingsSection(
@@ -366,7 +361,7 @@ private struct GeneralSettings: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // macOS is the record for the login item, not this switch.
-        .onReturn { launchAtLogin = LoginItem.isEnabled }
+        .onReturn { login = LoginItem.status }
         .sheet(isPresented: Binding(get: { uninstall != nil }, set: { if !$0 { uninstall = nil } })) {
             if let plan = uninstall {
                 UninstallSheet(
@@ -421,6 +416,38 @@ private struct GeneralSettings: View {
         folderChanged = true
         // The library lists this folder from now on, as the recorder does.
         model.reload()
+    }
+}
+
+/// Open at login, and which copy of Meetfacts that opens when it isn't
+/// this one: moved or renamed, the app left the switch on while the next
+/// login started nothing, or an old copy.
+struct StartupControls: View {
+    @Binding var login: LoginItem.Status
+    @Binding var failure: SettingFailure?
+
+    var body: some View {
+        let on = Binding(get: { login != .off }, set: { _ in login = LoginItem.status })
+            .saving(in: "Startup", $failure) { try LoginItem.set(enabled: $0) }
+        Toggle("Open Meetfacts at login", isOn: on)
+            .disabled(AppLocation.isTemporary && login == .off)
+        if case .stale(let path) = login {
+            problemLine(Self.staleText(path))
+            if !AppLocation.isTemporary {
+                // The same write as switching it on: this copy's path.
+                Button("Open This Copy at Login") { on.wrappedValue = true }
+                    .padding(.leading, 20)
+            }
+        }
+    }
+
+    /// The other copy, as the app it is rather than the binary inside it. Pure.
+    nonisolated static func staleText(_ path: String, exists: (String) -> Bool = FileManager.default.fileExists) -> String {
+        let app = path.range(of: ".app/").map { String(path[..<$0.lowerBound]) + ".app" } ?? path
+        let shown = (app as NSString).abbreviatingWithTildeInPath
+        return exists(path)
+            ? "At login, macOS opens \(shown), not this copy."
+            : "Nothing opens at login: it was set for \(shown), which isn’t there any more."
     }
 }
 
