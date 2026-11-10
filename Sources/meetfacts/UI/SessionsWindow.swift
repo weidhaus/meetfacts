@@ -3137,6 +3137,9 @@ struct BlockView: View {
                 .focused(focus, equals: .edit(block.id))
                 .disabled(!canEdit)
                 .opacity(canEdit && (hovering || focus.wrappedValue == .edit(block.id)) ? 1 : 0)
+                // Faded in and out rather than snapping: a fade is not
+                // movement, so Reduce Motion keeps it.
+                .animation(Motion.crossfade, value: hovering)
                 .help("Correct this paragraph (⌘E)")
                 .accessibilityLabel("Edit paragraph")
             }
@@ -3335,13 +3338,19 @@ private struct SummaryPane: View {
         // the current one until the new one lands — and if this fails,
         // nothing was lost, which the banner says.
         .overlay(alignment: .top) {
-            if generating && summary?.isEmpty == false {
-                working
-            } else if let failure, !generating, summary?.isEmpty == false {
-                // Over a summary that is still there. With none, the empty
-                // state below says it, with Try Again.
-                failureBanner(failure)
+            Group {
+                if generating && summary?.isEmpty == false {
+                    working
+                } else if let failure, !generating, summary?.isEmpty == false {
+                    // Over a summary that is still there. With none, the empty
+                    // state below says it, with Try Again.
+                    failureBanner(failure)
+                }
             }
+            // Faded, not snapped, in and out and from one to the other.
+            .transition(.opacity)
+            .animation(Motion.crossfade, value: generating)
+            .animation(Motion.crossfade, value: failure)
         }
         .onAppear {
             guard !loaded else { return }
@@ -3459,9 +3468,9 @@ private struct SummaryPane: View {
             }
             .padding(.horizontal, Studio.Space.m)
             .padding(.vertical, Studio.Space.s)
-            .background(Studio.raised, in: Capsule())
+            // A capsule: any radius over half its height draws one.
+            .floatingSurface(cornerRadius: 100)
             .overlay(Capsule().stroke(Studio.lineSubtle, lineWidth: 1))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
             .padding(.top, Studio.Space.m)
         }
     }
