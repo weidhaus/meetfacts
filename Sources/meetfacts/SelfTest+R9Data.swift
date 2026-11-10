@@ -8,6 +8,7 @@ extension SelfTest {
     func r9Data(_ c: Checks) throws {
         try legacyVoiceFile(c)
         try voiceMatching(c)
+        try staleLoginItem(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -107,6 +108,48 @@ extension SelfTest {
             try registry.learn(name: "Old", embedding: [0, 1])
             c.expect(SpeakerRegistry(file: file, legacy: nil).profiles.first.map { [$0.embedding, [Float($0.samples ?? 0)]] },
                      [[0.5, 0.5], [2]], "migration: and counts as one voice")
+        }
+    }
+
+    /// P1-3: a moved or renamed app left open at login pointing at nothing.
+    private func staleLoginItem(_ c: Checks) throws {
+        print("\nR9 data: open at login after the app moved")
+        try r9Scratch("login") { dir in
+            let plist = dir.appendingPathComponent("com.meetfacts.Meetfacts.plist")
+            let old = "/Applications/Meetfacts.app/Contents/MacOS/meetfacts"
+            let here = dir.appendingPathComponent("Apps/Meetfacts.app/Contents/MacOS/meetfacts").path
+            let err = dir.appendingPathComponent("err.log").path
+            func agent() -> [String: Any]? {
+                (try? Data(contentsOf: plist))
+                    .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+            }
+            c.expect(LoginItem.status(plist: plist, executable: here), .off, "status: no plist is off")
+            c.expect(LoginItem.repairIfStale(plist: plist, executable: here, installed: true), false,
+                     "repair: and off is left off")
+            try PropertyListSerialization.data(
+                fromPropertyList: LoginItem.plist(executable: old, outLog: err, errLog: err), format: .xml, options: 0)
+                .write(to: plist)
+            c.expect(LoginItem.status(plist: plist, executable: here), .stale(old),
+                     "status: a plist starting another copy is stale, and says which")
+            let before = try Data(contentsOf: plist)
+            c.expect(LoginItem.repairIfStale(plist: plist, executable: here, installed: false), false,
+                     "repair: never from a disk image or a translocated copy")
+            c.expect(try Data(contentsOf: plist), before, "repair: which leaves the plist as it was")
+            c.expect(LoginItem.repairIfStale(plist: plist, executable: here, installed: true), true,
+                     "repair: from a real install, the plist is rewritten")
+            c.expect([LoginItem.program(in: plist), agent()?["StandardErrorPath"] as? String], [here, err],
+                     "repair: to start this copy, the rest of it kept")
+            c.expect(LoginItem.status(plist: plist, executable: here), .ok, "status: and it is ok")
+            c.expect(LoginItem.repairIfStale(plist: plist, executable: here, installed: true), false,
+                     "repair: once is enough")
+            let link = dir.appendingPathComponent("Linked.app")
+            try FileManager.default.createSymbolicLink(
+                at: link, withDestinationURL: dir.appendingPathComponent("Apps/Meetfacts.app"))
+            try FileManager.default.createDirectory(
+                atPath: (here as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: here, contents: Data())
+            c.expect(LoginItem.status(plist: plist, executable: link.path + "/Contents/MacOS/meetfacts"), .ok,
+                     "status: the same copy through a link is not stale")
         }
     }
 }

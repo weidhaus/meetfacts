@@ -25,13 +25,71 @@ enum LoginItem {
         FileManager.default.fileExists(atPath: plistURL.path)
     }
 
-    /// Round 9 contract. `stale` carries the executable path the plist points at.
+    /// Whether open at login starts this copy. `stale` carries the
+    /// executable the plist starts instead, empty when it can't be read: the
+    /// app moved or renamed, the next login starts nothing, or an old copy,
+    /// while the plist is still there.
     enum Status: Equatable { case off, ok, stale(String) }
 
-    static var status: Status { isEnabled ? .ok : .off }
+    static var status: Status { status(plist: plistURL, executable: Bundle.main.executablePath) }
 
-    /// Rewrites a plist that points at another copy of the app. True when it rewrote one.
-    @discardableResult static func repairIfStale() -> Bool { false }
+    /// Pure but for reading `plist`. Paths are compared with links resolved.
+    static func status(plist: URL, executable: String?) -> Status {
+        guard FileManager.default.fileExists(atPath: plist.path) else { return .off }
+        let starts = program(in: plist) ?? ""
+        guard let executable else { return .ok }
+        func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+        return !starts.isEmpty && resolved(starts) == resolved(executable) ? .ok : .stale(starts)
+    }
+
+    /// The executable the plist at `url` starts, or nil when it can't be read.
+    static func program(in url: URL) -> String? {
+        (agent(at: url)?["ProgramArguments"] as? [String])?.first
+    }
+
+    private static func agent(at url: URL) -> [String: Any]? {
+        (try? Data(contentsOf: url))
+            .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+    }
+
+    /// At launch: a plist that starts another copy now starts this one, and
+    /// the log says so. Only from a real install — an app bundle, not on its
+    /// disk image or translocated (`AppLocation`), not a bare binary — whose
+    /// path is still there at the next login. True when it rewrote one.
+    @discardableResult static func repairIfStale() -> Bool {
+        repairIfStale(
+            plist: plistURL, executable: Bundle.main.executablePath,
+            installed: Bundle.main.bundlePath.hasSuffix(".app") && !AppLocation.isTemporary)
+    }
+
+    /// The rest of the plist is kept as it is; one that can't be read is
+    /// written new.
+    static func repairIfStale(plist url: URL, executable: String?, installed: Bool) -> Bool {
+        guard installed, let executable, case .stale(let was) = status(plist: url, executable: executable) else {
+            return false
+        }
+        do {
+            var agent = agent(at: url) ?? [:]
+            var arguments = agent["ProgramArguments"] as? [String] ?? []
+            if agent.isEmpty {
+                let logs = try logPaths()
+                agent = plist(executable: executable, outLog: logs.out, errLog: logs.err)
+            } else if arguments.isEmpty {
+                agent["ProgramArguments"] = [executable, "run"]
+            } else {
+                arguments[0] = executable
+                agent["ProgramArguments"] = arguments
+            }
+            try PropertyListSerialization.data(fromPropertyList: agent, format: .xml, options: 0)
+                .write(to: url, options: .atomic)
+        } catch {
+            FileHandle.standardError.write(Data("open at login: couldn’t point \(url.path) at this copy: \(error)\n".utf8))
+            return false
+        }
+        FileHandle.standardError.write(Data(
+            "open at login started \(was.isEmpty ? "nothing that could be read" : was) — now \(executable)\n".utf8))
+        return true
+    }
 
     /// The agent definition. Shared with `install` so there is one source of
     /// truth for what the daemon is launched with.

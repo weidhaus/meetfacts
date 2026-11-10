@@ -99,6 +99,9 @@ struct Run: ParsableCommand {
         }
 
         Config.dropRetiredKeys()
+        // Moved or renamed since open at login was switched on, the next
+        // login would start nothing, or an old copy.
+        LoginItem.repairIfStale()
 
         // Report and carry on — this comment used to say "not fatal" directly
         // above a `throw`. meetfacts is LSUIElement, so exiting here means no
