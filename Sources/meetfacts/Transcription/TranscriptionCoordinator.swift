@@ -762,19 +762,17 @@ actor TranscriptionCoordinator {
                                 ?? SpeakerDiarizer.meetingThreshold)
                     self.diarizer = diarizer
                     let result = try await diarizer.diarize(audio)
-                    var registry = SpeakerRegistry()
-                    let built = SpeakerLabeler(result: result, registry: registry)
+                    let (built, noted) = await Self.matchVoices(result)
                     try built.writeSidecar(to: dir)
                     labeler = built
                     log(dir, "diarization: \(built.labelSummary)")
-                    // When each known voice was last heard, for the voices sheet.
-                    if !built.known.isEmpty {
-                        do {
-                            try registry.heard(built.known)
-                            log(dir, "voice profiles: noted \(built.known.sorted().joined(separator: ", ")) as heard")
-                        } catch {
-                            log(dir, "voice profiles: couldn’t note who was heard: \(error)")
-                        }
+                    switch noted {
+                    case .success:
+                        log(dir, "voice profiles: noted \(built.known.sorted().joined(separator: ", ")) as heard")
+                    case .failure(let error):
+                        log(dir, "voice profiles: couldn’t note who was heard: \(error)")
+                    case nil:
+                        break
                     }
                 } catch {
                     log(dir, "diarization failed (continuing with plain labels): \(error)")
@@ -782,6 +780,18 @@ actor TranscriptionCoordinator {
             }
         }
         return labeler
+    }
+
+    /// The diarized voices named from the registry, and when each known one
+    /// was last heard noted in it (nil when none was known). On the main
+    /// actor, where naming and the Speakers sheet change the voice file too:
+    /// each reads it whole and writes it back, and two at once lost one's
+    /// change — a voice forgotten that moment came back.
+    @MainActor
+    static func matchVoices(_ result: SpeakerDiarizer.Result) -> (labeler: SpeakerLabeler, noted: Result<Void, Error>?) {
+        var registry = SpeakerRegistry()
+        let labeler = SpeakerLabeler(result: result, registry: registry)
+        return (labeler, labeler.known.isEmpty ? nil : Result { try registry.heard(labeler.known) })
     }
 
     /// Each track transcribed and shifted by its start offset, merged by

@@ -8,6 +8,7 @@ extension SelfTest {
         print("\nRound 10: fixes")
         try forgetOnlyThatVoice(c)
         try correctedName(c)
+        try heardOnMain(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -58,6 +59,30 @@ extension SelfTest {
             let registry = SpeakerRegistry()
             c.expect(registry.assign(["s1": [0.25, 0.85, 0.45]]), ["s1": "Grace"],
                      "naming: Gracie corrected to Grace, the next meeting names Grace")
+        }
+    }
+
+    /// #5: who was heard was noted from the transcription actor while the
+    /// Speakers sheet and naming wrote on main, each reading the voice file
+    /// whole and writing it back. Now on main too (`matchVoices`, which the
+    /// compiler holds to the main actor); here, what it does there.
+    private func heardOnMain(_ c: Checks) throws {
+        try r10Scratch("heard") { dir in
+            let file = dir.appendingPathComponent("speakers.json")
+            let restore = Self.setEnv("MEETFACTS_SPEAKERS", file.path)
+            defer { restore() }
+            var sheet = SpeakerRegistry()
+            try sheet.learn(name: "Ann", embedding: [1, 0, 0])
+            try sheet.learn(name: "Kai", embedding: [0, 1, 0])
+            let result = SpeakerDiarizer.Result(
+                turns: [.init(speakerId: "s1", start: 0, end: 5)], embeddings: ["s1": [0.98, 0.1, 0]])
+            let (known, noted): (Set<String>, Bool) = MainActor.assumeIsolated {
+                let match = TranscriptionCoordinator.matchVoices(result)
+                return (match.labeler.known, (try? match.noted?.get()) != nil)
+            }
+            c.expect([known == ["Ann"], noted], [true, true], "heard: the call's voices are named, and noted, on main")
+            c.expect(SpeakerRegistry(file: file, legacy: nil).profiles.map { "\($0.name) \($0.lastHeard != nil)" },
+                     ["Ann true", "Kai false"], "heard: Ann's last heard is in the voice file, Kai's isn't")
         }
     }
 }
