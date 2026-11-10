@@ -38,10 +38,56 @@ struct UpdateAttempt: Codable, Equatable {
     /// What a notification about a failed update, and its menu row, open.
     static let link = "meetfacts:update-failed"
 
-    init(_ item: SUAppcastItem, at: Date) {
+    /// With the notes of every version after the running one up to `item`,
+    /// from the appcast last loaded (`loaded`): a Mac that skipped versions
+    /// showed only the newest one's.
+    @MainActor
+    init(_ item: SUAppcastItem, at: Date, running: String = Self.runningBuild) {
+        let notes = Self.notes(
+            through: Note(item), among: Self.loaded.map(Note.init), after: running)
         self.init(
             version: item.displayVersionString, build: item.versionString, download: item.fileURL,
-            notes: item.itemDescription, notesFormat: item.itemDescriptionFormat, at: at)
+            notes: notes.text, notesFormat: notes.format, at: at)
+    }
+
+    /// The appcast's items, as Sparkle last loaded them.
+    @MainActor static var loaded: [SUAppcastItem] = []
+
+    static var runningBuild: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0" }
+
+    /// One appcast item's notes.
+    struct Note: Equatable {
+        var version: String
+        var build: String
+        var text: String?
+        var format: String?
+
+        init(version: String, build: String, text: String?, format: String? = nil) {
+            (self.version, self.build, self.text, self.format) = (version, build, text, format)
+        }
+
+        init(_ item: SUAppcastItem) {
+            self.init(version: item.displayVersionString, build: item.versionString,
+                      text: item.itemDescription, format: item.itemDescriptionFormat)
+        }
+    }
+
+    /// `newest`'s notes alone, as they are; with versions between `running`
+    /// and it in `items`, every one's as plain text under its version,
+    /// newest first. Pure.
+    static func notes(through newest: Note, among items: [Note], after running: String) -> (text: String?, format: String?) {
+        let compare = SUStandardVersionComparator.default
+        let between = items.filter {
+            compare.compareVersion($0.build, toVersion: running) == .orderedDescending
+                && compare.compareVersion($0.build, toVersion: newest.build) == .orderedAscending
+        }
+        .sorted { compare.compareVersion($0.build, toVersion: $1.build) == .orderedDescending }
+        let sections = ([newest] + between).compactMap { note -> String? in
+            let plain = whatsNew(note.text, format: note.format)
+            return plain.isEmpty ? nil : "Meetfacts \(note.version)\n\(plain)"
+        }
+        guard !between.isEmpty, !sections.isEmpty else { return (newest.text, newest.format) }
+        return (sections.joined(separator: "\n\n"), "plain-text")
     }
 
     init(
@@ -215,7 +261,15 @@ final class WhatsNewWindow {
         window.setContentSize(host.fittingSize)
         window.center()
         self.window = window
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        // In front, never focused: it turns up after an update, in the
+        // middle of whatever was being typed.
+        window.orderFrontRegardless()
+    }
+}
+
+extension Updater {
+    /// Every item, for What's New after skipped versions (`UpdateAttempt.loaded`).
+    func updater(_ updater: SPUUpdater, didFinishLoading appcast: SUAppcast) {
+        UpdateAttempt.loaded = appcast.items
     }
 }
