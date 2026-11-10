@@ -66,6 +66,11 @@ struct Session: Identifiable, Equatable {
     /// still sorts and groups correctly.
     var date: Date? { started ?? SessionStore.date(fromFolderName: dir.lastPathComponent) }
 
+    /// Next to nothing recorded outside its pauses, which `duration_seconds`
+    /// leaves out. Pauses and no words then mean it was paused throughout;
+    /// with an hour recorded besides, nothing reached the microphone.
+    var pausedThroughout: Bool { (duration ?? 0) < 2 }
+
     /// The record's name, for the title bar.
     ///
     /// `2026.09.15-1432` is a directory name, not a title. Most sessions have

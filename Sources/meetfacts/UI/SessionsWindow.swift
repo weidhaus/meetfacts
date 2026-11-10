@@ -2206,8 +2206,8 @@ private struct TranscriptPane: View {
 
     var body: some View {
         Group {
-            // Paused for all of it: the pauses are what there is to show,
-            // and nothing about the microphone went wrong.
+            // Pauses and no words: the pause markers, and under them why
+            // there is nothing else (`column`).
             if !blocks.isEmpty || !trailingPauses.isEmpty {
                 ScrollViewReader { proxy in
                     reading(proxy)
@@ -2215,14 +2215,7 @@ private struct TranscriptPane: View {
             } else if loaded && nothingSaid {
                 // Not "Not Transcribed Yet": it was, and transcribing it
                 // again would write the same empty file.
-                Empty(
-                    title: "Nothing Was Said", symbol: "speaker.slash",
-                    message: "Meetfacts transcribed this recording and found no speech in it, so "
-                        + "there is nothing to read or summarize. If people were talking, test the "
-                        + "microphone and system audio with Sound Check in the M menu."
-                ) {
-                    Button("Move to Trash…") { model.requestTrash([session]) }
-                }
+                nothingWasSaid
             } else if loaded {
                 NoTranscriptView(
                     session: session, reason: noTranscript, logTail: logTail,
@@ -2349,7 +2342,11 @@ private struct TranscriptPane: View {
                 .id(block.id)
             }
             ForEach(trailingPauses, id: \.self) { PauseMarker(pause: $0) }
-            if blocks.isEmpty { pausedThroughout }
+            // Paused for all of it, and nothing about the microphone went
+            // wrong. Recorded for longer with no words, it needs the advice.
+            if blocks.isEmpty {
+                if session.pausedThroughout { pausedThroughout } else { nothingWasSaid.frame(maxWidth: .infinity) }
+            }
         }
         .scrollTargetLayout()
         .readingColumn()
@@ -2384,6 +2381,17 @@ private struct TranscriptPane: View {
             if !matches.isEmpty {
                 matchBar(proxy)
             }
+        }
+    }
+
+    private var nothingWasSaid: some View {
+        Empty(
+            title: "Nothing Was Said", symbol: "speaker.slash",
+            message: "Meetfacts transcribed this recording and found no speech in it, so "
+                + "there is nothing to read or summarize. If people were talking, test the "
+                + "microphone and system audio with Sound Check in the M menu."
+        ) {
+            Button("Move to Trash…") { model.requestTrash([session]) }
         }
     }
 

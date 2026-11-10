@@ -12,6 +12,7 @@ extension SelfTest {
         try playerFollowsSelection(c)
         busyButtonOpaque(c)
         windowContrast(c)
+        try pausedOrSilent(c)
     }
 
     /// The pause line and what VoiceOver hears for it, rounded once.
@@ -135,5 +136,28 @@ extension SelfTest {
         c.expect(swatches.allSatisfy { $0 >= 3 }, true,
                  "settings: every theme's swatch at 3:1 or more on its card ("
                     + String(format: "lowest %.1f", swatches.min() ?? 0) + ")")
+    }
+
+    /// Pauses and no words: "paused throughout" only when next to nothing
+    /// was recorded besides. An hour on a muted headset with one short pause
+    /// keeps "Nothing Was Said" and its Sound Check advice.
+    private func pausedOrSilent(_ c: Checks) throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("meetfacts-r8-silent-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        try Transcript(engine: "test", model: "test", created_at: "now", segments: [],
+                       pauses: [.init(at_ms: 1_800_000, wall_seconds: 30)]).write(to: dir)
+        // As meta.json has it: whole seconds, the pauses left out.
+        func session(recorded seconds: Int) throws -> Session {
+            try JSONSerialization.data(withJSONObject: ["started": "2026-11-05T10:00:00Z", "duration_seconds": seconds])
+                .write(to: dir.appendingPathComponent("meta.json"))
+            return SessionStore.load(dir: dir)
+        }
+        let muted = try session(recorded: 3_600)
+        c.expect([muted.nothingSaid, muted.pausedThroughout], [true, false],
+                 "silent: one pause, no speech and an hour recorded is Nothing Was Said, with the advice")
+        c.expect(try session(recorded: 0).pausedThroughout, true,
+                 "silent: paused for the whole length is paused throughout")
     }
 }
