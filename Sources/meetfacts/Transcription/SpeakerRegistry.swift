@@ -10,7 +10,7 @@ import Foundation
 /// here that cannot be regenerated. Settings stay in ~/.config (they are
 /// text you edit); voice prints are data, so they moved.
 struct SpeakerRegistry {
-    struct Profile: Codable {
+    struct Profile: Codable, Equatable {
         let name: String
         var embedding: [Float]
         /// How many voices were blended into `embedding` (round 9 contract). Absent in older files.
@@ -42,8 +42,8 @@ struct SpeakerRegistry {
 
     /// Where the registry lived before. Read once, on first use, when the new
     /// path has nothing or can't be read — written to again only to take a
-    /// forgotten voice out (`forget`), and deleted once the new one holds
-    /// every voice it does (`retireLegacy`).
+    /// forgotten voice out (`forget`), and deleted or set aside beside the
+    /// new one once that reads (`retireLegacy`).
     static var legacyURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/meetfacts/speakers.json")
@@ -84,35 +84,47 @@ struct SpeakerRegistry {
         FileManager.default.fileExists(atPath: url.path) && profiles(at: url) == nil
     }
 
-    /// Delete the legacy copy once `current` reads and holds every voice in
-    /// it, by name — or has voices and was saved after the legacy copy, so
-    /// one missing was forgotten (or renamed, or merged) since the copy was
-    /// made. Left behind, it brought a forgotten voice back the moment the
-    /// new registry went (`init` copies it forward again) — and a voice print
-    /// is biometric data someone asked to be rid of. Kept while either file
-    /// can't be read, or the new one is empty and was never edited — and,
-    /// by that second rule, never while an unreadable registry is kept
-    /// beside the new one (`speakers.json.corrupt-…`): saved over that, the
-    /// new file says nothing about which voices were forgotten, and the
-    /// legacy copy may be the only one of them that still reads.
+    /// Retire the legacy copy once both it and `current` read. Deleted only
+    /// when it holds nothing the new file doesn't — every voice in it is
+    /// there by the same name with the same embedding; otherwise kept beside
+    /// the registry (`speakers.json.legacy-<date>`), where `forget` and
+    /// Uninstall reach it, and the voices that differ are named in the log.
+    /// Either way it is gone from where `init` copies forward from, so a
+    /// forgotten voice never comes back. A check by name alone deleted a
+    /// voice print whose name the new file held for someone else's voice,
+    /// and an "edited since" rule deleted voices nothing else held. Kept
+    /// where it is while either file can't be read. Idempotent: a copy of
+    /// the same bytes is not set aside twice.
     @discardableResult
     static func retireLegacy(_ legacy: URL, current: URL) -> Bool {
-        guard let old = profiles(at: legacy), let new = profiles(at: current) else { return false }
-        let edited = !new.isEmpty && SetAside.kept(current, "corrupt").isEmpty
-            && (modified(current) ?? .distantPast) > (modified(legacy) ?? .distantFuture)
-        guard holds(new, every: old) || edited else { return false }
-        return (try? FileManager.default.removeItem(at: legacy)) != nil
+        guard let data = try? Data(contentsOf: legacy),
+            let old = try? JSONDecoder().decode([Profile].self, from: data),
+            let new = profiles(at: current)
+        else { return false }
+        let fm = FileManager.default
+        if holds(new, every: old) {
+            guard (try? fm.removeItem(at: legacy)) != nil else { return false }
+            FileHandle.standardError.write(Data(
+                "removed the old copy of the voice profiles, \(legacy.path): every voice in it is in \(current.path)\n"
+                    .utf8))
+            return true
+        }
+        // By what it holds, not its bytes: an encoder may order keys otherwise.
+        guard let kept = try? SetAside.kept(current, "legacy").first(where: { profiles(at: $0) == old })
+                ?? SetAside.keep(current, "legacy", copying: data),
+            (try? fm.removeItem(at: legacy)) != nil
+        else { return false }
+        let differing = old.filter { !holds(new, every: [$0]) }.map(\.name)
+        FileHandle.standardError.write(Data(
+            ("moved the old copy of the voice profiles, \(legacy.path), beside the new one as "
+                + "\(kept.lastPathComponent): \(differing.joined(separator: ", ")) differ from \(current.path)\n").utf8))
+        return true
     }
 
-    /// Every name in `old` is in `new`.
+    /// Every voice in `old` is in `new` as it is: the same name, the same
+    /// embedding.
     private static func holds(_ new: [Profile], every old: [Profile]) -> Bool {
-        Set(old.map(\.name)).isSubset(of: new.map(\.name))
-    }
-
-    /// From the file system each time: `URL.resourceValues` caches on the
-    /// URL, and a stale date would decide whether voice prints are deleted.
-    private static func modified(_ url: URL) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        old.allSatisfy { voice in new.contains { $0.name == voice.name && $0.embedding == voice.embedding } }
     }
 
     /// Copy the registry forward from an older location, once.
@@ -152,9 +164,7 @@ struct SpeakerRegistry {
             if Self.migrate(from: legacy, to: file) {
                 FileHandle.standardError.write(Data("copied voice profiles to \(file.path)\n".utf8))
             }
-            if Self.retireLegacy(legacy, current: file) {
-                FileHandle.standardError.write(Data("removed the old copy of the voice profiles, \(legacy.path)\n".utf8))
-            }
+            Self.retireLegacy(legacy, current: file)
         }
         let loaded = Self.profiles(at: file)
         profiles = loaded ?? []
@@ -210,17 +220,22 @@ struct SpeakerRegistry {
     mutating func forget(_ name: String) throws {
         profiles.removeAll { $0.name == name }
         try save()
-        // Forgetting is the owner asking for a voice print to be gone, and the
-        // legacy copy may still hold it. The copy goes once every other voice
-        // in it is in the saved file; until then it is written again without
-        // this one, never deleted with voices nothing else holds readably.
-        // No legacy copy under an override (`migrationSource`).
-        guard let legacy, let old = Self.profiles(at: legacy), let new = Self.profiles(at: file) else { return }
-        let rest = old.filter { $0.name != name }
-        if Self.holds(new, every: rest) {
-            try FileManager.default.removeItem(at: legacy)
-        } else if rest.count < old.count {
-            try JSONEncoder().encode(rest).write(to: legacy, options: .atomic)
+        // Forgetting is the owner asking for a voice print to be gone, and an
+        // older copy may still hold it: the legacy file, while it is where it
+        // was, and each copy of it set aside beside the registry. A copy goes
+        // once every other voice in it is in the saved file as it is; until
+        // then it is written again without this one, never deleted with
+        // voices nothing else holds readably. No legacy file under an
+        // override (`migrationSource`); copies beside it are its own.
+        guard let new = Self.profiles(at: file) else { return }
+        for copy in (legacy.map { [$0] } ?? []) + SetAside.kept(file, "legacy") {
+            guard let old = Self.profiles(at: copy) else { continue }
+            let rest = old.filter { $0.name != name }
+            if Self.holds(new, every: rest) {
+                try FileManager.default.removeItem(at: copy)
+            } else if rest.count < old.count {
+                try JSONEncoder().encode(rest).write(to: copy, options: .atomic)
+            }
         }
     }
 
