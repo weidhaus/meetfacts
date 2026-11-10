@@ -4151,12 +4151,15 @@ struct ActionItems: View {
 ///
 /// Replaces the per-session speakers pane, which the bar above the transcript
 /// had already made redundant — naming a voice belongs next to the voice.
-private struct SpeakerManager: View {
+struct SpeakerManager: View {
     /// So the sessions list can pick up names that changed underneath it.
     let onChanged: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var names: [String] = []
+    /// The search field's text: a registry of hundreds of voices is a long
+    /// scroll for the one to rename.
+    @State private var query = ""
     @State private var renaming: String?
     @State private var typed = ""
     @State private var forgetting: String?
@@ -4199,25 +4202,39 @@ private struct SpeakerManager: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if !names.isEmpty {
+                SearchField(text: $query, prompt: "Search voices", focusRequests: 0)
+                    .padding(.top, Studio.Space.s)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Studio.Space.l)
     }
 
+    /// The names whose letters include `query`, ignoring case and accents. Pure.
+    nonisolated static func matching(_ names: [String], _ query: String) -> [String] {
+        let wanted = query.trimmingCharacters(in: .whitespaces)
+        return wanted.isEmpty ? names : names.filter { $0.localizedStandardContains(wanted) }
+    }
+
     @ViewBuilder
     private var content: some View {
+        let shown = Self.matching(names, query)
         if names.isEmpty {
             Empty(
                 title: "No Voices Yet",
                 symbol: "person.2",
                 message: "Name a speaker above a transcript and the voice is remembered here.")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if shown.isEmpty {
+            Empty(title: "No Matches", symbol: "magnifyingglass", message: "No voice’s name contains “\(query)”.")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(names, id: \.self) { name in
+                    ForEach(shown, id: \.self) { name in
                         row(name)
-                        if name != names.last { Rule() }
+                        if name != shown.last { Rule() }
                     }
                 }
             }
