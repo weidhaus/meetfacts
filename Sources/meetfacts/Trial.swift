@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The 30-day trial, stored in two places.
 ///
@@ -46,14 +47,26 @@ enum Trial {
         return "com.meetfacts.Meetfacts.trial"
     }
 
-    /// When the trial began, or nil if it never has.
-    ///
+    /// When the trial began, as the clock reads time now, or nil if it never
+    /// has: the stored start (`stored`), moved back by however far the clock
+    /// is behind the latest time it has been seen at (`latest`), so setting
+    /// it back does not lengthen the trial.
+    static func started() -> Date? {
+        guard let start = stored() else { return nil }
+        let clock = Date()
+        return started(start, clock: clock, latest: latest(clock))
+    }
+
     /// The earlier of the two records: a reinstall writes a new file beside a
     /// keychain item that remembers the first run, and the older date is the
     /// true one.
-    static func started() -> Date? {
-        let dates = [fileDate(), keychainDate()].compactMap { $0 }
-        return dates.min()
+    static func stored() -> Date? {
+        [fileDate(), keychainDate()].compactMap { $0 }.min()
+    }
+
+    /// `start`, moved back by however far `clock` is behind `latest`. Pure.
+    static func started(_ start: Date, clock: Date, latest: Date) -> Date {
+        start.addingTimeInterval(-max(0, latest.timeIntervalSince(clock)))
     }
 
     /// Begin the trial if it has not begun, and repair a half-missing record.
@@ -66,7 +79,7 @@ enum Trial {
         // Whole seconds, because that is all the stored form keeps. Returning
         // the sub-second `now` would hand back a date that never equals what
         // the next read produces.
-        let begin = started() ?? Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
+        let begin = stored() ?? Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
         if fileDate() != begin { writeFile(begin) }
         if keychainDate() != begin { writeKeychain(begin) }
         return begin
@@ -86,6 +99,66 @@ enum Trial {
     /// When a trial begun at `start` ends.
     static func end(started start: Date) -> Date {
         start.addingTimeInterval(Double(days) * 86_400)
+    }
+
+    // MARK: - The clock set back
+
+    /// The latest time the clock has been seen at, kept beside the trial
+    /// file by the menu-bar app (`keepSeen`).
+    static var seenURL: URL { supportURL.appendingPathExtension("seen") }
+
+    /// How often `seenURL` is written while the app runs: a clock set back
+    /// by less than this, across a relaunch, gains at most that much.
+    static let seenEvery: TimeInterval = 6 * 3600
+
+    private struct Seen {
+        var keeping = false
+        var latest: Date?
+        /// `MicRecorder.continuous` when `latest` was.
+        var tick: TimeInterval = 0
+        var written: Date?
+    }
+
+    private static let seen = Mutex(Seen())
+
+    /// The menu-bar app keeps the latest time seen (`Run`). The CLI and
+    /// selftest neither read nor write it: they take the clock as it is.
+    static func keepSeen() { seen.withLock { $0.keeping = true } }
+
+    /// The latest time this Mac has been seen at: `clock`, or — set back
+    /// since — the latest before, moved on by the time this process has run.
+    /// ponytail: across a relaunch, time while the app was not running is
+    /// not counted; a forward jump, once seen, stays until the clock passes it.
+    static func latest(_ clock: Date = Date()) -> Date {
+        seen.withLock { state in
+            guard state.keeping else { return clock }
+            let tick = MicRecorder.continuous
+            if state.latest == nil {
+                state.latest = (try? String(contentsOf: seenURL, encoding: .utf8))
+                    .flatMap { ISO8601DateFormatter().date(from: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                state.written = state.latest
+                state.tick = tick
+            }
+            let latest = latest(clock: clock, tick: tick, last: state.latest.map { ($0, state.tick) })
+            state.latest = latest
+            state.tick = tick
+            if state.written.map({ latest.timeIntervalSince($0) < seenEvery }) != true {
+                state.written = latest
+                let text = ISO8601DateFormatter().string(from: latest)
+                try? FileManager.default.createDirectory(
+                    at: seenURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? Data(text.utf8).write(to: seenURL, options: .atomic)
+                FileHandle.standardError.write(Data("trial: noted the time, \(text), in \(seenURL.path)\n".utf8))
+            }
+            return latest
+        }
+    }
+
+    /// The later of `clock` and the last look, moved on by the continuous
+    /// clock since then (`tick`). Pure.
+    static func latest(clock: Date, tick: TimeInterval, last: (latest: Date, tick: TimeInterval)?) -> Date {
+        guard let last else { return clock }
+        return max(clock, last.latest.addingTimeInterval(max(0, tick - last.tick)))
     }
 
     // MARK: - Application Support

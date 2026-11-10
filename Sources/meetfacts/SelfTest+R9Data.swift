@@ -169,6 +169,21 @@ extension SelfTest {
             c.expect(meta?["duration_seconds"] as? Int, 120, "length: meta.json says two minutes, not none")
             c.expect(MicRecorder.continuous >= k0, true, "length: the continuous clock never runs back")
         }
+        let day: TimeInterval = 86_400
+        let seen = Date(timeIntervalSince1970: 1_794_052_800), back = seen.addingTimeInterval(-10 * day)
+        c.expect(Trial.latest(clock: back, tick: 160, last: (seen, 100)), seen.addingTimeInterval(60),
+                 "trial: set back, the latest time seen counts on with the continuous clock")
+        c.expect(Trial.latest(clock: seen.addingTimeInterval(day), tick: 160, last: (seen, 100)), seen.addingTimeInterval(day),
+                 "trial: running on as it should, the clock is the time")
+        let start = seen.addingTimeInterval(-29.5 * day)
+        c.expect(Entitlement.resolve(record: nil, trialStarted: start, now: back), .trial(daysLeft: 11),
+                 "trial: taken as it reads, a clock set back ten days gave ten days more")
+        c.expect(Entitlement.resolve(
+            record: nil, trialStarted: Trial.started(start, clock: back, latest: seen), now: back), .trial(daysLeft: 1),
+            "trial: counted from the latest time seen, it has the one day left it had")
+        c.expect(Trial.started(start, clock: seen.addingTimeInterval(day), latest: seen.addingTimeInterval(day)), start,
+                 "trial: and a clock that was never set back moves nothing")
+        c.expect(Trial.latest(back), back, "trial: outside the menu-bar app, nothing is kept or read")
     }
 
     /// P1-2: a pause left on blocked meeting nudges and updates for good.

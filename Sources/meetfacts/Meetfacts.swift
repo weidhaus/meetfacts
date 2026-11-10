@@ -41,6 +41,7 @@ struct Run: ParsableCommand {
         // The trial begins because the app opened — no account, no email, no
         // sign-up. Idempotent, so this is also what puts the keychain record
         // back after a delete-and-reinstall.
+        Trial.keepSeen()
         Trial.startIfNeeded()
         try MainActor.assumeIsolated { try runMain() }
     }
