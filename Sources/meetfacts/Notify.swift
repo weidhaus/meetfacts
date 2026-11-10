@@ -437,7 +437,9 @@ func notifyViaAppleScriptForTest() {
     notifyViaAppleScript(title: "Meetfacts — test", body: "Fallback notification.")
 }
 
-/// Stable notification ids (round 9 contract), so a notice can be replaced or withdrawn.
+/// Stable notification ids, so a notice can be replaced or withdrawn: a
+/// session's when it is opened in the window, the nudge when its call is
+/// recorded or over.
 enum NoticeID {
     static func transcriptReady(_ dir: URL) -> String { "meetfacts.transcript-ready.\(dir.lastPathComponent)" }
     static let meetingNudge = "meetfacts.meeting-nudge"
