@@ -609,7 +609,9 @@ struct LocalModelStore: Sendable {
     /// download's `.download-…` untouched for a day. Up to 460 MB each, and
     /// nothing removed them. Only these names, only real folders, and
     /// nothing while an import or a delete holds the lock, in this process
-    /// or another. Returns what it removed, and logs it.
+    /// or another. A `.replaced-…` goes only once the model in it is
+    /// installed and whole (`ready`): a replace that stopped between its two
+    /// moves left it the model's only copy. Returns what it removed, and logs it.
     @discardableResult
     func sweepLeftovers(now: Date = Date()) -> [String] {
         guard let lock = HeldFolder(root), lock.tryLock() else { return [] }
@@ -620,7 +622,8 @@ struct LocalModelStore: Sendable {
             let entry = root.appendingPathComponent(name, isDirectory: true)
             var info = stat()
             guard lstat(entry.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { continue }
-            let locked = [".staging-", ".replaced-", ".removed-"].contains { name.hasPrefix($0) }
+            let locked = [".staging-", ".removed-"].contains { name.hasPrefix($0) }
+                || (name.hasPrefix(".replaced-") && HeldFolder(entry).flatMap(LocalModel.detect(in:)).map { (try? ready($0)) != nil } == true)
             let stale = name.hasPrefix(".download-") && Self.newest(in: entry).map { now.timeIntervalSince($0) > 86_400 } == true
             guard locked || stale, (try? fm.removeItem(at: entry)) != nil else { continue }
             removed.append(name)

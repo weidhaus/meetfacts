@@ -433,7 +433,7 @@ extension SelfTest {
             let root = dir.appendingPathComponent("Models", isDirectory: true)
             let outside = dir.appendingPathComponent("elsewhere", isDirectory: true)
             let old = Date().addingTimeInterval(-2 * 86_400)
-            for name in [".staging-A", ".replaced-B", ".removed-C", ".download-old", ".download-new", "parakeet", ".other-D"] {
+            for name in [".staging-A", ".removed-C", ".download-old", ".download-new", "parakeet", ".other-D"] {
                 try fm.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: true)
                 try Data("x".utf8).write(to: root.appendingPathComponent("\(name)/file"))
             }
@@ -444,6 +444,11 @@ extension SelfTest {
                 try fm.setAttributes([.modificationDate: old], ofItemAtPath: root.appendingPathComponent(path).path)
             }
             let store = LocalModelStore(root: root)
+            // Review: a replace that stopped between its two moves left the
+            // old model only in `.replaced-…`, and the sweep deleted it.
+            try store.importModel(from: LocalModelChecks.synthetic(.diarization, in: dir), allowUnpinned: true)
+            try fm.copyItem(at: store.directory(for: .diarization), to: root.appendingPathComponent(".replaced-B"))
+            try fm.copyItem(at: LocalModelChecks.synthetic(.parakeetV3, in: dir), to: root.appendingPathComponent(".replaced-E"))
             let held = HeldFolder(root)
             c.expect([held?.lock() == true, store.sweepLeftovers().isEmpty], [true, true],
                      "sweep: nothing while an import holds the store's lock")
@@ -451,8 +456,11 @@ extension SelfTest {
             c.expect(store.sweepLeftovers().sorted(), [".download-old", ".removed-C", ".replaced-B", ".staging-A"],
                      "sweep: the store's own leftovers, and a download untouched for a day")
             c.expect(((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).sorted(),
-                     [".download-new", ".other-D", ".staging-file", ".staging-link", "parakeet"],
+                     [".download-new", ".other-D", ".replaced-E", ".staging-file", ".staging-link", "parakeet",
+                      LocalModel.diarization.folder],
                      "sweep: never a download in progress, a model, another name, a file or a link")
+            c.expect(fm.fileExists(atPath: root.appendingPathComponent(".replaced-E").path), true,
+                     "sweep: nor a model set aside by a replace that never finished, the only copy of it")
             c.expect(fm.fileExists(atPath: outside.path), true, "sweep: nor what a link points at")
 
             let model = LocalModel.allCases[0]
