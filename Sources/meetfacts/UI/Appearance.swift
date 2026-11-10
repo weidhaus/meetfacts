@@ -3,17 +3,19 @@ import SwiftUI
 
 /// Colours for the people in a transcript.
 ///
-/// Six muted pairs drawn from the Studio material (amber, sage, slate, mauve,
-/// sea, clay), handed out in the order people first speak in a session — so
-/// the first four voices of any meeting are always four different colours,
-/// which a hash of the label could not promise (three of four came out brown).
-/// Renaming a voice leaves its place in the conversation, and so its colour,
-/// alone. Past six the pairs repeat; the initials and the name still differ.
+/// The two sides of a call, as palette C draws them: you ("me", your
+/// microphone) always in amber, as the player's Me button and your Sound
+/// Check bar; everyone else in blue first, the Them button's, then mauve,
+/// sea and slate in the order they first speak — so the first four remote
+/// voices are four different colours, and none of them is yours. Renaming
+/// a voice leaves its place in the conversation, and so its colour, alone.
+/// Past four remote voices the colours repeat; the initials and the name
+/// still differ, and are always drawn with the colour.
 ///
 /// Every value is opaque and fixed, so the contrast of each pair can be
 /// checked once, in the selftest, rather than hoped for: the ink on the
-/// reading surface, and the ink on its own tint, both at least 4.5:1 in both
-/// appearances.
+/// reading surface, and the ink on its own tint, at least 4.5:1 in both
+/// appearances, and 7:1 with Increase Contrast.
 enum SpeakerPalette {
     struct Pair: Equatable {
         let name: String
@@ -23,29 +25,48 @@ enum SpeakerPalette {
         /// The avatar disc behind the initials.
         let tintLight: UInt32
         let tintDark: UInt32
+        /// The inks with Increase Contrast.
+        let inkLightHC: UInt32
+        let inkDarkHC: UInt32
     }
 
+    /// `pairs[0]` is yours; the rest are handed out to the other voices.
     static let pairs: [Pair] = [
-        Pair(name: "amber", inkLight: 0x8A4B00, inkDark: 0xFFC977, tintLight: 0xFFF0D9, tintDark: 0x3D372B),
-        Pair(name: "sage", inkLight: 0x355B47, inkDark: 0xB9D8C5, tintLight: 0xDCEBE1, tintDark: 0x2E4538),
-        Pair(name: "slate", inkLight: 0x3B5577, inkDark: 0xB3C7E6, tintLight: 0xDEE5EE, tintDark: 0x2F3C52),
-        Pair(name: "mauve", inkLight: 0x6B4566, inkDark: 0xDDB8D6, tintLight: 0xEEDFEB, tintDark: 0x47334A),
-        Pair(name: "sea", inkLight: 0x2E5E63, inkDark: 0xA6D4D6, tintLight: 0xD9EBEC, tintDark: 0x24413F),
-        Pair(name: "clay", inkLight: 0x8A4A3A, inkDark: 0xE8B4A6, tintLight: 0xF3DFD9, tintDark: 0x4A3029),
+        Pair(name: "amber", inkLight: 0x8A4B00, inkDark: 0xFFC977, tintLight: 0xFFF0D9, tintDark: 0x3D372B,
+             inkLightHC: 0x6B3A00, inkDarkHC: 0xFFE2B3),
+        Pair(name: "blue", inkLight: 0x1F3FB8, inkDark: 0xADC2FF, tintLight: 0xE3E9FF, tintDark: 0x2A3352,
+             inkLightHC: 0x16308C, inkDarkHC: 0xD3DEFF),
+        Pair(name: "mauve", inkLight: 0x6B4566, inkDark: 0xDDB8D6, tintLight: 0xEEDFEB, tintDark: 0x47334A,
+             inkLightHC: 0x55344F, inkDarkHC: 0xEDD6E8),
+        Pair(name: "sea", inkLight: 0x2E5E63, inkDark: 0xA6D4D6, tintLight: 0xD9EBEC, tintDark: 0x24413F,
+             inkLightHC: 0x22494D, inkDarkHC: 0xC6E7E8),
+        Pair(name: "slate", inkLight: 0x3B5577, inkDark: 0xB3C7E6, tintLight: 0xDEE5EE, tintDark: 0x2F3C52,
+             inkLightHC: 0x2C4260, inkDarkHC: 0xD0DCEF),
     ]
 
     /// For a name with no session around it — an action item's owner, a
     /// voice in the registry. A per-session colour there would promise an
     /// identity across meetings that nothing backs up.
     static let neutral = Pair(
-        name: "neutral", inkLight: 0x53636B, inkDark: 0xB5BEC2, tintLight: 0xE3E8EA, tintDark: 0x2F383C)
+        name: "neutral", inkLight: 0x53636B, inkDark: 0xB5BEC2, tintLight: 0xE3E8EA, tintDark: 0x2F383C,
+        inkLightHC: 0x3A464C, inkDarkHC: 0xD5DCDF)
 
-    /// Each speaker's slot, by order of first appearance. `speakers` is
-    /// already in reading order (`SessionStore.speakerOrder`).
+    /// Each speaker's slot: 0 for "me", the others 1… by order of first
+    /// appearance. `speakers` is already in reading order
+    /// (`SessionStore.speakerOrder`).
+    /// ponytail: "me" by its label, which is what diarization writes; a
+    /// session where "me" was renamed colours that name as a remote voice.
+    /// Pinning it needs the transcript to say which label is the microphone's.
     static func slots(for speakers: [String]) -> [String: Int] {
         var out: [String: Int] = [:]
+        var remote = 0
         for speaker in speakers where out[speaker] == nil {
-            out[speaker] = out.count % pairs.count
+            if speaker.lowercased() == "me" {
+                out[speaker] = 0
+            } else {
+                out[speaker] = 1 + remote % (pairs.count - 1)
+                remote += 1
+            }
         }
         return out
     }
@@ -66,7 +87,7 @@ enum SpeakerPalette {
 
     static func ink(_ slot: Int?) -> Color {
         let p = pair(slot)
-        return .dynamic(light: p.inkLight, dark: p.inkDark)
+        return Studio.Token(light: p.inkLight, dark: p.inkDark, lightHC: p.inkLightHC, darkHC: p.inkDarkHC).color
     }
 
     static func tint(_ slot: Int?) -> Color {
