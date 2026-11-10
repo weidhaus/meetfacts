@@ -13,6 +13,7 @@ extension SelfTest {
         consentHeight(c)
         accentAsset(c)
         try retiredSettings(c)
+        try linkedSettings(c)
         try corruptPauses(c)
     }
 
@@ -182,6 +183,31 @@ extension SelfTest {
         c.expect(try Data(contentsOf: file) == broken && stamp() == before, true,
                  "config: a file that can't be read is left exactly as it is")
         c.expect(SetAside.kept(file, "broken").isEmpty, false, "and a copy is kept beside it, as before")
+    }
+
+    /// A config.json that is a link, as dotfiles keep it, stays a link:
+    /// `remove`, which every upgrade launch runs, and `set` write the file
+    /// it names, owner-only.
+    private func linkedSettings(_ c: Checks) throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("meetfacts-r8-link-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let target = dir.appendingPathComponent("dotfiles-config.json")
+        let link = dir.appendingPathComponent("config.json")
+        try JSONSerialization.data(withJSONObject: ["theme": "ocean", "alerts_ntfy_token": "tk_invented"]).write(to: target)
+        try fm.createSymbolicLink(at: link, withDestinationURL: target)
+        let restore = Self.setEnv("MEETFACTS_CONFIG", link.path)
+        defer { restore() }
+
+        Config.dropRetiredKeys()
+        try Config.set("auto_stop", to: false)
+        c.expect(try? fm.destinationOfSymbolicLink(atPath: link.path), target.path,
+                 "config: a linked config.json is still the link after remove and set")
+        let object = (try? JSONSerialization.jsonObject(with: Data(contentsOf: target))) as? [String: Any] ?? [:]
+        c.expect(object.keys.sorted(), ["auto_stop", "theme"], "config: and the file it names has both changes")
+        c.expect((try? fm.attributesOfItem(atPath: target.path))?[.posixPermissions] as? Int, 0o600,
+                 "config: that file owner-only")
     }
 
     /// A pauses.json with lengths no recording has: the rebuilt length is

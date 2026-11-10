@@ -281,10 +281,7 @@ enum Config {
     static func remove(_ keys: [String]) throws {
         guard var object = try settings() else { return }
         for key in keys { object.removeValue(forKey: key) }
-        let data = try JSONSerialization.data(
-            withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: path, options: .atomic)
-        try ownerOnly()
+        try write(object)
     }
 
     /// Settings of features that are gone. 1.2.16 removed the ntfy alerts,
@@ -305,10 +302,16 @@ enum Config {
         }
     }
 
-    /// Settings are this account's own, and an atomic write lands with the
-    /// default umask — readable by every account on the Mac.
-    private static func ownerOnly() throws {
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+    /// The whole file, in one atomic write — to the file a link names, as
+    /// one renamed onto the link itself replaced a dotfiles link with a
+    /// plain file. Settings are this account's own, and an atomic write
+    /// lands with the default umask — readable by every account on the Mac.
+    private static func write(_ object: [String: Any]) throws {
+        let file = path.resolvingSymlinksInPath()
+        let data = try JSONSerialization.data(
+            withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
     /// Write a single top-level key, preserving everything else in the file.
@@ -317,10 +320,7 @@ enum Config {
         object[key] = value
         try FileManager.default.createDirectory(
             at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try JSONSerialization.data(
-            withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: path, options: .atomic)
-        try ownerOnly()
+        try write(object)
     }
 
     /// Write one key inside "transcription", keeping the rest of it.
