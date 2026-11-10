@@ -152,8 +152,8 @@ struct UninstallSheet: View {
         }
         .padding(.horizontal, Studio.Space.m)
         .padding(.vertical, Studio.Space.xs)
-        .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Studio.lineSubtle))
+        .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous).stroke(Studio.lineSubtle))
     }
 
     private func paragraph(_ text: String) -> some View {

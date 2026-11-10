@@ -328,7 +328,7 @@ struct LicencePane: View {
             Spacer(minLength: 0)
         }
         .padding(Studio.Space.m)
-        .background(Studio.accentInk.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .background(Studio.accentInk.opacity(0.10), in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
     }
 
     private var disclosureRows: [(String, String)] {

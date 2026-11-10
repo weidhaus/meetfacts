@@ -201,7 +201,7 @@ struct SettingsSection<Content: View>: View {
             }
             .padding(Studio.Space.m)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
+            .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

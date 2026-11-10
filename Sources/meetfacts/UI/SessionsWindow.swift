@@ -1923,7 +1923,7 @@ private struct SessionRow: View {
         // Increase Contrast: a selection that is more than a fill.
         .overlay {
             if contrast == .increased && isSelected {
-                RoundedRectangle(cornerRadius: 6).strokeBorder(primary, lineWidth: 2)
+                RoundedRectangle(cornerRadius: Studio.Radius.inline).strokeBorder(primary, lineWidth: 2)
                     .padding(-Studio.Space.xs)
             }
         }
@@ -2284,7 +2284,7 @@ private struct TranscriptPane: View {
             .focusEffectDisabled()
             .focused($surfaceFocused)
             .overlay {
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: Studio.Radius.inline)
                     .strokeBorder(Studio.controlBorder, lineWidth: 1)
                     .padding(2)
                     .opacity(surfaceFocused ? 1 : 0)
@@ -3085,10 +3085,10 @@ struct BlockView: View {
             // visible outline, so it is clear which of the highlighted
             // paragraphs is the one you just jumped to. With Increase
             // Contrast the surface is opaque and the outline heavier.
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: Studio.Radius.inline)
                 .fill(matchFill))
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: Studio.Radius.inline)
                 .stroke(Studio.accentInk, lineWidth: contrast == .increased ? 2.5 : 1.5)
                 .opacity(isCurrentMatch ? 1 : 0))
         .animation(Motion.spring(reduceMotion), value: isCurrentMatch)
@@ -3155,8 +3155,8 @@ struct BlockView: View {
                 .frame(minHeight: 72)
                 .scrollContentBackground(.hidden)
                 .padding(6)
-                .background(Studio.raised, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Studio.controlBorder, lineWidth: 1))
+                .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.inline))
+                .overlay(RoundedRectangle(cornerRadius: Studio.Radius.inline).stroke(Studio.controlBorder, lineWidth: 1))
                 .onAppear { focus.wrappedValue = .editor }
                 // Escape inside a text view asks for completions; here it
                 // means "never mind".

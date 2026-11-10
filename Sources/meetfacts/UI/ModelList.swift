@@ -50,7 +50,7 @@ struct ModelList: View {
                     }
                 }
             }
-            .background(Studio.raised, in: RoundedRectangle(cornerRadius: 8))
+            .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
 
             serverSettings
 
