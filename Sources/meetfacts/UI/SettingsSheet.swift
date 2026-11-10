@@ -480,6 +480,8 @@ private struct MeetingSettings: View {
     @State private var consent = Config.consentEnabled()
     /// On unless someone turns it off (`auto_stop`).
     @State private var autoStop = Config.load()?["auto_stop"] as? Bool ?? true
+    /// On unless someone turns it off (`notify_transcript_ready`).
+    @State private var transcriptReady = Config.load()?["notify_transcript_ready"] as? Bool ?? true
     /// Kept beside the toggle because the two can disagree: the preference
     /// lives in Meetfacts’ config and the permission lives with macOS, and
     /// removing the app takes the second away without touching the first.
@@ -530,6 +532,15 @@ private struct MeetingSettings: View {
                         feature: .meetingAlerts,
                         note: "Recording from the menu bar works exactly as it does with Pro.")
                 }
+            }
+
+            SettingsSection(title: "After a meeting", failure: failure) {
+                Toggle(
+                    "Notify me when the transcript is ready",
+                    isOn: $transcriptReady.saving(in: "After a meeting", $failure) {
+                        try Config.set("notify_transcript_ready", to: $0)
+                    })
+                note("Opening the recording in the library takes the notification away again.")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
