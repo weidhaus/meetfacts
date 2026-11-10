@@ -11,6 +11,7 @@ extension SelfTest {
         try voiceMatching(c)
         try staleLoginItem(c)
         try clockSetBack(c)
+        proRecheck(c)
         try forgottenPause(c)
         diskHysteresis(c)
         try failedTranscriptions(c)
@@ -266,6 +267,27 @@ extension SelfTest {
         c.expect(Trial.started(start, clock: seen.addingTimeInterval(day), latest: seen.addingTimeInterval(day)), start,
                  "trial: and a clock that was never set back moves nothing")
         c.expect(Trial.latest(back), back, "trial: outside the menu-bar app, nothing is kept or read")
+    }
+
+    /// Review: at a stop, a keychain read that failed — locked, or
+    /// `errSecInteractionNotAllowed` — read as no licence, and switched Pro
+    /// off. The real vault with only its read replaced: no keychain.
+    private func proRecheck(_ c: Checks) {
+        print("\nR9 data: Pro asked again at a stop")
+        let now = Date(timeIntervalSince1970: 1_794_052_800)
+        let ended = now.addingTimeInterval(-40 * 86_400), live = now.addingTimeInterval(-86_400)
+        func vault(_ status: OSStatus) -> KeychainVault {
+            KeychainVault(service: "com.meetfacts.Meetfacts.selftest.licence", copyItem: { _, _ in status })
+        }
+        c.expect([vault(errSecInteractionNotAllowed).lookup() == nil, vault(errSecItemNotFound).lookup() == .some(nil)],
+                 [true, true], "licence: a read the keychain won't perform is no answer, unlike nothing stored")
+        c.expect([errSecInteractionNotAllowed, errSecAuthFailed].map {
+            LicenceStore.proEnded(in: vault($0), trialStarted: ended, now: now)
+        }, [false, false], "recheck: a failed read ends nothing, and so says nothing, though the trial is over")
+        c.expect(LicenceStore.proEnded(in: vault(errSecItemNotFound), trialStarted: ended, now: now), true,
+                 "recheck: nothing stored and the trial over, Pro has ended")
+        c.expect(LicenceStore.proEnded(in: vault(errSecItemNotFound), trialStarted: live, now: now), false,
+                 "recheck: and a trial still running goes on")
     }
 
     /// P1-2: a pause left on blocked meeting nudges and updates for good.

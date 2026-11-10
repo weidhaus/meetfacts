@@ -1558,9 +1558,10 @@ final class AppController {
     /// Pro is held for a run (`RunPro`), so a trial or a licence that ended
     /// while Meetfacts ran for weeks went on until the next launch. Asked
     /// again at each stop with nothing recording: one that has ended stops
-    /// now, never under a meeting, and says so (`noteProEndedIfNeeded`).
+    /// now, never under a meeting, and says so (`noteProEndedIfNeeded`) —
+    /// only when the keychain answered (`LicenceStore.proEnded`).
     private func recheckPro() {
-        guard RunPro.latched, !starting, !LicenceCache.shared.entitlement().allowsPro else { return }
+        guard RunPro.latched, !starting, LicenceStore.proEnded() else { return }
         RunPro.start(false)
         FileHandle.standardError.write(Data("\(Health.stamp()) Pro is off from now: it ended while Meetfacts ran\n".utf8))
         LicenceStore.noteProEndedIfNeeded()

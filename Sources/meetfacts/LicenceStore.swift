@@ -9,12 +9,21 @@ import Foundation
 /// worse than a check nobody wrote.
 protocol LicenceVault: Sendable {
     func read() -> LicenceRecord?
+    /// `read`, told apart from a read that failed: nil when the vault could
+    /// not be asked — a locked keychain, a declined prompt,
+    /// `errSecInteractionNotAllowed` — and `.some(nil)` when nothing is stored.
+    func lookup() -> LicenceRecord??
     @discardableResult func write(_ record: LicenceRecord) -> Bool
     /// Remove the stored record, and say whether it is actually gone.
     ///
     /// Deliberately not `@discardableResult`: a removal whose answer is thrown
     /// away is the bug this return value exists to stop.
     func clear() -> LicenceRemoval
+}
+
+extension LicenceVault {
+    /// A vault whose reads always answer.
+    func lookup() -> LicenceRecord?? { .some(read()) }
 }
 
 /// What happened when the stored licence was asked to go away.
@@ -140,15 +149,21 @@ struct KeychainVault: LicenceVault {
     /// does not need to be DEBUG only.
     var deleteItem: @Sendable (CFDictionary) -> OSStatus = { SecItemDelete($0) }
 
-    func read() -> LicenceRecord? {
-        var lookup = query
-        lookup[kSecReturnData as String] = true
-        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+    /// The read itself, as a value, for the same reason as `deleteItem`.
+    var copyItem: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>) -> OSStatus = { SecItemCopyMatching($0, $1) }
+
+    func read() -> LicenceRecord? { lookup() ?? nil }
+
+    func lookup() -> LicenceRecord?? {
+        var ask = query
+        ask[kSecReturnData as String] = true
+        ask[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(lookup as CFDictionary, &item) == errSecSuccess,
-            let data = item as? Data
-        else { return nil }
-        return LicenceEnvelope.open(data)
+        switch copyItem(ask as CFDictionary, &item) {
+        case errSecSuccess: return .some((item as? Data).flatMap(LicenceEnvelope.open))
+        case errSecItemNotFound: return .some(nil)
+        default: return nil
+        }
     }
 
     @discardableResult
@@ -235,6 +250,16 @@ enum LicenceStore {
     /// the app.
     static func record(in vault: LicenceVault = keychain) -> LicenceRecord? {
         vault.read()
+    }
+
+    /// Whether Pro has ended, for a run that holds it (`RunPro`): asked of
+    /// `vault` itself, not the cache, and only when it answers — the record
+    /// in it, or nothing stored. A read that failed is no answer, and ends
+    /// nothing: a locked keychain read as no licence at all, and switched
+    /// off a Pro that was paid for.
+    static func proEnded(in vault: LicenceVault = keychain, trialStarted: Date? = Trial.started(), now: Date = Date()) -> Bool {
+        guard let record = vault.lookup() else { return false }
+        return !Entitlement.resolve(record: record, trialStarted: trialStarted, now: now).allowsPro
     }
 
     /// What this Mac may do right now. Never blocks, never calls out.
