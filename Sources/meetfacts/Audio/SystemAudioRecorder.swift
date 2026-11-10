@@ -151,7 +151,7 @@ final class SystemAudioRecorder {
         do {
             try open(creatingFileAt: nil)
         } catch {
-            FileHandle.standardError.write(Data("system tap reopen failed: \(error) — retrying\n".utf8))
+            logError(Data("system tap reopen failed: \(error) — retrying\n".utf8))
         }
     }
 
@@ -163,7 +163,7 @@ final class SystemAudioRecorder {
         if last > reopenedAt { failedReopens = 0 }
         if now - max(last, reopenedAt) > MicRecorder.retryInterval(afterFailures: failedReopens) {
             failedReopens += 1
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "\(Health.stamp()) warning: system audio delivered nothing for \(Int(now - last))s — reopening the tap\n"
                     .utf8))
             suspend()
@@ -199,7 +199,7 @@ final class SystemAudioRecorder {
             try open(creatingFileAt: nil)
         } catch {
             // keepAlive reopens it, as after a failed reopening.
-            FileHandle.standardError.write(Data("system tap resume failed: \(error) — retrying\n".utf8))
+            logError(Data("system tap resume failed: \(error) — retrying\n".utf8))
         }
     }
 
@@ -259,7 +259,7 @@ final class SystemAudioRecorder {
             if ids.isEmpty, !bundleIDs.isEmpty {
                 // Nothing to exclude is a normal state — the app simply is not
                 // playing anything — so this records everything, as asked.
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "  none of the excluded apps are playing audio; recording everything\n"
                         .utf8))
             }
@@ -270,7 +270,7 @@ final class SystemAudioRecorder {
             guard !ids.isEmpty else {
                 // A tap scoped to nothing records silence for the whole
                 // meeting. Recording too much beats recording nothing.
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "  none of \(bundleIDs.joined(separator: ", ")) are playing audio yet — recording everything instead. Start playback first to scope the tap.\n"
                         .utf8))
                 return CATapDescription(stereoGlobalTapButExcludeProcesses: [])

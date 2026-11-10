@@ -85,7 +85,7 @@ enum Trial {
         if keychain { writeKeychain(begin) }
         if file || keychain {
             let to = [file ? supportURL.path : nil, keychain ? "the keychain" : nil].compactMap { $0 }
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "trial: wrote its start, \(ISO8601DateFormatter().string(from: begin)), to \(to.joined(separator: " and "))\n".utf8))
         }
         return begin
@@ -158,7 +158,7 @@ enum Trial {
                 try? FileManager.default.createDirectory(
                     at: seenURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? Data(text.utf8).write(to: seenURL, options: .atomic)
-                FileHandle.standardError.write(Data("trial: noted the time, \(text), in \(seenURL.path)\n".utf8))
+                logError(Data("trial: noted the time, \(text), in \(seenURL.path)\n".utf8))
             }
             return latest
         }

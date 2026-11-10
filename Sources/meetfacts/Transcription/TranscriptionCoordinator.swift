@@ -188,7 +188,7 @@ actor TranscriptionCoordinator {
             queue.append(.summary(dir))
         }
         if !transcribe.isEmpty || !summaries.isEmpty {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "resuming \(transcribe.count) untranscribed, \(summaries.count) unsummarized session(s)\n".utf8
             ))
             publishActivity()
@@ -197,7 +197,7 @@ actor TranscriptionCoordinator {
         // A crash that launchd relaunched within seconds left tracks written
         // within the minute, which reads as live until the minute is up.
         if recover, rescan, !live.isEmpty {
-            FileHandle.standardError.write(Data("left \(live.count) live-looking session(s) for now\n".utf8))
+            logError(Data("left \(live.count) live-looking session(s) for now\n".utf8))
             Task {
                 try? await Task.sleep(for: .seconds(Self.liveWindow + 15))
                 self.resumePending(roots: roots, recover: true, skipping: skipping, rescan: false)
@@ -491,7 +491,7 @@ actor TranscriptionCoordinator {
             guard (try? SetAside.keep(url, "corrupt")) != nil else { return }
         }
         try? data.write(to: url, options: .atomic)
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "recovered interrupted session \(dir.lastPathComponent) — track offsets unknown\n"
                 .utf8))
         compressIfPending(in: dir)
@@ -565,13 +565,13 @@ actor TranscriptionCoordinator {
             // Trashed or moved while it waited: nothing to transcribe, and
             // nothing to say — no "failed", no Retry for a folder that is gone.
             guard Self.exists(dir) else {
-                FileHandle.standardError.write(Data("skipping \(dir.lastPathComponent): the folder is gone\n".utf8))
+                logError(Data("skipping \(dir.lastPathComponent): the folder is gone\n".utf8))
                 continue
             }
             // Done already: an old banner's Retry, or a session queued twice.
             // Its transcript may have been edited, and a second run wrote over it.
             guard !Self.transcribed(dir) else {
-                FileHandle.standardError.write(Data("skipping \(dir.lastPathComponent): it has a transcript\n".utf8))
+                logError(Data("skipping \(dir.lastPathComponent): it has a transcript\n".utf8))
                 withdrawNotification(Self.failureNotice(dir))
                 continue
             }
@@ -599,7 +599,7 @@ actor TranscriptionCoordinator {
                 runHook(for: dir)
             } catch _ where !Self.exists(dir) {
                 // Went while it was being transcribed: as above, quietly.
-                FileHandle.standardError.write(Data("\(dir.lastPathComponent) went while it was transcribed\n".utf8))
+                logError(Data("\(dir.lastPathComponent) went while it was transcribed\n".utf8))
             } catch let problem as LocalModelProblem {
                 // The recording stays exactly where it is. With no
                 // transcript beside it, `resumePending` picks it up again the
@@ -895,7 +895,7 @@ actor TranscriptionCoordinator {
         let version = ParakeetEngine.version(forConfigured: configured)
         publish(.preparingModel)
         if version == nil {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "warning: unknown transcription engine \"\(configured)\" — using parakeet\n".utf8
             ))
         }
@@ -926,9 +926,11 @@ actor TranscriptionCoordinator {
     static func appendLog(_ dir: URL, _ message: String) {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         let url = dir.appendingPathComponent("transcribe.log")
+        // The throwing calls: the others raise an exception Swift can't
+        // catch when the disk is full (`logError`).
         if let handle = FileHandle(forWritingAtPath: url.path) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
             try? handle.close()
         } else {
             try? Data(line.utf8).write(to: url)

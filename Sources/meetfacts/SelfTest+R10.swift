@@ -16,6 +16,7 @@ extension SelfTest {
         soundCheckInCard(c)
         noticesAtLaunch(c)
         isolated(c)
+        try failingWrites(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -190,6 +191,33 @@ extension SelfTest {
                  "selftest: the run has a models folder of its own")
         let listed = MainActor.assumeIsolated { MenuBarController(statusBar: nil).microphones.count }
         c.expect(listed, 0, "selftest: a menu with no status item lists no microphones, so asks CoreAudio about none")
+    }
+
+    /// #1: a full disk aborted the app at its first log line, then at every
+    /// relaunch: `FileHandle.write(_:)` raises when the write fails, and
+    /// Swift can't catch it. Here stderr and a session's transcribe.log are
+    /// a pipe nobody reads, so every write fails, and seeking too; a write
+    /// that raised would end the selftest right here, with 134. SIGPIPE is
+    /// ignored for this check alone, so the write fails rather than kills.
+    private func failingWrites(_ c: Checks) throws {
+        try r10Scratch("failing") { dir in
+            var ends: [Int32] = [0, 0]
+            guard pipe(&ends) == 0 else { return c.expect(false, true, "writes: a pipe to fail on") }
+            close(ends[0])
+            try FileManager.default.createSymbolicLink(
+                atPath: dir.appendingPathComponent("transcribe.log").path, withDestinationPath: "/dev/fd/\(ends[1])")
+            let sigpipe = signal(SIGPIPE, SIG_IGN)
+            fflush(stderr)
+            let saved = dup(2)
+            dup2(ends[1], 2)
+            logError(Data("a line nobody reads\n".utf8))
+            TranscriptionCoordinator.appendLog(dir, "a line nobody reads")
+            dup2(saved, 2)
+            close(saved)
+            close(ends[1])
+            signal(SIGPIPE, sigpipe)
+            c.expect(true, true, "writes: a log line that can't be written, to err.log or transcribe.log, is dropped, not fatal")
+        }
     }
 }
 

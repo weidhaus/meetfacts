@@ -17,7 +17,7 @@ struct Speakers: ParsableCommand {
             let url = URL(
                 fileURLWithPath: (explicit as NSString).expandingTildeInPath, isDirectory: true)
             guard fm.fileExists(atPath: url.appendingPathComponent("transcript.json").path) else {
-                FileHandle.standardError.write(Data("no transcript.json in \(url.path)\n".utf8))
+                logError(Data("no transcript.json in \(url.path)\n".utf8))
                 throw ExitCode(1)
             }
             return url
@@ -28,7 +28,7 @@ struct Speakers: ParsableCommand {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
             .first
         guard let latest else {
-            FileHandle.standardError.write(Data("no transcribed sessions under \(root.path)\n".utf8))
+            logError(Data("no transcribed sessions under \(root.path)\n".utf8))
             throw ExitCode(1)
         }
         return latest
@@ -79,7 +79,7 @@ struct Speakers: ParsableCommand {
             do {
                 try SpeakerNaming.merge(from, into: into, in: dir)
             } catch let error as SpeakerNaming.NamingError {
-                FileHandle.standardError.write(Data("\(error)\n".utf8))
+                logError(Data("\(error)\n".utf8))
                 throw ExitCode(1)
             }
             print("✓ \(SpeakerNaming.canonical(from)) → \(into) in \(dir.lastPathComponent)")
@@ -106,13 +106,13 @@ struct Speakers: ParsableCommand {
             guard let systemTrack = try SessionMeta.read(from: dir)
                 .tracks.first(where: { $0.speaker == "them" })
             else {
-                FileHandle.standardError.write(Data("no system track in \(dir.path)\n".utf8))
+                logError(Data("no system track in \(dir.path)\n".utf8))
                 throw ExitCode(1)
             }
             let offset = TimeInterval(systemTrack.offsetMs) / 1000
             let audio = dir.appendingPathComponent(systemTrack.file)
 
-            FileHandle.standardError.write(
+            logError(
                 Data("re-diarizing \(systemTrack.file) with \(speakers) speaker(s)…\n".utf8))
             let count = speakers
             let result = try runBlocking {
@@ -155,7 +155,7 @@ struct Speakers: ParsableCommand {
             do {
                 result = try SpeakerNaming.rename(label, to: name, in: dir)
             } catch let error as SpeakerNaming.NamingError {
-                FileHandle.standardError.write(Data("\(error)\n".utf8))
+                logError(Data("\(error)\n".utf8))
                 throw ExitCode(1)
             }
 

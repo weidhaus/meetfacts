@@ -29,7 +29,7 @@ struct Install: ParsableCommand {
 
     func run() throws {
         if launchAtLogin == uninstall {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "specify exactly one of --launch-at-login or --uninstall\n".utf8
             ))
             throw ExitCode(64)
@@ -123,7 +123,7 @@ struct Install: ParsableCommand {
         _ = runLaunchctl(["bootout", "gui/\(uid())", url.path])
         let result = runLaunchctl(["bootstrap", "gui/\(uid())", url.path])
         if result.status != 0 {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "warning: launchctl bootstrap exited \(result.status):\n\(result.stderr)\n".utf8
             ))
         }
@@ -181,12 +181,12 @@ struct Install: ParsableCommand {
         // Fall back to the running executable's resolved path.
         let argv0 = CommandLine.arguments.first ?? "meetfacts"
         if argv0.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: argv0) {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "note: /usr/local/bin/meetfacts not found; using \(argv0)\n".utf8
             ))
             return argv0
         }
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "couldn't locate the meetfacts binary. install it to /usr/local/bin/meetfacts first.\n".utf8
         ))
         throw ExitCode(1)
@@ -318,7 +318,7 @@ extension Install {
             // Nowhere to take it from. Say so rather than producing a bundle
             // that only fails at launch.
             let where_ = "beside \(built.path) or in \(appBundleURL.path)"
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "Sparkle.framework not found \(where_)\n".utf8))
             throw ExitCode(1)
         }
@@ -335,7 +335,7 @@ extension Install {
             "/usr/bin/ditto",
             ["--arch", "arm64", source.resolvingSymlinksInPath().path, destination.path])
         guard copied.status == 0 else {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "ditto could not copy Sparkle.framework:\n\(copied.stderr)\n".utf8))
             throw ExitCode(1)
         }
@@ -348,7 +348,7 @@ extension Install {
             "/usr/bin/install_name_tool",
             ["-add_rpath", "@executable_path/../Frameworks", exe.path])
         if added.status != 0, !added.stderr.contains("would duplicate path") {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "install_name_tool failed:\n\(added.stderr)\n".utf8))
             throw ExitCode(1)
         }
@@ -390,7 +390,7 @@ extension Install {
             let path = String(entry[..<colon.lowerBound])
             let thinned = run("/usr/bin/lipo", [path, "-thin", "arm64", "-output", path])
             guard thinned.status == 0 else {
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "lipo -thin arm64 failed for \(path):\n\(thinned.stderr)\n".utf8))
                 throw ExitCode(1)
             }
@@ -406,7 +406,7 @@ extension Install {
         arguments.append(url.path)
         let result = run("/usr/bin/codesign", arguments)
         guard result.status == 0 else {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "codesign failed for \(label):\n\(result.stderr)\n".utf8))
             throw ExitCode(1)
         }
@@ -475,7 +475,7 @@ extension Install {
                               minimumSystem: info["LSMinimumSystemVersion"] as? String ?? "26.0")
         // Also before signing. Never a bundle without it.
         guard Self.writePrivacyManifest(into: resources) else {
-            FileHandle.standardError.write(Data("this build carries no PrivacyInfo.xcprivacy\n".utf8))
+            logError(Data("this build carries no PrivacyInfo.xcprivacy\n".utf8))
             throw ExitCode(1)
         }
 
@@ -524,21 +524,21 @@ extension Install {
         arguments.append(staging.path)
         let signed = run("/usr/bin/codesign", arguments)
         guard signed.status == 0 else {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "codesign exited \(signed.status):\n\(signed.stderr)\n".utf8))
             throw ExitCode(1)
         }
         guard run("/usr/bin/codesign", ["--verify", "--strict", staging.path]).status == 0,
             Bundle(url: staging)?.bundleIdentifier == Self.label
         else {
-            FileHandle.standardError.write(Data("staged bundle failed verification\n".utf8))
+            logError(Data("staged bundle failed verification\n".utf8))
             throw ExitCode(1)
         }
         // Apple silicon only: one Intel slice anywhere and Finder calls the
         // app Universal and offers to open it using Rosetta.
         let foreign = Self.nonArm64Binaries(in: staging)
         guard foreign.isEmpty else {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "not arm64 only:\n\(foreign.joined(separator: "\n"))\n".utf8))
             throw ExitCode(1)
         }
@@ -691,7 +691,7 @@ extension Install {
                 """)
         }
         let chosen = found[index]
-        FileHandle.standardError.write(Data("""
+        logError(Data("""
             using the newest of \(found.count) Developer ID identities: \(chosen.id) \(chosen.name) \
             (set DEVELOPER_ID_SHA1 to choose another)
 

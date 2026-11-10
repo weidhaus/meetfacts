@@ -39,7 +39,7 @@ enum Transcode {
             return true
         } catch {
             try? FileManager.default.removeItem(at: temp)
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "  compression failed for \(url.lastPathComponent): \(error) — keeping LPCM\n"
                     .utf8))
             return false

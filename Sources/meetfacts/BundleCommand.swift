@@ -90,7 +90,7 @@ struct BundleCommand: ParsableCommand {
                 identity: identity,
                 polarIdentifiersUnset: PolarConfig.unconfiguredIdentifierNames)
             {
-                FileHandle.standardError.write(Data(blocker.utf8))
+                logError(Data(blocker.utf8))
                 throw ExitCode(1)
             }
         #endif
@@ -113,7 +113,7 @@ struct BundleCommand: ParsableCommand {
         #if !DEBUG
             if info?["CFBundleIconName"] == nil {
                 try? fm.removeItem(at: destination)
-                FileHandle.standardError.write(
+                logError(
                     Data(
                         "✗ refusing to bundle a release build: no Assets.car (Branding/Meetfacts.icon + Xcode actool needed)\n"
                             .utf8))

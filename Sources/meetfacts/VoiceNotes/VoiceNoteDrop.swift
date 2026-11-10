@@ -154,7 +154,7 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
     }
 
     nonisolated static func log(_ message: String) {
-        FileHandle.standardError.write(Data("voice notes · \(message)\n".utf8))
+        logError(Data("voice notes · \(message)\n".utf8))
     }
 }
 

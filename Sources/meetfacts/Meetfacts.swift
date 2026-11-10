@@ -25,6 +25,14 @@ struct Meetfacts: ParsableCommand {
     }
 }
 
+/// A line for stderr, the LaunchAgent's err.log, that never takes the app
+/// down: `FileHandle.write(_:)` raises an Objective-C exception when the
+/// write fails, which Swift can't catch, so a full disk aborted the app at
+/// its first log line, then at every relaunch.
+func logError(_ data: Data) {
+    try? FileHandle.standardError.write(contentsOf: data)
+}
+
 struct Run: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "run",
@@ -79,7 +87,7 @@ struct Run: ParsableCommand {
         // moment either started recording, which reconfigures the audio HAL
         // twice and stalls it audibly.
         if let running = Self.otherRunningInstance() {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "meetfacts is already running (pid \(running)) — leaving it alone\n".utf8))
             throw ExitCode(0)
         }
@@ -90,7 +98,7 @@ struct Run: ParsableCommand {
         if !Updater.launchedByAgent(ProcessInfo.processInfo.environment) {
             let agent = Updater.agentDescription()
             if Updater.shouldHandOff(agent: agent, pid: getpid(), executable: Bundle.main.executablePath) {
-                FileHandle.standardError.write(Data("handing over to the LaunchAgent \(LoginItem.label)\n".utf8))
+                logError(Data("handing over to the LaunchAgent \(LoginItem.label)\n".utf8))
                 // Not booked, this copy carries on rather than leave nothing running.
                 if Updater.handOffToAgent() { throw ExitCode(0) }
             }
@@ -113,7 +121,7 @@ struct Run: ParsableCommand {
         // shown in the menu bar instead, where it can be fixed.
         let checks = DoctorReport.run(recordingsRoot: root)
         if !DoctorReport.allOK(checks) {
-            FileHandle.standardError.write(Data("startup checks reported problems:\n".utf8))
+            logError(Data("startup checks reported problems:\n".utf8))
             DoctorReport.print(checks)
             // print() goes to stdout, which is block-buffered into the agent's
             // out.log — the report would sit unflushed and never be seen.
@@ -145,7 +153,7 @@ struct Run: ParsableCommand {
         let signals = [SIGINT, SIGTERM].map { number in
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler {
-                FileHandle.standardError.write(Data("\nshutting down\n".utf8))
+                logError(Data("\nshutting down\n".utf8))
                 MainActor.assumeIsolated { controller.shutdown(force: true) }
             }
             source.resume()
@@ -153,7 +161,7 @@ struct Run: ParsableCommand {
             return source
         }
 
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "meetfacts up · recordings → \(root.path) · ^C to quit\n".utf8
         ))
         withExtendedLifetime(signals) { app.run() }
@@ -313,7 +321,7 @@ struct SummarizeCommand: ParsableCommand {
         let engine = OMLXEngine(model: "")
         guard let served = try? await engine.models(), !served.isEmpty else { return }
         guard !served.contains(model) else { return }
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "warning: oMLX is not serving \"\(model)\". It has: \(served.joined(separator: ", "))\n"
                 .utf8))
     }
@@ -465,7 +473,7 @@ struct ConfigCommand: ParsableCommand {
             // Create it now rather than failing at the start of a meeting.
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             guard FileManager.default.isWritableFile(atPath: url.path) else {
-                FileHandle.standardError.write(Data("not writable: \(url.path)\n".utf8))
+                logError(Data("not writable: \(url.path)\n".utf8))
                 throw ExitCode(1)
             }
 
@@ -521,7 +529,7 @@ struct ConfigCommand: ParsableCommand {
             try Config.setVoiceNotes("enabled", to: false)
             print("voice_notes = off (the folders are left as they are)")
         default:
-            FileHandle.standardError.write(Data("--voice-notes takes on or off\n".utf8))
+            logError(Data("--voice-notes takes on or off\n".utf8))
             throw ExitCode(1)
         }
         print()
@@ -740,7 +748,7 @@ final class AppController {
         let launch = Heartbeat.launched(after: lastBeat)
         Heartbeat.streak = launch.streak
         if let streak = launch.streak {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "\(Health.stamp()) previous run ended unexpectedly (\(streak.count) in a row)\n".utf8))
         }
         if let notice = launch.notice {
@@ -900,7 +908,7 @@ final class AppController {
         do {
             try folders.create()
         } catch {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "voice notes off: cannot create \(folders.root.path): \(error)\n".utf8))
             return
         }
@@ -910,7 +918,7 @@ final class AppController {
         watcher.start()
         voiceNotes = watcher
         menuBar.acceptVoiceNoteDrops(into: folders)
-        FileHandle.standardError.write(Data("voice notes · watching \(folders.inbox.path)\n".utf8))
+        logError(Data("voice notes · watching \(folders.inbox.path)\n".utf8))
     }
 
     /// Whether problem `id` waits to alert: while notification permission is
@@ -978,7 +986,7 @@ final class AppController {
             attempt.announced = true
             attempt.write()
             menuBar.setUpdateFailed(attempt)
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "\(Health.stamp()) update: \(attempt.version) did not install — this is still \(build)\n".utf8))
             // After the notification delegate is in place, as at a crash.
             let said = attempt
@@ -1359,7 +1367,7 @@ final class AppController {
             self?.micOffNoted = !granted
             if !granted {
                 // Still recorded: the other side is worth keeping on its own.
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "microphone access is off — recording system audio only\n".utf8))
             }
             if say {
@@ -1404,7 +1412,7 @@ final class AppController {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard let self, self.starting else { return }
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "still opening the audio devices after 5s — the microphone or the system-audio tap has not returned\n"
                     .utf8))
             notifyUser(
@@ -1438,7 +1446,7 @@ final class AppController {
             case .success(let newSession):
                 self.session = newSession
                 Config.rememberRoot(root)
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "● recording → \(newSession.dir.path)\n".utf8))
                 // Dropped, not cleared: the next failed start answers a press
                 // of the button, so it must not come back quietly.
@@ -1460,7 +1468,7 @@ final class AppController {
                 // recording to stop: saved and queued as any other.
                 if stopPressed { self.stopSession() }
             case .failure(let error):
-                FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
+                logError(Data("recording start failed: \(error)\n".utf8))
                 // A row in the menu until the next start succeeds, not only a
                 // banner that is gone in five seconds.
                 let why = RecordingSession.whyNotStarted(error)
@@ -1506,7 +1514,7 @@ final class AppController {
         let lasted = session.captured(at: endedClock ?? MicRecorder.continuous)
         session.stop(endedAt: endedAt, endedClock: endedClock)
         let elapsed = Self.format(lasted)
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
         ))
         let dir = session.dir
@@ -1523,7 +1531,7 @@ final class AppController {
         let opens = [Notifications.sessionKey: session.dir.path]
         // Right as the meeting ends — not at the next look at the transcript.
         if !shortfalls.isEmpty {
-            FileHandle.standardError.write(Data("  incomplete: \(shortfalls.joined(separator: " "))\n".utf8))
+            logError(Data("  incomplete: \(shortfalls.joined(separator: " "))\n".utf8))
             notifyUser(
                 title: "Meetfacts — \(title) is incomplete", body: shortfalls.joined(separator: " "),
                 id: "meetfacts.incomplete.\(session.dir.lastPathComponent)", userInfo: opens)
@@ -1565,7 +1573,7 @@ final class AppController {
     private func recheckPro() {
         guard RunPro.latched, !starting, LicenceStore.proEnded() else { return }
         RunPro.start(false)
-        FileHandle.standardError.write(Data("\(Health.stamp()) Pro is off from now: it ended while Meetfacts ran\n".utf8))
+        logError(Data("\(Health.stamp()) Pro is off from now: it ended while Meetfacts ran\n".utf8))
         LicenceStore.noteProEndedIfNeeded()
     }
 
@@ -1666,7 +1674,7 @@ final class AppController {
             break
         case .prompt:
             autoStop.promptedAt = now
-            FileHandle.standardError.write(Data("\(Health.stamp()) auto-stop: the meeting seems over\n".utf8))
+            logError(Data("\(Health.stamp()) auto-stop: the meeting seems over\n".utf8))
             notifyUser(
                 title: "Meetfacts — Meeting seems over, stopping in 60 s",
                 body: (AutoStop.quietLimit(autoStop) == AutoStop.quietAfterCall
@@ -1710,7 +1718,7 @@ final class AppController {
         health.clearAll("rec.")
         longPauseNoted = false
         pausedOnCall = callAppsOnMic
-        FileHandle.standardError.write(Data("\(Health.stamp()) ‖ paused · \(session.dir.path)\n".utf8))
+        logError(Data("\(Health.stamp()) ‖ paused · \(session.dir.path)\n".utf8))
         menuBar.update(
             recording: true, paused: true, elapsed: Self.format(session.captured()), title: recordingTitle,
             mic: session.micName)
@@ -1730,7 +1738,7 @@ final class AppController {
         [NoticeID.meetingNudge, NoticeID.longPause].forEach(withdrawNotification)
         let gap = session.endPause(micUID: Config.inputDeviceUID())
         menuBar.updateResuming()
-        FileHandle.standardError.write(Data("\(Health.stamp()) resuming · \(session.dir.path)\n".utf8))
+        logError(Data("\(Health.stamp()) resuming · \(session.dir.path)\n".utf8))
         Task { [weak self] in
             await Task.detached { session.reopen(afterPause: gap) }.value
             self?.resumed(session)
@@ -1743,7 +1751,7 @@ final class AppController {
         resuming = false
         session.resumed()
         startWatching(from: MicRecorder.uptime)
-        FileHandle.standardError.write(Data("\(Health.stamp()) ● resumed · \(session.dir.path)\n".utf8))
+        logError(Data("\(Health.stamp()) ● resumed · \(session.dir.path)\n".utf8))
         let stopPressed = stopOnceStarted
         stopOnceStarted = false
         if stopPressed { return stopSession() }
@@ -1775,7 +1783,7 @@ final class AppController {
                 id: NoticeID.longPause, userInfo: [Notifications.linkKey: AppLink.menu])
         case .end:
             let title = recordingTitle ?? SessionStore.load(dir: session.dir).title
-            FileHandle.standardError.write(Data("\(Health.stamp()) paused for 12 hours — ending the recording\n".utf8))
+            logError(Data("\(Health.stamp()) paused for 12 hours — ending the recording\n".utf8))
             stopSession()
             notifyUser(
                 title: "Meetfacts — Recording ended after 12 hours paused",
@@ -1911,7 +1919,7 @@ final class AppController {
         let slept = MicRecorder.continuous - since.clock
         let title = recordingTitle ?? SessionStore.load(dir: session.dir).title
         let opens = [Notifications.sessionKey: session.dir.path]
-        FileHandle.standardError.write(Data("\(Health.stamp()) woke after \(Int(slept)) s asleep while recording\n".utf8))
+        logError(Data("\(Health.stamp()) woke after \(Int(slept)) s asleep while recording\n".utf8))
         let after = Self.afterSleep(slept)
         if case .stopped = after {
             stopSession(endedAt: since.date, endedClock: since.clock)

@@ -114,7 +114,7 @@ struct SpeakerRegistry {
         let fm = FileManager.default
         if holds(new, every: old) {
             guard (try? fm.removeItem(at: legacy)) != nil else { return false }
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "removed the old copy of the voice profiles, \(legacy.path): every voice in it is in \(current.path)\n"
                     .utf8))
             return true
@@ -125,7 +125,7 @@ struct SpeakerRegistry {
             (try? fm.removeItem(at: legacy)) != nil
         else { return false }
         let differing = old.filter { !holds(new, every: [$0]) }.count
-        FileHandle.standardError.write(Data(
+        logError(Data(
             ("moved the old copy of the voice profiles, \(legacy.path), beside the new one as "
                 + "\(kept.lastPathComponent): \(differing) of its \(old.count) voices differ from \(current.path)\n").utf8))
         return true
@@ -168,11 +168,11 @@ struct SpeakerRegistry {
             // the only copy of these voices that reads, so it comes forward,
             // and the new one is kept beside it rather than saved over later.
             if Self.unreadable(file), Self.profiles(at: legacy) != nil, let kept = try? SetAside.keep(file, "corrupt") {
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "voice profiles at \(file.path) couldn’t be read — kept as \(kept.lastPathComponent)\n".utf8))
             }
             if Self.migrate(from: legacy, to: file) {
-                FileHandle.standardError.write(Data("copied voice profiles to \(file.path)\n".utf8))
+                logError(Data("copied voice profiles to \(file.path)\n".utf8))
             }
             Self.retireLegacy(legacy, current: file)
         }
@@ -331,7 +331,7 @@ struct SpeakerRegistry {
         if (unreadAtLoad && FileManager.default.fileExists(atPath: file.path)) || Self.unreadable(file) {
             let kept = try SetAside.keep(file, "corrupt")
             unreadAtLoad = false
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "voice profiles at \(file.path) couldn’t be read — kept as \(kept.lastPathComponent)\n".utf8))
         }
         try JSONEncoder().encode(profiles).write(to: file, options: .atomic)

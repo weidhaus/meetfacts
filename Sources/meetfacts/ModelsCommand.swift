@@ -84,7 +84,7 @@ struct ModelsCommand: ParsableCommand {
                     _ = try runBlocking { try await LocalModelDownload(nearby: nil).install(model, into: store) }
                     print("✓ installed \(model.rawValue): every file matches the pinned revision")
                 } catch {
-                    FileHandle.standardError.write(Data("✗ \(model.rawValue): \(error)\n".utf8))
+                    logError(Data("✗ \(model.rawValue): \(error)\n".utf8))
                     throw ExitCode(1)
                 }
             }
@@ -133,7 +133,7 @@ struct ModelsCommand: ParsableCommand {
                 print("network off. Recordings waiting for a transcript are picked up the next time")
                 print("Meetfacts starts.")
             } catch {
-                FileHandle.standardError.write(Data("✗ not imported: \(error)\n".utf8))
+                logError(Data("✗ not imported: \(error)\n".utf8))
                 throw ExitCode(1)
             }
         }
@@ -183,7 +183,7 @@ struct ModelsCommand: ParsableCommand {
                     print(line)
                 }
             } catch {
-                FileHandle.standardError.write(Data("✗ \(error)\n".utf8))
+                logError(Data("✗ \(error)\n".utf8))
                 throw ExitCode(1)
             }
         }

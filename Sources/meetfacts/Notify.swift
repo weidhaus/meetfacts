@@ -169,7 +169,7 @@ enum Notifications {
     /// icon and nothing ever said why.
     static func prepare(ask: Bool = true) {
         guard isBundled else {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "notifications: running outside the app bundle — alerts will use the generic script icon\n"
                     .utf8))
             return
@@ -218,14 +218,14 @@ enum Notifications {
             if let error {
                 // A failed request is not a denial: read what the system holds.
                 refresh()
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "notifications: authorization failed — \(error.localizedDescription)\n".utf8))
             } else {
                 // Now, not on the next refresh, so the menu and the alerts
                 // held for this answer see it straight away.
                 setStatus(ok ? .authorized : .denied)
                 if !ok {
-                    FileHandle.standardError.write(Data(
+                    logError(Data(
                         "notifications: not allowed — System Settings › Notifications › Meetfacts\n".utf8))
                 }
             }
@@ -402,7 +402,7 @@ func notifyUser(
     // problem.
     guard Notifications.isAuthorized else {
         // Not the title: it can be a meeting's, and the log is no place for one.
-        FileHandle.standardError.write(Data("notification not shown (not allowed)\n".utf8))
+        logError(Data("notification not shown (not allowed)\n".utf8))
         return
     }
     let content = UNMutableNotificationContent()
@@ -423,7 +423,7 @@ func notifyUser(
         // authorization had not been granted *yet* is what made the icon
         // wrong every time.
         if let error {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "notification failed (\(error.localizedDescription)) — falling back\n".utf8))
             notifyViaAppleScript(title: title, body: body)
         }

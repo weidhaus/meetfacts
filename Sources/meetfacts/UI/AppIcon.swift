@@ -103,7 +103,7 @@ enum AppIcon {
     }
 
     private static func note(_ why: String) {
-        FileHandle.standardError.write(Data("! no Assets.car, the icon is meetfacts.icns alone: \(why)\n".utf8))
+        logError(Data("! no Assets.car, the icon is meetfacts.icns alone: \(why)\n".utf8))
     }
 
     /// The icon's tile `points` wide, for the lockup beside the name (About,

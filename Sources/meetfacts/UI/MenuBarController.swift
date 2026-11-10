@@ -359,7 +359,7 @@ final class MenuBarController: NSObject {
             try write()
             onSettingSaved?(what, nil)
         } catch {
-            FileHandle.standardError.write(Data("could not save \(what): \(error)\n".utf8))
+            logError(Data("could not save \(what): \(error)\n".utf8))
             onSettingSaved?(what, error)
         }
     }

@@ -195,7 +195,7 @@ final class MicRecorder: @unchecked Sendable {
             if counted { _padded += Double(frames) / file.processingFormat.sampleRate }
             lock.unlock()
         } catch {
-            FileHandle.standardError.write(Data("mic gap padding failed: \(error)\n".utf8))
+            logError(Data("mic gap padding failed: \(error)\n".utf8))
         }
     }
 
@@ -365,7 +365,7 @@ final class MicRecorder: @unchecked Sendable {
                 try attach(voiceProcessing: false, onto: file, device: preferredDeviceUID)
             } catch {
                 // keepAlive tries again, as after a failed restart.
-                FileHandle.standardError.write(Data("mic resume failed: \(error) — retrying\n".utf8))
+                logError(Data("mic resume failed: \(error) — retrying\n".utf8))
             }
         }
     }
@@ -396,7 +396,7 @@ final class MicRecorder: @unchecked Sendable {
         // Restarting, the one running answers it; a device picked meanwhile is
         // taken once it is done (`restarted`).
         guard isRecording, !paused, url != nil, !restarting else { return }
-        FileHandle.standardError.write(Data(
+        logError(Data(
             "\(Health.stamp()) warning: \(why) — restarting mic capture\n".utf8))
         restarting = true
         willRestart?()
@@ -425,7 +425,7 @@ final class MicRecorder: @unchecked Sendable {
                     try attach(voiceProcessing: false, onto: track, device: uid)
                 }
             } catch {
-                FileHandle.standardError.write(Data((discarding
+                logError(Data((discarding
                     ? "mic raw fallback failed: \(error) — session continues without mic track\n"
                     : "mic restart failed: \(error) — retrying\n").utf8))
                 if discarding { file = nil }
@@ -606,7 +606,7 @@ final class MicRecorder: @unchecked Sendable {
                 defer { last = at }
                 return String(format: "%@ %.0fms", name, (at - last) * 1000)
             }.joined(separator: " · ")
-            FileHandle.standardError.write(Data("  mic: \(breakdown)\n".utf8))
+            logError(Data("  mic: \(breakdown)\n".utf8))
         }
 
         // A restart keeps writing the track it already has: reopening the URL
@@ -624,13 +624,13 @@ final class MicRecorder: @unchecked Sendable {
                     try input.auAudioUnit.setDeviceID(device.id)
                     activeDevice = device
                 } catch {
-                    FileHandle.standardError.write(Data(
+                    logError(Data(
                         "mic: could not select \(device.name) (\(error)) — using the system default\n"
                             .utf8))
                     activeDevice = nil
                 }
             } else {
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "mic: configured microphone is not connected (\(uid)) — using the system default\n"
                         .utf8))
                 activeDevice = nil
@@ -649,7 +649,7 @@ final class MicRecorder: @unchecked Sendable {
                 input.voiceProcessingOtherAudioDuckingConfiguration =
                     .init(enableAdvancedDucking: false, duckingLevel: .min)
             } catch {
-                FileHandle.standardError.write(Data(
+                logError(Data(
                     "warning: mic voice processing unavailable (\(error)) — recording raw mic\n".utf8
                 ))
                 voice = false
@@ -738,7 +738,7 @@ final class MicRecorder: @unchecked Sendable {
 
         let report = "mic: voiceProcessing=\(input.isVoiceProcessingEnabled) "
             + "input=\(input.outputFormat(forBus: 0)) tap=\(monoFormat)\n"
-        FileHandle.standardError.write(Data(report.utf8))
+        logError(Data(report.utf8))
     }
 
     /// Voice-processing path: the unit converts to the mono client format
@@ -846,7 +846,7 @@ struct WriteFailures {
             line = streak > 0 ? "\(track) track writes work again, after \(streak) failed\n" : nil
             streak = 0
         }
-        if let line { FileHandle.standardError.write(Data(line.utf8)) }
+        if let line { logError(Data(line.utf8)) }
         return line
     }
 }

@@ -629,7 +629,7 @@ struct LocalModelStore: Sendable {
             removed.append(name)
         }
         if !removed.isEmpty {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "models: removed what imports and downloads left in \(root.path): \(removed.joined(separator: ", "))\n".utf8))
         }
         return removed

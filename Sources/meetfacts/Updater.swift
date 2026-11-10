@@ -49,7 +49,7 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     /// Menu action. Sparkle shows its own window from here.
     func checkForUpdates() {
         guard let controller else {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "updates unavailable — the updater did not start\n".utf8))
             return
         }
@@ -103,7 +103,7 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     /// would end the recording there.
     func postpone(_ install: @escaping () -> Void, version: String = "") -> Bool {
         guard isRecording() else { return false }
-        FileHandle.standardError.write(Data("update ready — relaunching once the recording stops\n".utf8))
+        logError(Data("update ready — relaunching once the recording stops\n".utf8))
         postponed = install
         onPostponed?(version)
         return true
@@ -355,7 +355,7 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
                     agent: agent, after: seconds, waitForInstall: waitForInstall, uid: getuid(), pid: getpid(),
                     bundle: bundle, build: build))
         guard status == 0 else {
-            FileHandle.standardError.write(Data(
+            logError(Data(
                 "could not book Meetfacts' comeback: launchctl submit exited \(status)\n".utf8))
             return false
         }
@@ -382,7 +382,7 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
         do {
             try task.run()
         } catch {
-            FileHandle.standardError.write(Data("launchctl \(arguments.first ?? "") failed: \(error)\n".utf8))
+            logError(Data("launchctl \(arguments.first ?? "") failed: \(error)\n".utf8))
             return -1
         }
         task.waitUntilExit()
