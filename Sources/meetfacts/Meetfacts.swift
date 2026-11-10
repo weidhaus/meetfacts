@@ -98,6 +98,8 @@ struct Run: ParsableCommand {
             if agent == nil { Updater.cancelComeback() }
         }
 
+        Config.dropRetiredKeys()
+
         // Report and carry on — this comment used to say "not fatal" directly
         // above a `throw`. meetfacts is LSUIElement, so exiting here means no
         // window, no icon and no message: a denied microphone made the app

@@ -275,13 +275,34 @@ enum Config {
     /// Light / dark / system for the sessions window.
     static func appearanceMode() -> String? { load()?["appearance"] as? String }
 
-    static func remove(_ key: String) throws {
+    static func remove(_ key: String) throws { try remove([key]) }
+
+    /// Several keys, in one atomic write.
+    static func remove(_ keys: [String]) throws {
         guard var object = try settings() else { return }
-        object.removeValue(forKey: key)
+        for key in keys { object.removeValue(forKey: key) }
         let data = try JSONSerialization.data(
             withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: path, options: .atomic)
         try ownerOnly()
+    }
+
+    /// Settings of features that are gone. 1.2.16 removed the ntfy alerts,
+    /// and a file from before still held the server's address and its
+    /// token, in plain text.
+    static let retiredKeys = ["alerts_ntfy_url", "alerts_ntfy_token"]
+
+    /// At launch: `retiredKeys` out of the file, in one atomic write, and no
+    /// write at all when none is there. A file that can't be read is left
+    /// exactly as it is (`load` has kept a copy and said so), and nothing
+    /// here stops the launch.
+    static func dropRetiredKeys() {
+        guard let object = try? settings(), retiredKeys.contains(where: { object[$0] != nil }) else { return }
+        do {
+            try remove(retiredKeys)
+        } catch {
+            FileHandle.standardError.write(Data("could not remove the old ntfy settings from \(path.path): \(error)\n".utf8))
+        }
     }
 
     /// Settings are this account's own, and an atomic write lands with the
