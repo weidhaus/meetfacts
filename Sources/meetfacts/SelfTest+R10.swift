@@ -10,6 +10,7 @@ extension SelfTest {
         try correctedName(c)
         try heardOnMain(c)
         try splitVoiceRenamed(c)
+        fallbackAfterStop(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -113,5 +114,17 @@ extension SelfTest {
             try SpeakerNaming.merge("them 1", into: "Ann", in: dir)
             c.expect(sidecar(), ["Ann", "Ann", "Ann"], "merge: both halves are merged")
         }
+    }
+
+    /// #9: the voice-processing fallback, queued, ran after a Stop that came
+    /// first: it deleted the finished mic track and held the microphone.
+    private func fallbackAfterStop(_ c: Checks) {
+        func rebuild(_ discarding: Bool, _ stopped: Bool, _ track: Bool) -> MicRecorder.Rebuild {
+            MicRecorder.rebuild(discarding: discarding, stopped: stopped, hasTrack: track)
+        }
+        c.expect([rebuild(true, true, false), rebuild(true, true, true), rebuild(false, true, true)], [.nothing, .nothing, .nothing],
+                 "mic: a restart queued before Stop builds nothing after it, the fallback included")
+        c.expect([rebuild(true, false, true), rebuild(false, false, true), rebuild(false, false, false)],
+                 [.newTrack, .sameTrack, .nothing], "mic: before it, the fallback starts the track again, a restart carries it on")
     }
 }

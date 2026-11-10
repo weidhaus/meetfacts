@@ -68,6 +68,14 @@ final class MicRecorder: @unchecked Sendable {
         set { lock.lock(); defer { lock.unlock() }; _file = newValue }
     }
 
+    /// Stop has run: set on the main thread, read where a restart queued
+    /// before it builds (`rebuild`).
+    private var _stopped = false
+    private var stopped: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _stopped }
+        set { lock.lock(); defer { lock.unlock() }; _stopped = newValue }
+    }
+
     /// Preferred microphone, by uid, or nil to follow the system default.
     /// Resolved at each record start — see `attach`.
     var preferredDeviceUID: String?
@@ -225,6 +233,7 @@ final class MicRecorder: @unchecked Sendable {
     /// duck the Mac's audio while the meter is open.
     func start(writingTo url: URL?) throws {
         guard !isRecording else { return }
+        stopped = false
         self.url = url
         let voice = url != nil && Config.micVoiceProcessing(), uid = preferredDeviceUID
         try engineQueue.sync { try attach(voiceProcessing: voice, onto: nil, device: uid) }
@@ -254,6 +263,7 @@ final class MicRecorder: @unchecked Sendable {
     func stop() {
         guard isRecording else { return }
         isRecording = false
+        stopped = true
         if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = nil
         // Restarting, the queue has the engine, and lets it go once the
@@ -401,15 +411,17 @@ final class MicRecorder: @unchecked Sendable {
         engineQueue.async { [self] in
             engine.stop()
             engine.inputNode.removeTap(onBus: 0)
+            let track = file
             do {
-                if discarding {
+                switch Self.rebuild(discarding: discarding, stopped: stopped, hasTrack: track != nil) {
+                case .nothing:
+                    break
+                case .newTrack:
                     file = nil
                     firstBufferAt = nil
                     if let url { try? FileManager.default.removeItem(at: url) }
                     try attach(voiceProcessing: false, onto: nil, device: uid)
-                } else if let track = file {
-                    // Never a new file: stopped meanwhile, there is no track,
-                    // and one made now would replace the recording.
+                case .sameTrack:
                     try attach(voiceProcessing: false, onto: track, device: uid)
                 }
             } catch {
@@ -420,6 +432,20 @@ final class MicRecorder: @unchecked Sendable {
             }
             DispatchQueue.main.async { self.restarted(asking: uid) }
         }
+    }
+
+    enum Rebuild: Equatable { case nothing, newTrack, sameTrack }
+
+    /// What a restart builds once `engineQueue` runs it: never anything
+    /// after a Stop that came first, whose track is finished. The
+    /// voice-processing fallback (`discarding`) deleted it then, opened a
+    /// new one and held the microphone until Stop let the engine go. Never
+    /// a new file but for that fallback: with no track there is nothing to
+    /// carry on, and one made now would replace the recording.
+    static func rebuild(discarding: Bool, stopped: Bool, hasTrack: Bool) -> Rebuild {
+        if stopped { return .nothing }
+        if discarding { return .newTrack }
+        return hasTrack ? .sameTrack : .nothing
     }
 
     /// Back on the main thread once a restart has its engine: watched from
