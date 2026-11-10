@@ -394,6 +394,16 @@ actor TranscriptionCoordinator {
         }
     }
 
+    /// The pauses' total, from a pauses.json that may be corrupt: a negative
+    /// length counts as none, and the sum saturates rather than overflowing,
+    /// which trapped and took the launch down with it.
+    static func pausedSeconds(_ pauses: [Transcript.Pause]) -> Int {
+        pauses.reduce(0) { total, pause in
+            let (sum, overflow) = total.addingReportingOverflow(max(0, pause.wall_seconds))
+            return overflow ? .max : sum
+        }
+    }
+
     /// Write a meta.json for a session that never got one, using whatever
     /// tracks are on disk. Start offsets are unknown here — they are measured
     /// live during recording — so both are zero, which can misalign the two
@@ -432,10 +442,11 @@ actor TranscriptionCoordinator {
             .flatMap { try? JSONDecoder().decode([Transcript.Pause].self, from: $0) } ?? []
 
         let iso = ISO8601DateFormatter()
+        let elapsed = max(0, Int(ended.timeIntervalSince(started)))
         var meta: [String: Any] = [
             "started": iso.string(from: started),
             "ended": iso.string(from: ended),
-            "duration_seconds": max(0, Int(ended.timeIntervalSince(started)) - pauses.reduce(0) { $0 + $1.wall_seconds }),
+            "duration_seconds": elapsed - min(elapsed, pausedSeconds(pauses)),
             "files": files,
             "start_offset_ms": ["mic": 0, "system": 0],
             "recovered": true,
