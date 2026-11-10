@@ -141,6 +141,15 @@ extension SelfTest {
             let at = Date(timeIntervalSince1970: 1_800_000_000)
             try registry.heard(["Ann", "nobody"], at: at)
             c.expect(SpeakerRegistry(file: file, legacy: nil).profiles.first?.lastHeard, at, "heard: lastHeard is noted")
+            let raced = dir.appendingPathComponent("raced.json")
+            var sheet = SpeakerRegistry(file: raced, legacy: nil)
+            try sheet.learn(name: "Ann", embedding: [1, 0])
+            try sheet.learn(name: "Kai", embedding: [0, 1])
+            var loaded = SpeakerRegistry(file: raced, legacy: nil)
+            try sheet.forget("Ann")
+            try loaded.heard(["Ann", "Kai"], at: at)
+            c.expect(SpeakerRegistry(file: raced, legacy: nil).profiles.map { [$0.name, "\($0.lastHeard == at)"] },
+                     [["Kai", "true"]], "heard: a voice forgotten between load and save stays forgotten, the rest noted")
             try registry.learn(name: "Bob", embedding: [0, 1])
             try registry.rename("Ann", to: "Bob")
             let bob = SpeakerRegistry(file: file, legacy: nil).profiles.first

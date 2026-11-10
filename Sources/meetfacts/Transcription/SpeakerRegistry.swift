@@ -231,8 +231,13 @@ struct SpeakerRegistry {
     }
 
     /// Note that these voices were matched in a meeting just now
-    /// (`lastHeard`). Saved only when one of them is a profile.
+    /// (`lastHeard`), in the file as it is now rather than as it was
+    /// loaded: saved whole from then, a voice forgotten in the Speakers
+    /// sheet meanwhile came back. Nothing is noted when it can't be read.
+    /// Saved only when one of them is a profile.
     mutating func heard(_ names: Set<String>, at date: Date = Date()) throws {
+        guard let now = Self.profiles(at: file) else { return }
+        profiles = now
         let matched = profiles.indices.filter { names.contains(profiles[$0].name) }
         guard !matched.isEmpty else { return }
         for i in matched { profiles[i].lastHeard = date }
