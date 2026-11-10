@@ -88,27 +88,31 @@ extension SelfTest {
     }
 
     /// The panel keeps the question's height through "Starting…" and the
-    /// second ask, rather than jumping twice.
+    /// second ask, rather than jumping twice — settled, and halfway through
+    /// the fade, while the outgoing phase is still drawn beside the incoming.
     private func consentHeight(_ c: Checks) {
-        let heights: [CGFloat] = MainActor.assumeIsolated {
+        let (heights, fading): ([CGFloat], [CGFloat]) = MainActor.assumeIsolated {
             let model = ConsentModel()
             model.language = .deSie
             let host = NSHostingView(rootView: ConsentView(model: model))
-            @MainActor func settle() -> CGFloat {
-                let end = Date().addingTimeInterval(0.3)
-                while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            @MainActor func settle(_ seconds: TimeInterval = 0.3) -> CGFloat {
+                let end = Date().addingTimeInterval(seconds)
+                while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
                 host.layoutSubtreeIfNeeded()
                 return host.fittingSize.height
             }
-            var out = [settle()]
-            model.phase = .starting
-            out.append(settle())
-            model.phase = .recording
-            out.append(settle())
-            return out
+            var out = [settle()], fading: [CGFloat] = []
+            for phase in [ConsentModel.Phase.starting, .recording] {
+                model.phase = phase
+                fading.append(settle(0.05))
+                out.append(settle())
+            }
+            return (out, fading)
         }
         c.expect(heights[0] > 200 && heights.allSatisfy { abs($0 - heights[0]) < 1 }, true,
                  "consent: asking, starting and recording are one height (\(heights.map { Int($0) }))")
+        c.expect(fading.allSatisfy { abs($0 - heights[0]) < 1 }, true,
+                 "consent: and the same height mid-fade, the two phases on top of each other (\(fading.map { Int($0) }))")
     }
 
     /// The accent AppKit draws selection, checkboxes and focus rings in:

@@ -135,7 +135,9 @@ struct ConsentView: View {
     @State private var askingHeight: CGFloat = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.m) {
+        // On top of each other, not one under the other, while one fades
+        // out and the next in.
+        ZStack(alignment: .topLeading) {
             if model.phase == .asking {
                 asking.transition(.opacity)
             } else {
@@ -154,7 +156,7 @@ struct ConsentView: View {
     }
 
     private var asking: some View {
-        Group {
+        VStack(alignment: .leading, spacing: Studio.Space.m) {
             VStack(alignment: .leading, spacing: Studio.Space.xs) {
                 Text("Meetfacts isn’t recording yet.").font(.headline)
                     .accessibilityAddTraits(.isHeader)
@@ -196,7 +198,7 @@ struct ConsentView: View {
     }
 
     private var afterStart: some View {
-        Group {
+        VStack(alignment: .leading, spacing: Studio.Space.m) {
             if model.phase == .recording {
                 Label {
                     Text("Meetfacts is recording.")
