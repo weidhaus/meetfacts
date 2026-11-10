@@ -101,7 +101,7 @@ struct Run: ParsableCommand {
 
         Config.dropRetiredKeys()
         // Moved or renamed since open at login was switched on, the next
-        // login would start nothing, or an old copy.
+        // login would start nothing.
         LoginItem.repairIfStale()
         Task.detached(priority: .utility) { LocalModelStore.standard.sweepLeftovers() }
         if let logs = try? LoginItem.logPaths() { [logs.out, logs.err].forEach { LoginItem.trimLog(at: $0) } }

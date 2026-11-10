@@ -33,12 +33,19 @@ enum LoginItem {
 
     static var status: Status { status(plist: plistURL, executable: Bundle.main.executablePath) }
 
-    /// Pure but for reading `plist`. Paths are compared with links resolved.
+    /// Pure but for reading `plist`. Paths are compared with links resolved,
+    /// and regardless of case where the volume `executable` is on ignores it.
     static func status(plist: URL, executable: String?) -> Status {
         guard FileManager.default.fileExists(atPath: plist.path) else { return .off }
         let starts = program(in: plist) ?? ""
         guard let executable else { return .ok }
-        func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+        let here = URL(fileURLWithPath: executable)
+        let caseless = (try? here.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames == false
+        func resolved(_ path: String) -> String {
+            let path = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            return caseless ? path.lowercased() : path
+        }
         return !starts.isEmpty && resolved(starts) == resolved(executable) ? .ok : .stale(starts)
     }
 
@@ -52,10 +59,13 @@ enum LoginItem {
             .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
     }
 
-    /// At launch: a plist that starts another copy now starts this one, and
-    /// the log says so. Only from a real install — an app bundle, not on its
-    /// disk image or translocated (`AppLocation`), not a bare binary — whose
-    /// path is still there at the next login. True when it rewrote one.
+    /// At launch: a plist that starts a copy that is gone now starts this
+    /// one, and the log says so. Only from a real install — an app bundle,
+    /// not on its disk image or translocated (`AppLocation`), not a bare
+    /// binary, not under /Volumes — whose path is still there at the next
+    /// login. A plist that starts another copy still there is left alone:
+    /// any copy opened once, a second one in Downloads, took open at login
+    /// over. Settings says so and offers to change it. True when it rewrote one.
     @discardableResult static func repairIfStale() -> Bool {
         repairIfStale(
             plist: plistURL, executable: Bundle.main.executablePath,
@@ -65,9 +75,11 @@ enum LoginItem {
     /// The rest of the plist is kept as it is; one that can't be read is
     /// written new.
     static func repairIfStale(plist url: URL, executable: String?, installed: Bool) -> Bool {
-        guard installed, let executable, case .stale(let was) = status(plist: url, executable: executable) else {
-            return false
-        }
+        guard installed, let executable,
+            !URL(fileURLWithPath: executable).resolvingSymlinksInPath().path.hasPrefix("/Volumes/"),
+            case .stale(let was) = status(plist: url, executable: executable),
+            !FileManager.default.isExecutableFile(atPath: was)
+        else { return false }
         do {
             var agent = agent(at: url) ?? [:]
             var arguments = agent["ProgramArguments"] as? [String] ?? []
