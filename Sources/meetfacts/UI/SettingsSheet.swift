@@ -178,6 +178,8 @@ struct SettingsSection<Content: View>: View {
     var failure: SettingFailure?
     @ViewBuilder var content: Content
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
     private var mine: SettingFailure? { failure?.section == title ? failure : nil }
 
     var body: some View {
@@ -202,8 +204,23 @@ struct SettingsSection<Content: View>: View {
             .padding(Studio.Space.m)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
+            .raisedCardEdge(contrast)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension View {
+    /// With Increase Contrast, a raised card's edge in the control ink: the
+    /// raised grey alone is 1.07:1 against the page there. Cards that float
+    /// (`floatingSurface`) draw their own.
+    func raisedCardEdge(_ contrast: ColorSchemeContrast) -> some View {
+        overlay {
+            if contrast == .increased {
+                RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous)
+                    .strokeBorder(Studio.controlBorder, lineWidth: 1)
+            }
+        }
     }
 }
 
