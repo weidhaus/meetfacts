@@ -13,6 +13,10 @@ struct SpeakerRegistry {
     struct Profile: Codable {
         let name: String
         var embedding: [Float]
+        /// How many voices were blended into `embedding` (round 9 contract). Absent in older files.
+        var samples: Int? = nil
+        /// When this voice was last matched (round 9 contract). Absent in older files.
+        var lastHeard: Date? = nil
     }
 
     /// Overridable through MEETFACTS_SPEAKERS so a test can point somewhere

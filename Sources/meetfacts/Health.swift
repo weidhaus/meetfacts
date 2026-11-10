@@ -50,6 +50,8 @@ final class Health {
         let body: String
         /// What the notification opens when clicked.
         let link: String?
+        /// A stable notification id, so the alert can be withdrawn when its problem clears.
+        var id: String? = nil
     }
 
     static let resolvedAfter: TimeInterval = 60
@@ -67,6 +69,8 @@ final class Health {
     /// menu lists them in this order and the mark names the first.
     private(set) var problems: [Problem] = []
     var onChange: (() -> Void)?
+    /// Withdraws a delivered notification by its id (round 9 contract).
+    var withdraw: ((String) -> Void)?
     /// When an announced occurrence of each id cleared without a "resolved":
     /// its returns are quiet for `cooldown` after. Set only by that clear,
     /// removed only by one that says "resolved".
@@ -197,6 +201,8 @@ enum Heartbeat {
         var recording: String?
         /// That recording was paused. Absent, as from an older copy: not paused.
         var paused: Bool?
+        /// Unclean exits in a row (round 9 contract). Absent, as from an older copy: none counted.
+        var unclean: Int? = nil
     }
 
     static let url = FileManager.default.homeDirectoryForCurrentUser

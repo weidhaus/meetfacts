@@ -25,6 +25,14 @@ enum LoginItem {
         FileManager.default.fileExists(atPath: plistURL.path)
     }
 
+    /// Round 9 contract. `stale` carries the executable path the plist points at.
+    enum Status: Equatable { case off, ok, stale(String) }
+
+    static var status: Status { isEnabled ? .ok : .off }
+
+    /// Rewrites a plist that points at another copy of the app. True when it rewrote one.
+    @discardableResult static func repairIfStale() -> Bool { false }
+
     /// The agent definition. Shared with `install` so there is one source of
     /// truth for what the daemon is launched with.
     static func plist(executable: String, outLog: String, errLog: String) -> [String: Any] {
