@@ -2913,7 +2913,7 @@ struct PauseMarker: View {
             .font(.system(size: ReadingSize.scaled(12, at: readingSize)))
             .foregroundStyle(Studio.textSecondary)
             .frame(maxWidth: .infinity)
-            .accessibilityLabel("Recording paused for \(MenuAnnouncer.spoken(TimeInterval(pause.wall_seconds)))")
+            .accessibilityLabel(pause.spoken)
     }
 }
 
