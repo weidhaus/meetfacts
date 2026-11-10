@@ -13,6 +13,7 @@ extension SelfTest {
         try forgottenPause(c)
         diskHysteresis(c)
         try failedTranscriptions(c)
+        try modelLeftovers(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -310,6 +311,58 @@ extension SelfTest {
             c.expect(Config.notifyTranscriptReady(), true, "transcript ready: on unless switched off")
             try Data(#"{"notify_transcript_ready": false}"#.utf8).write(to: file)
             c.expect(Config.notifyTranscriptReady(), false, "transcript ready: notify_transcript_ready switches it off")
+        }
+    }
+
+    /// P3-14/15: model leftovers were never swept, and an import from HoldFn
+    /// put 480 MB on disk twice.
+    private func modelLeftovers(_ c: Checks) throws {
+        print("\nR9 data: model leftovers")
+        try r9Scratch("models") { dir in
+            let fm = FileManager.default
+            let root = dir.appendingPathComponent("Models", isDirectory: true)
+            let outside = dir.appendingPathComponent("elsewhere", isDirectory: true)
+            let old = Date().addingTimeInterval(-2 * 86_400)
+            for name in [".staging-A", ".replaced-B", ".removed-C", ".download-old", ".download-new", "parakeet", ".other-D"] {
+                try fm.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: true)
+                try Data("x".utf8).write(to: root.appendingPathComponent("\(name)/file"))
+            }
+            try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: root.appendingPathComponent(".staging-link"), withDestinationURL: outside)
+            try Data("x".utf8).write(to: root.appendingPathComponent(".staging-file"))
+            for path in [".download-old/file", ".download-old"] {
+                try fm.setAttributes([.modificationDate: old], ofItemAtPath: root.appendingPathComponent(path).path)
+            }
+            let store = LocalModelStore(root: root)
+            let held = HeldFolder(root)
+            c.expect([held?.lock() == true, store.sweepLeftovers().isEmpty], [true, true],
+                     "sweep: nothing while an import holds the store's lock")
+            held?.unlock()
+            c.expect(store.sweepLeftovers().sorted(), [".download-old", ".removed-C", ".replaced-B", ".staging-A"],
+                     "sweep: the store's own leftovers, and a download untouched for a day")
+            c.expect(((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).sorted(),
+                     [".download-new", ".other-D", ".staging-file", ".staging-link", "parakeet"],
+                     "sweep: never a download in progress, a model, another name, a file or a link")
+            c.expect(fm.fileExists(atPath: outside.path), true, "sweep: nor what a link points at")
+
+            let model = LocalModel.allCases[0]
+            let source = dir.appendingPathComponent("weights.bin")
+            try Data((0..<300_000).map { UInt8($0 % 251) }).write(to: source)
+            var made: [(Int64, String)] = []
+            for (name, clone) in [("cloned.bin", true), ("copied.bin", false)] {
+                let input = try FileHandle(forReadingFrom: source)
+                defer { try? input.close() }
+                made.append(try LocalModelStore.copyFile(model, "weights.bin", from: input, to: dir.appendingPathComponent(name), clone: clone))
+            }
+            c.expect(made.map(\.0), [300_000, 300_000], "import: cloned or copied, the same size")
+            c.expect(made[0].1 == made[1].1 && made[0].1.count == 64, true, "import: and the same hash")
+            c.expect([try Data(contentsOf: dir.appendingPathComponent("cloned.bin")) == Data(contentsOf: source)], [true],
+                     "import: the clone holds the bytes")
+            let input = try FileHandle(forReadingFrom: source)
+            defer { try? input.close() }
+            c.expect([LocalModelStore.clone(input, to: dir.appendingPathComponent("again.bin")),
+                      LocalModelStore.clone(input, to: dir.appendingPathComponent("again.bin"))], [true, false],
+                     "import: a clone on APFS, and never over a file already there")
         }
     }
 }

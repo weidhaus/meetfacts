@@ -459,15 +459,45 @@ struct LocalModelStore: Sendable {
         return entries
     }
 
-    private static func copyFile(
-        _ model: LocalModel, _ path: String, from input: FileHandle, to: URL
+    /// One file, as a clone where the volume can make one (APFS, the same
+    /// volume): HoldFn's 480 MB copy then shares its blocks rather than
+    /// existing twice. Hashed as read back from the clone, which is what is
+    /// installed; anywhere else, copied and hashed as written. `clone` is
+    /// false only in a check.
+    static func copyFile(
+        _ model: LocalModel, _ path: String, from input: FileHandle, to: URL, clone: Bool = true
     ) throws -> (Int64, String) {
+        var info = stat()
+        if fstat(input.fileDescriptor, &info) == 0, Int64(info.st_size) > largestFile {
+            throw LocalModelProblem.tooLarge(model, path)
+        }
+        if clone, Self.clone(input, to: to) {
+            guard let copy = FileHandle(forReadingAtPath: to.path) else {
+                throw LocalModelProblem.copyFailed(model, "cannot read \(to.path)")
+            }
+            defer { try? copy.close() }
+            // Its own mode, not the source's: the source may be anyone's.
+            fchmod(copy.fileDescriptor, 0o644)
+            return try digest(model, path, reading: copy, writing: nil)
+        }
         // A new file or nothing: never written through something already there.
         let descriptor = open(to.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
         guard descriptor >= 0 else { throw LocalModelProblem.copyFailed(model, "cannot write \(to.path)") }
         let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? output.close() }
+        return try digest(model, path, reading: input, writing: output)
+    }
 
+    /// Clone the file `input` is open on to `to`, a new file — never over
+    /// one already there. False where the volume can't.
+    static func clone(_ input: FileHandle, to: URL) -> Bool {
+        fclonefileat(input.fileDescriptor, AT_FDCWD, to.path, UInt32(CLONE_NOFOLLOW)) == 0
+    }
+
+    /// Size and SHA-256 of what `input` holds, written on to `output` if given.
+    private static func digest(
+        _ model: LocalModel, _ path: String, reading input: FileHandle, writing output: FileHandle?
+    ) throws -> (Int64, String) {
         var hasher = SHA256()
         var size: Int64 = 0
         // A pool per chunk, as in `sha256(of:in:)`.
@@ -475,7 +505,7 @@ struct LocalModelStore: Sendable {
             size += Int64(chunk.count)
             guard size <= largestFile else { throw LocalModelProblem.tooLarge(model, path) }
             hasher.update(data: chunk)
-            try output.write(contentsOf: chunk)
+            try output?.write(contentsOf: chunk)
         }
         return (size, hasher.finalize().map { String(format: "%02x", $0) }.joined())
     }
@@ -571,6 +601,42 @@ struct LocalModelStore: Sendable {
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
         try FileManager.default.removeItem(at: aside)
+    }
+
+    /// The leftovers of this store's own work, removed at launch: an
+    /// import's `.staging-…`, a replace's `.replaced-…` and a delete's
+    /// `.removed-…`, each in use only under the store's lock, and a
+    /// download's `.download-…` untouched for a day. Up to 460 MB each, and
+    /// nothing removed them. Only these names, only real folders, and
+    /// nothing while an import or a delete holds the lock, in this process
+    /// or another. Returns what it removed, and logs it.
+    @discardableResult
+    func sweepLeftovers(now: Date = Date()) -> [String] {
+        guard let lock = HeldFolder(root), lock.tryLock() else { return [] }
+        defer { lock.unlock() }
+        let fm = FileManager.default
+        var removed: [String] = []
+        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] {
+            let entry = root.appendingPathComponent(name, isDirectory: true)
+            var info = stat()
+            guard lstat(entry.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { continue }
+            let locked = [".staging-", ".replaced-", ".removed-"].contains { name.hasPrefix($0) }
+            let stale = name.hasPrefix(".download-") && Self.newest(in: entry).map { now.timeIntervalSince($0) > 86_400 } == true
+            guard locked || stale, (try? fm.removeItem(at: entry)) != nil else { continue }
+            removed.append(name)
+        }
+        if !removed.isEmpty {
+            FileHandle.standardError.write(Data(
+                "models: removed what imports and downloads left in \(root.path): \(removed.joined(separator: ", "))\n".utf8))
+        }
+        return removed
+    }
+
+    /// The latest change to `folder` or anything in it.
+    private static func newest(in folder: URL) -> Date? {
+        let key = URLResourceKey.contentModificationDateKey
+        let inside = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [key])?.allObjects as? [URL] ?? []
+        return ([folder] + inside).compactMap { try? $0.resourceValues(forKeys: [key]).contentModificationDate }.max()
     }
 
     // MARK: - Is it still what was imported
@@ -692,6 +758,11 @@ final class HeldFolder {
 
     func unlock() {
         _ = flock(descriptor, LOCK_UN)
+    }
+
+    /// Take it only if nobody holds it now.
+    func tryLock() -> Bool {
+        flock(descriptor, LOCK_EX | LOCK_NB) == 0
     }
 
     /// Open the last name in `path` with `flags`, having walked to it.
