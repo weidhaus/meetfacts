@@ -695,6 +695,12 @@ final class SessionsModel {
         didSet {
             guard selection != oldValue else { return }
             if let selected { player.open(selected.dir) } else { player.stop() }
+            // Opened: its "Transcript ready" or "Transcription failed" has
+            // done its job, and would sit in Notification Center for good.
+            if let dir = selected?.dir {
+                withdraw(NoticeID.transcriptReady(dir))
+                withdraw(TranscriptionCoordinator.failureNotice(dir))
+            }
         }
     }
     var query = ""
@@ -779,6 +785,8 @@ final class SessionsModel {
     @ObservationIgnored let player = SessionPlayer()
     /// Search across every transcript, with what it has read so far.
     @ObservationIgnored let search = TranscriptSearch()
+    /// Withdraws a delivered notification; the selftest watches instead.
+    @ObservationIgnored var withdraw: (String) -> Void = Notifications.withdraw
     /// How the licence is read: the keychain, except in the selftest.
     @ObservationIgnored private let licence: @MainActor () -> Bool
     /// Where what the app is doing is asked: the window controller's
