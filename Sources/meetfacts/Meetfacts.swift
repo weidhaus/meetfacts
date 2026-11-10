@@ -1533,6 +1533,7 @@ final class AppController {
 
         meetingWatcher.start()
         releaseHeldUpdate()
+        if !quitting { recheckPro() }
 
         // On the main actor: the coordinator's snapshot of the enqueue is on
         // the main queue ahead of this continuation, so the hand-over ends
@@ -1542,6 +1543,17 @@ final class AppController {
             self?.handingOver.remove(key)
             self?.activityChanged()
         }
+    }
+
+    /// Pro is held for a run (`RunPro`), so a trial or a licence that ended
+    /// while Meetfacts ran for weeks went on until the next launch. Asked
+    /// again at each stop with nothing recording: one that has ended stops
+    /// now, never under a meeting, and says so (`noteProEndedIfNeeded`).
+    private func recheckPro() {
+        guard RunPro.latched, !starting, !LicenceCache.shared.entitlement().allowsPro else { return }
+        RunPro.start(false)
+        FileHandle.standardError.write(Data("\(Health.stamp()) Pro is off from now: it ended while Meetfacts ran\n".utf8))
+        LicenceStore.noteProEndedIfNeeded()
     }
 
     /// An update's relaunch held back for a recording, or for a start that
