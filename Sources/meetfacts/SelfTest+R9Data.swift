@@ -314,8 +314,10 @@ extension SelfTest {
             session.pause(now: session.startedUptime + 600, clock: k0 + 600, date: d0.addingTimeInterval(600))
             // Uptime stands still while the Mac sleeps; the continuous clock does not.
             let later = k0 + 600 + 12 * hour
-            c.expect(session.pausedFor(clock: later), 12 * hour, "pause: counted on the clock that runs through sleep")
-            c.expect(AppController.afterPause(session.pausedFor(clock: later) ?? 0, noted: true), .end,
+            // To the millisecond: the clock's own value leaves a rounding trace in the sum.
+            let paused = session.pausedFor(clock: later).map { ($0 * 1000).rounded() / 1000 }
+            c.expect(paused, 12 * hour, "pause: counted on the clock that runs through sleep")
+            c.expect(AppController.afterPause(paused ?? 0, noted: true), .end,
                      "pause: so a weekend asleep ends it on waking")
             c.expect(session.captured(at: later), 600, "pause: the recording stands where the pause began")
             session.stop()
