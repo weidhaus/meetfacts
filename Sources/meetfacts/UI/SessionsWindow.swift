@@ -1373,8 +1373,11 @@ private struct DetailColumn: View {
                 title: "No Recordings", symbol: "waveform",
                 message: "Start one here, or from the M in the menu bar."
             ) {
-                Button(model.paused ? "Recording Paused" : model.recording ? "Starting…" : "Start Recording") {
+                Button {
                     try? RecordingIntents.press(start: true)
+                } label: {
+                    Text(model.paused ? "Recording Paused" : model.recording ? "Starting…" : "Start Recording")
+                        .onAccentLabel()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.recording)
@@ -2578,7 +2581,7 @@ struct NoTranscriptView: View {
                 title: "Not Transcribed", symbol: "text.alignleft",
                 message: "Transcription is switched off, so this recording is kept as audio only."
             ) {
-                Button("Turn On Transcription") { turnOn() }
+                Button { turnOn() } label: { Text("Turn On Transcription").onAccentLabel() }
                     .buttonStyle(.borderedProminent)
                 if let problem { problemLine(problem) }
             }
@@ -2588,7 +2591,7 @@ struct NoTranscriptView: View {
                 message: "The recording is kept. It is transcribed as soon as the speech models are "
                     + "installed."
             ) {
-                Button("Open Settings › Models") { model.openSettings(on: .models) }
+                Button { model.openSettings(on: .models) } label: { Text("Open Settings › Models").onAccentLabel() }
                     .buttonStyle(.borderedProminent)
             }
         case .failed:
@@ -2599,7 +2602,7 @@ struct NoTranscriptView: View {
                 message: "The recording is kept, but it is not waiting to be transcribed."
             ) {
                 if retry != nil {
-                    Button("Transcribe Now") { requeue() }
+                    Button { requeue() } label: { Text("Transcribe Now").onAccentLabel() }
                         .buttonStyle(.borderedProminent)
                 }
             }
@@ -2633,7 +2636,7 @@ struct NoTranscriptView: View {
         ) {
             HStack {
                 if retry != nil {
-                    Button("Retry") { requeue() }
+                    Button { requeue() } label: { Text("Retry").onAccentLabel() }
                         .buttonStyle(.borderedProminent)
                 }
                 Button("Show in Finder") {
@@ -3316,13 +3319,16 @@ private struct SummaryPane: View {
             // that would fail.
             BuyPro(bundle: false)
         case .openSettings:
-            Button("Open Settings › Summaries") { model.openSettings(on: .summaries) }
-                .buttonStyle(.borderedProminent)
+            Button { model.openSettings(on: .summaries) } label: {
+                Text("Open Settings › Summaries").onAccentLabel()
+            }
+            .buttonStyle(.borderedProminent)
         case .generate, .tryAgain:
             Button {
                 generate()
             } label: {
                 Label(action == .generate ? "Generate Summary" : "Try Again", systemImage: "sparkles")
+                    .onAccentLabel()
             }
             .buttonStyle(.borderedProminent)
         }
