@@ -151,11 +151,14 @@ struct LicencePane: View {
         }
     }
 
+    /// One symbol per state, as everywhere: the trial is a clock (in the
+    /// menu too), and the free tier the lock its features show below. A
+    /// bare circle read as an unchecked radio button.
     private var symbol: String {
         switch entitlement {
         case .pro: return "checkmark.seal"
         case .trial: return "clock"
-        case .free: return runsPro() ? "clock" : "circle"
+        case .free: return runsPro() ? "clock" : "lock"
         }
     }
 

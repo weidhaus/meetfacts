@@ -1349,7 +1349,7 @@ private struct DetailColumn: View {
             // Not "nothing selected" — several are, and saying otherwise
             // reads as though the click failed.
             Empty(
-                title: "\(model.selection.count) Sessions Selected", symbol: "checklist",
+                title: "\(model.selection.count) Sessions Selected", symbol: "rectangle.stack",
                 message: "Choose one to read it, or move them all to the Trash."
             ) {
                 Button("Move \(model.selection.count) Sessions to Trash…", role: .destructive) {
@@ -1383,7 +1383,7 @@ private struct DetailColumn: View {
     private var emptyLibrary: some View {
         if SessionsWindowController.shared.onToggleRecording != nil {
             Empty(
-                title: "No Recordings", symbol: "waveform",
+                title: "No Recordings", symbol: "record.circle",
                 message: "Start one here, or from the M in the menu bar."
             ) {
                 Button {
@@ -1398,7 +1398,7 @@ private struct DetailColumn: View {
             }
         } else {
             Empty(
-                title: "No Recordings", symbol: "waveform",
+                title: "No Recordings", symbol: "record.circle",
                 message: "Start one from the M in the menu bar.")
         }
     }
