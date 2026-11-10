@@ -81,9 +81,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         // Nothing to see it by and nothing to stop it with: audio carrying on
-        // behind a closed window is a sound with no source. Paused, not
-        // stopped, so reopening the window finds it where it was.
-        model.player.pause()
+        // behind a closed window is a sound with no source. Its files let go
+        // of, not the session, so reopening the window finds it where it was.
+        model.player.release()
         // Tens of megabytes at a thousand meetings, for a window nobody is
         // looking at. Searching again reads the transcripts again.
         Task { [search = model.search] in await search.clear() }
@@ -145,6 +145,8 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
             select(model)
             model.selectFirstIfNone()
         }
+        // The audio the closed window let go of, before its first frame.
+        if let dir = model.player.dir { model.player.open(dir) }
         present(window ?? makeWindow())
     }
 
@@ -693,6 +695,12 @@ final class SessionsModel {
         didSet {
             guard selection != oldValue else { return }
             if let selected { player.open(selected.dir) } else { player.stop() }
+            // Opened: its "Transcript ready" or "Transcription failed" has
+            // done its job, and would sit in Notification Center for good.
+            if let dir = selected?.dir {
+                withdraw(NoticeID.transcriptReady(dir))
+                withdraw(TranscriptionCoordinator.failureNotice(dir))
+            }
         }
     }
     var query = ""
@@ -777,6 +785,8 @@ final class SessionsModel {
     @ObservationIgnored let player = SessionPlayer()
     /// Search across every transcript, with what it has read so far.
     @ObservationIgnored let search = TranscriptSearch()
+    /// Withdraws a delivered notification; the selftest watches instead.
+    @ObservationIgnored var withdraw: (String) -> Void = Notifications.withdraw
     /// How the licence is read: the keychain, except in the selftest.
     @ObservationIgnored private let licence: @MainActor () -> Bool
     /// Where what the app is doing is asked: the window controller's
@@ -3915,7 +3925,7 @@ struct ActionItems: View {
     /// Moves with every read started: a read that finishes after a later
     /// one began, or after a tick, is out of date and gives way.
     @State private var generation = 0
-    /// Speaker colours per session, read once for the sessions listed.
+    /// Speaker colours per session, read as a row with an owner first shows.
     @State private var slots: [Session.ID: [String: Int]] = [:]
     /// The checkbox VoiceOver and the keyboard go to after a tick takes
     /// the one they were on out of the list.
@@ -4018,6 +4028,7 @@ struct ActionItems: View {
                 item: tracked.item, slots: slots[tracked.session.id] ?? [:],
                 focus: ActionRow.Focus(id: tracked.id, spoken: $spoken, keyboard: $focused)
             ) { toggle(tracked) }
+                .task(id: tracked.session.id) { await colour(tracked) }
             // Which meeting said so. A task with no provenance is a task
             // nobody can check, so this is a link rather than a caption.
             Button {
@@ -4058,32 +4069,37 @@ struct ActionItems: View {
         .padding(Studio.Space.l)
     }
 
-    /// Every summary's items, and the speaker colours of the sessions they
-    /// came from, read off the main thread.
+    /// Every summary's items, read off the main thread. Summaries only: a
+    /// transcript read per listed session for its colours took 1.7 s at
+    /// 5,000 recordings (`colour`).
     private func load() async {
         generation += 1
         let mine = generation
         loading = true
         let sessions = sessions
         let done = showingDone
-        let known = Set(slots.keys)
         let read = await Task.detached(priority: .userInitiated) {
-            let items = SessionStore.actionItems(in: sessions, includingDone: done)
-            // ponytail: one transcript read per listed session, once per open;
-            // cache speaker order beside the summary if long libraries feel it.
-            var slots: [Session.ID: [String: Int]] = [:]
-            for session in Set(items.map(\.session.dir)) where !known.contains(session.lastPathComponent) {
-                let transcript = SessionStore.transcript(in: session)
-                let blocks = SessionStore.blocks(from: transcript?.segments ?? [])
-                slots[session.lastPathComponent] = SpeakerPalette.slots(
-                    for: SessionStore.speakerOrder(in: blocks), mic: transcript?.mic)
-            }
-            return (items, slots)
+            SessionStore.actionItems(in: sessions, includingDone: done)
         }.value
         guard !Task.isCancelled, mine == generation else { return }
-        items = read.0
-        slots.merge(read.1) { old, _ in old }
+        items = read
         loading = false
+    }
+
+    /// The speaker colours of the session a row came from, read when a row
+    /// with an owner shows — the only thing they colour — once per session.
+    private func colour(_ tracked: SessionStore.TrackedAction) async {
+        let id = tracked.session.id, dir = tracked.session.dir
+        guard tracked.item.owner?.isEmpty == false, slots[id] == nil else { return }
+        slots[id] = [:]
+        slots[id] = await Task.detached(priority: .userInitiated) { Self.slots(in: dir) }.value
+    }
+
+    /// Each speaker's colour in the session's transcript (`SpeakerPalette.slots`).
+    nonisolated static func slots(in dir: URL) -> [String: Int] {
+        let transcript = SessionStore.transcript(in: dir)
+        let blocks = SessionStore.blocks(from: transcript?.segments ?? [])
+        return SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks), mic: transcript?.mic)
     }
 
     private func toggle(_ tracked: SessionStore.TrackedAction) {
@@ -4135,12 +4151,15 @@ struct ActionItems: View {
 ///
 /// Replaces the per-session speakers pane, which the bar above the transcript
 /// had already made redundant — naming a voice belongs next to the voice.
-private struct SpeakerManager: View {
+struct SpeakerManager: View {
     /// So the sessions list can pick up names that changed underneath it.
     let onChanged: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var names: [String] = []
+    /// The search field's text: a registry of hundreds of voices is a long
+    /// scroll for the one to rename.
+    @State private var query = ""
     @State private var renaming: String?
     @State private var typed = ""
     @State private var forgetting: String?
@@ -4183,25 +4202,39 @@ private struct SpeakerManager: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if !names.isEmpty {
+                SearchField(text: $query, prompt: "Search voices", focusRequests: 0)
+                    .padding(.top, Studio.Space.s)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Studio.Space.l)
     }
 
+    /// The names whose letters include `query`, ignoring case and accents. Pure.
+    nonisolated static func matching(_ names: [String], _ query: String) -> [String] {
+        let wanted = query.trimmingCharacters(in: .whitespaces)
+        return wanted.isEmpty ? names : names.filter { $0.localizedStandardContains(wanted) }
+    }
+
     @ViewBuilder
     private var content: some View {
+        let shown = Self.matching(names, query)
         if names.isEmpty {
             Empty(
                 title: "No Voices Yet",
                 symbol: "person.2",
                 message: "Name a speaker above a transcript and the voice is remembered here.")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if shown.isEmpty {
+            Empty(title: "No Matches", symbol: "magnifyingglass", message: "No voice’s name contains “\(query)”.")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(names, id: \.self) { name in
+                    ForEach(shown, id: \.self) { name in
                         row(name)
-                        if name != names.last { Rule() }
+                        if name != shown.last { Rule() }
                     }
                 }
             }

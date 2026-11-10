@@ -40,6 +40,8 @@ enum Notifications {
         /// The identifier from when the button said Resume Recording.
         static let resumeRecording = "meetfacts.resume-recording"
         static let title = "Start New Recording"
+        /// One request id, so a crash loop's notices replace each other.
+        static let id = "meetfacts.stopped-unexpectedly"
     }
 
     /// userInfo keys: the session folder a notification is about (its full
@@ -348,6 +350,9 @@ enum Notifications {
         }
     }
 
+    /// `withdrawNotification`, by the name `Health.withdraw` is set from.
+    static func withdraw(_ id: String) { withdrawNotification(id) }
+
     static func name(of status: UNAuthorizationStatus) -> String {
         switch status {
         case .notDetermined: return "not determined"
@@ -432,7 +437,9 @@ func notifyViaAppleScriptForTest() {
     notifyViaAppleScript(title: "Meetfacts — test", body: "Fallback notification.")
 }
 
-/// Stable notification ids (round 9 contract), so a notice can be replaced or withdrawn.
+/// Stable notification ids, so a notice can be replaced or withdrawn: a
+/// session's when it is opened in the window, the nudge when its call is
+/// recorded or over.
 enum NoticeID {
     static func transcriptReady(_ dir: URL) -> String { "meetfacts.transcript-ready.\(dir.lastPathComponent)" }
     static let meetingNudge = "meetfacts.meeting-nudge"

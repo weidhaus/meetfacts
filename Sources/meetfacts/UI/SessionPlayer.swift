@@ -46,6 +46,8 @@ final class SessionPlayer: ObservableObject {
     /// a recording whose tracks were moved or never written still opens in
     /// the window, it just has nothing to play.
     func load(_ dir: URL) {
+        // Let go of by a closed window (`release`): back where it was.
+        let resume = dir == self.dir && isEmpty ? time : 0
         stop()
         self.dir = dir
         stamp = Self.stamp(of: dir)
@@ -59,6 +61,7 @@ final class SessionPlayer: ObservableObject {
         // header makes one, and the clock's Int() traps on it.
         duration = SessionStore.recordedLength(longest) ?? 0
         applyVolume()
+        if resume > 0 { seek(to: resume) }
     }
 
     /// Open a session's audio unless it is the one already open, which keeps
@@ -117,6 +120,16 @@ final class SessionPlayer: ObservableObject {
         for player in players { player.pause() }
         playing = false
         stopTicking()
+    }
+
+    /// Close the track files and keep the session and the place: a closed
+    /// window held them open, and the drive they were on would not eject.
+    /// The next `open` of the session opens them again where it was.
+    func release() {
+        pause()
+        you = nil
+        them = nil
+        stamp = []
     }
 
     func stop() {

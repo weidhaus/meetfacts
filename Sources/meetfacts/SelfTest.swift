@@ -152,6 +152,7 @@ struct SelfTest: ParsableCommand {
             ("pauseRecording", pauseRecording),
             ("r8Shell", r8Shell),
             ("r9Data", r9Data),
+            ("r9Alerts", r9Alerts),
         ]
     }
 
