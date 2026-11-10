@@ -14,6 +14,7 @@ extension SelfTest {
         fallbackAfterStop(c)
         try legacyLogNamesNobody(c)
         soundCheckInCard(c)
+        noticesAtLaunch(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -164,6 +165,20 @@ extension SelfTest {
         }
         c.expect(frames, Array(repeating: "20.0 220.0", count: 4),
                  "Sound Check: in the welcome window's card, every row 20 pt in from each side")
+    }
+
+    /// #6: health alerts, the nudge and "Still paused" outlived the run that
+    /// posted them, and nothing withdrew them; the 2-hour pause notice and
+    /// "Speech model needed" had no id to be withdrawn by.
+    private func noticesAtLaunch(_ c: Checks) {
+        let dir = URL(fileURLWithPath: "/tmp/Recordings/2026.11.10-1000")
+        c.expect([Health.noticeID("disk.space"), Health.noticeID("rec.mic.stopped"), NoticeID.meetingNudge, NoticeID.longPause]
+            .map(Notifications.leftOver), [true, true, true, true],
+                 "launch: an earlier run's health alerts, nudge or Still paused, and long pause are withdrawn")
+        c.expect([NoticeID.transcriptReady(dir), TranscriptionCoordinator.failureNotice(dir), NoticeID.speechModelNeeded,
+                  Notifications.StoppedUnexpectedly.id, Updater.availableNotification, "meetfacts.incomplete.2026.11.10-1000"]
+            .map(Notifications.leftOver), [false, false, false, false, false, false],
+                 "launch: what is still true after it stays")
     }
 }
 

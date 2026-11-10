@@ -127,6 +127,7 @@ struct Run: ParsableCommand {
         // in System Settings › Notifications. Not while the welcome window is
         // still to come: it asks at its own step, where the question makes sense.
         Notifications.prepare(ask: !AppController.onboardingPending())
+        Notifications.withdrawLeftovers()
         // Checks the feed once a day without asking first (SUEnableAutomaticChecks):
         // Sparkle's own question came at the second launch, out of nowhere.
         // Settings › About turns it off.
@@ -696,6 +697,7 @@ final class AppController {
             // Only once the speech model is there: speaker models alone would
             // send every waiting recording round to fail again.
             guard (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) != nil else { return }
+            withdrawNotification(NoticeID.speechModelNeeded)
             // Never the recording running now, and nothing rebuilt: mid-run,
             // a folder without meta.json is a recording, not a crashed one.
             let live = [self.session?.dir].compactMap { $0 }
@@ -1499,7 +1501,7 @@ final class AppController {
             if quitting { session.writeMeta(endedAt: endedAt, endedClock: endedClock) }
             return
         }
-        if session.isPaused { withdrawNotification(NoticeID.meetingNudge) }
+        if session.isPaused { [NoticeID.meetingNudge, NoticeID.longPause].forEach(withdrawNotification) }
         let shortfalls = session.shortfalls()
         let lasted = session.captured(at: endedClock ?? MicRecorder.continuous)
         session.stop(endedAt: endedAt, endedClock: endedClock)
@@ -1725,7 +1727,7 @@ final class AppController {
     /// (`stopSession`).
     private func resume(_ session: RecordingSession) {
         resuming = true
-        withdrawNotification(NoticeID.meetingNudge)
+        [NoticeID.meetingNudge, NoticeID.longPause].forEach(withdrawNotification)
         let gap = session.endPause(micUID: Config.inputDeviceUID())
         menuBar.updateResuming()
         FileHandle.standardError.write(Data("\(Health.stamp()) resuming · \(session.dir.path)\n".utf8))
@@ -1770,7 +1772,7 @@ final class AppController {
                 title: "Meetfacts is still paused",
                 body: "\(recordingTitle ?? "The recording") has been paused for 2 hours. Resume or stop it from the menu; "
                     + "it ends by itself after 12 hours.",
-                userInfo: [Notifications.linkKey: AppLink.menu])
+                id: NoticeID.longPause, userInfo: [Notifications.linkKey: AppLink.menu])
         case .end:
             let title = recordingTitle ?? SessionStore.load(dir: session.dir).title
             FileHandle.standardError.write(Data("\(Health.stamp()) paused for 12 hours — ending the recording\n".utf8))

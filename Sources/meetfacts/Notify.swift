@@ -354,6 +354,25 @@ enum Notifications {
     /// `withdrawNotification`, by the name `Health.withdraw` is set from.
     static func withdraw(_ id: String) { withdrawNotification(id) }
 
+    /// At launch: withdraw what a run before this one left delivered about
+    /// a state that ended with it (`leftOver`). Nothing in this run would:
+    /// `Health` withdraws only what it said itself, so a crash, a quit or an
+    /// update left "Only 1.8 GB left" up for good. Delivered before `launch`
+    /// only, so what this run has said meanwhile under the same id stays.
+    static func withdrawLeftovers(before launch: Date = Date()) {
+        guard isBundled else { return }
+        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+            let ids = delivered.filter { $0.date < launch && leftOver($0.request.identifier) }.map(\.request.identifier)
+            if !ids.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
+
+    /// The notices no relaunch keeps true: the health alerts, the meeting
+    /// nudge or "Still paused", and the long pause's.
+    static func leftOver(_ id: String) -> Bool {
+        id.hasPrefix(Health.noticeID("")) || id == NoticeID.meetingNudge || id == NoticeID.longPause
+    }
+
     static func name(of status: UNAuthorizationStatus) -> String {
         switch status {
         case .notDetermined: return "not determined"
@@ -445,4 +464,8 @@ func notifyViaAppleScriptForTest() {
 enum NoticeID {
     static func transcriptReady(_ dir: URL) -> String { "meetfacts.transcript-ready.\(dir.lastPathComponent)" }
     static let meetingNudge = "meetfacts.meeting-nudge"
+    /// "Meetfacts is still paused", 2 hours in: gone once it is resumed or stopped.
+    static let longPause = "meetfacts.long-pause"
+    /// "Speech model needed": gone once the model is installed.
+    static let speechModelNeeded = "meetfacts.speech-model-needed"
 }

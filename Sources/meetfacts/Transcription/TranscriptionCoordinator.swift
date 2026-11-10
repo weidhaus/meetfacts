@@ -617,7 +617,7 @@ actor TranscriptionCoordinator {
                         title: "Meetfacts — Speech model needed",
                         body: "\(title) is kept, not transcribed. Install the model under "
                             + "Settings › Models; it is transcribed once it’s there.",
-                        userInfo: [Notifications.linkKey: AppLink.models])
+                        id: NoticeID.speechModelNeeded, userInfo: [Notifications.linkKey: AppLink.models])
                 }
                 lastFailureWasModels = true
             } catch {
