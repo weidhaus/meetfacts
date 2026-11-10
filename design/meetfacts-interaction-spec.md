@@ -10,7 +10,7 @@
 
 These concepts do not introduce live transcription, a waveform, input meters, recording controls in the window, cloud collaboration, or task management.
 
-**Since implemented, beyond these concepts:** playback of the session's two tracks from a transport under the document title, with per-track muting; transcript timestamps are seek controls; action items are checkboxes that can be pushed to Apple Reminders.
+**Since implemented, beyond these concepts:** playback of the session's two tracks from a transport under the document title, with per-track muting; transcript timestamps are seek controls; action items are checkboxes that can be pushed to Apple Reminders; Pause and Resume Recording; live input meters for both tracks in the menu while recording, and Sound Check.
 
 ## 2. Window, layout, and identity
 
@@ -20,17 +20,17 @@ These concepts do not introduce live transcription, a waveform, input meters, re
 
 Place the document title once, in the content header: **24pt** at the default size, **28pt** for windows at least 1280pt wide. Suppress its duplicate visible toolbar title while retaining the native window’s accessible identity. Keep date, duration, and optional organizer below it. Use **15pt text / 23pt line height** for transcripts, **13pt** controls, and **11pt monospaced numerals** for timestamps. Native system typography provides predictable rendering and selection.
 
-Use the compact lockup, the icon tile and the name, in the library header ([Branding/brand.md](../Branding/brand.md)). The menu-bar glyph is a static 18 pt template image, an optical redraw of the Meeting point mark: idle is a thin M with a small dot whose cuts close at 1x; recording is the M at full weight with open cuts and a big dot, in the app’s systemRed but readable without it; transcribing is the thin M round a hollow ring. Recording takes precedence over transcribing, and transcribing over idle. The app icon follows Chronato’s flat recipe; [Branding/brand.md](../Branding/brand.md) governs both. Do not place large logo artwork behind conversation text.
+Use the compact lockup, the icon tile and the name, in the library header ([Branding/brand.md](../Branding/brand.md)). The menu-bar glyph is a static 18 pt template image, an optical redraw of the Meeting point mark: idle is a thin M with a small dot whose cuts close at 1x; recording is the M at full weight with open cuts and a big dot, in the app’s systemRed but readable without it; paused is the recording's heavy M with a pause sign in the dot's place, never red; transcribing is the thin M round a hollow ring. Recording (paused or not) takes precedence over transcribing, and transcribing over idle. A problem adds a badge in the top-right corner: a filled disc when you are not being recorded, a ring for a warning. The app icon follows Chronato’s flat recipe; [Branding/brand.md](../Branding/brand.md) governs both. Do not place large logo artwork behind conversation text.
 
 ## 3. Appearance and movement
 
-**Proposed Studio Dark:** canvas `#101315`, sidebar `#151A1D`, reading surface `#1D2326`, primary text `#F4F6F5`, muted text `#B5BEC2`, amber accent `#E6BA85`.
+**Studio Dark:** canvas `#101315`, sidebar `#151A1D`, reading surface `#1D2326`, primary text `#F4F6F5`, muted text `#B5BEC2`, amber accent `#FFB547`.
 
-**Proposed Studio Light:** reading surface `#F7F8F7`, sidebar `#E9EDEF`, primary text `#1C2427`, muted text `#53636B`, amber ink `#805019`.
+**Studio Light:** reading surface `#F7F8F7`, sidebar `#E9EDEF`, primary text `#1C2427`, muted text `#53636B`, amber ink `#8A4B00`, amber fill `#B85A00` under white.
 
-Use amber sparingly for identity, selection emphasis, and relevant focus details. Recording keeps its distinct red state. Speaker colors remain subordinate to the text and must never provide the only speaker identification. Avoid translucent text containers, decorative glow, or low-contrast timestamps.
+Use amber sparingly for identity, selection, and relevant focus details (palette C; the art direction §3 has every token). Recording keeps its distinct red state: the system red for the recording dot, `recording-ink` for text. Speaker colors remain subordinate to the text and must never provide the only speaker identification. Avoid translucent text containers, decorative glow, or low-contrast timestamps.
 
-**Existing preference retained:** Match System, Blue, Purple, and Graphite highlight choices. **Proposed preferences:** add Studio to the accent choices, plus a separate System / Light / Dark appearance selector defaulting to System. The concept plates show the Studio accent. Do not silently replace saved accent preferences.
+**Preferences:** a System / Light / Dark appearance, defaulting to System, and five themes that change only the accent: Amber (the default), Graphite, Ocean, Moss and Plum. Sidebar selection, checkboxes and focus rings are drawn by macOS in the app's amber `AccentColor` whatever the theme, and in the accent chosen in System Settings unless that is Multicolor.
 
 Session changes use a 100–140ms content crossfade with stable layout; pane switches use 120ms. Follow the shared motion table for other controls. Reduce Motion removes displacement and unnecessary animation. Processing uses an honest indeterminate indicator unless real progress is available; decorative activity must never imply measured audio or transcription progress.
 
@@ -58,19 +58,19 @@ Preserve double-click correction, but add an accessible contextual **Edit paragr
 
 **Proposed:** keep naming close to the transcript, with the relevant speaker clearly identified. Explain that renaming may affect future recognition. Label merges explicitly, for example **Merge “them 2” into John Schneider**, rather than using an ambiguous standalone name. Preserve typed input after a failure and keep errors associated with the action.
 
-Speaker color should remain stable after renaming. This requires implementation work: the current color calculation hashes the displayed label. Do not imply that chips filter the transcript; they currently open identity controls.
+Speaker color stays stable after renaming: colours go by the order voices first speak, not by their label (`SpeakerPalette.slots`). You ("me") are always amber, the Me track's colour; the first remote voice is the Them track's blue, then mauve, sea and slate. A "me" renamed by hand is coloured as a remote voice, since the transcript does not record which label was the microphone's. Do not imply that chips filter the transcript; they currently open identity controls.
 
 ## 7. Summary states
 
 **Existing:** an available summary contains an overview, key points, decisions, action items, and engine provenance. Empty sections are omitted. When a transcript exists but no summary does, Generate Summary invokes the local summarizer. During generation, show “Summarizing…” and explain that processing happens on this Mac. Failures show the engine’s explanatory message. Without a transcript, explain that there is nothing to summarize yet.
 
-**Proposed presentation:** an editorial page with strong section hierarchy and comfortable spacing. Decisions receive clear emphasis; action owners use small textual labels. Sample content must remain consistent: the decision moves the review to Thursday; **me** sends the deck before the Thursday review. Do not add completion checkboxes, deadlines unsupported by the transcript, or assignment controls.
+**Proposed presentation:** an editorial page with strong section hierarchy and comfortable spacing. Decisions receive clear emphasis; action owners use small textual labels. Sample content must remain consistent: the decision moves the review to Thursday; **me** sends the deck before the Thursday review. Action items have the completion checkboxes and the Reminders push described in §1; do not add deadlines unsupported by the transcript or assignment controls.
 
 Differentiate initial loading, no summary, unavailable engine, active generation, failed generation, and ready content. Keep retry available after failure. Model unavailability should explain the existing local setup route; never start a model download merely because the user opens Summary. Label generated content as a summary and retain visible engine provenance.
 
 ## 8. Recording and refresh integration
 
-**Existing menu:** start/stop recording, microphone selection, audio-source scope, optional calendar access, summary settings, Sessions, Finder, and Quit. Recording turns the M heavy and red, and transcription swaps its dot for a hollow ring; elapsed time appears inside the menu. Transcription status is independent of recording status. Preserve these distinctions.
+**Existing menu:** start/stop and pause/resume recording, microphone selection, audio-source scope, Sound Check, optional calendar access, Voice Notes, Open Meetfacts, Settings, and Quit. Recording turns the M heavy and red, pausing puts a pause sign in the dot's place, and transcription swaps the dot for a hollow ring. The first row states the recording, "Recording · 12:34" or "Paused · 12:34", at full contrast with monospaced figures, and opens the window; it says "Starting…", "Resuming…" or "Stopping…" while the devices open or close. Transcription status is independent of recording status. Preserve these distinctions.
 
 **Opt-in, off by default:** the consent panel before every recording (`Sources/meetfacts/UI/ConsentPanel.swift`) runs only when Settings › Meetings › "Ask for consent before recording" is on (config `consent_enabled`, read at every start). Off, Start recording begins capture directly, as it has since 2026-10-10.
 
@@ -87,7 +87,8 @@ Accessibility acceptance: every icon-only control has a name; focus is visible i
 Implementation references, relative to the Meetfacts repository root:
 
 - `Sources/meetfacts/UI/SessionsWindow.swift`: window lifecycle, library, search, transcript editing, speaker popovers, summary views.
-- `Sources/meetfacts/UI/Appearance.swift`: highlight preferences and speaker palette.
+- `Sources/meetfacts/UI/Appearance.swift`: the appearance preference and the speaker palette.
+- `Sources/meetfacts/UI/Studio.swift`, `Studio+R8.swift`: colour tokens, themes, radii, `onAccentLabel`, `floatingSurface`.
 - `Sources/meetfacts/UI/MenuBarController.swift`: recording controls and menu state.
 - `Sources/meetfacts/UI/AppIcon.swift`: generated application icon.
 - `Sources/meetfacts/SessionStore.swift`: session metadata, grouping, transcript blocks, correction writes.

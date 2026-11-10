@@ -8,9 +8,9 @@ HoldFn turns speech into text at the current cursor. Its defining experience is 
 
 The [HoldFn concept](/Users/cweidhaus/DEV/meetfacts/design/application-assets/holdfn-concept.png) establishes a graphite settings popover and a floating recording capsule. Treat the image as visual direction, not evidence of implemented controls. The example “Let’s move the review to Thursday afternoon.” belongs in the live preview while recording; the destination editor remains unchanged until the take finishes.
 
-Use `#101315` for the base, `#1D2326` for popover/preview surfaces, `#293237` for elevated controls, `#F4F6F5` for primary text, and `#B5BEC2` for secondary text. HoldFn’s sage accent is `#B9D8C5`; use `#355B47` as its ink counterpart on light surfaces. System SF controls are 13 pt. Live preview is 14 pt with 20 pt line height, limited to two lines. Validate semantic foreground/background pairs in both appearances.
+Use `#101315` for the base, `#1D2326` for popover/preview surfaces, `#293237` for elevated controls, `#F4F6F5` for primary text, and `#B5BEC2` for secondary text. HoldFn leads with blue (palette C, "Sister pair"): its Ocean accent is `#8EAAFF` on dark surfaces and `#2F5BFF` on light ones, the fill `#8EAAFF`; a prominent button's label is white on the light ink and `#0D1020` on the dark one. Amber is the caret in the mark only. HoldFn's Branding/brand.md has the values. System SF controls are 13 pt. Live preview is 14 pt with 20 pt line height, limited to two lines. Validate semantic foreground/background pairs in both appearances.
 
-The HoldFn mark, “The line continues”, is two lines of text and an ocean-blue caret where the text continues, built the way Chronato’s and Meetfacts’s marks are; the concept’s bird and P are obsolete. HoldFn’s own Branding/brand.md governs its construction, colours, icon and glyph. The menu-bar glyph is an 18 pt template image, an optical redraw that is never tinted, and its states differ by shape and weight so each reads without colour at 1x and 2x:
+The HoldFn mark, “The line continues”, is two lines of text and an amber caret where the text continues, on a navy tile, built the way Chronato’s and Meetfacts’s marks are; the concept’s bird and P are obsolete. HoldFn’s own Branding/brand.md governs its construction, colours, icon and glyph. The menu-bar glyph is an 18 pt template image, an optical redraw that is never tinted, and its states differ by shape and weight so each reads without colour at 1x and 2x:
 
 | Glyph state | Shape |
 |---|---|
@@ -38,7 +38,7 @@ Last transcript means one retained result, overwritten by the next nonempty resu
 | State | Presentation and available action | Current behavior / required change |
 |---|---|---|
 | Ready | Popover: “Ready”; show shortcut and active mic/model. Overlay hidden. | Existing idle state. Distinguish microphone warmth from active recording. |
-| Recording | Sage audio-reactive wave, “Listening,” live words when available; release key to finish. | Existing capture and preview. Proposed label and visual styling. |
+| Recording | Blue (Ocean) audio-reactive wave, “Listening,” live words when available; release key to finish. | Existing capture and preview. Proposed label and visual styling. |
 | Hands-free | Lock badge, “Hands-free,” “Tap fn to finish” using the selected key. | Capture lock exists; overlay has no distinct lock state. Add state propagation. |
 | Transcribing | Freeze last hypothesis, retain readable contrast, show restrained progress indicator and “Transcribing” | Existing processing state. No percentage without measurable progress. |
 | Transcript ready | Dismiss the overlay quietly; label the result in the menu “Transcript ready”; “Copied” only after confirmed clipboard write. | New menu completion presentation. Never claim verified insertion. |
