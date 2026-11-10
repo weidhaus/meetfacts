@@ -2971,8 +2971,9 @@ struct BlockView: View {
     var body: some View {
         // A shared gutter so timestamps align down the page and the text
         // forms one column, rather than every turn starting at its own
-        // indent.
-        HStack(alignment: .top, spacing: Studio.Space.m) {
+        // indent. The timestamp sits on the speaker's name, baseline to
+        // baseline, at every reading size.
+        HStack(alignment: .speakerName, spacing: Studio.Space.m) {
             Button(action: onSeek) {
                 Text(clock)
                     .font(.system(size: ReadingSize.scaled(11, at: readingSize)).monospacedDigit())
@@ -2982,7 +2983,6 @@ struct BlockView: View {
             }
             .buttonStyle(.plain)
             .focused(focus, equals: .timestamp(block.id))
-            .padding(.top, ReadingSize.scaled(3, at: readingSize))
             .help("Play from here")
             .accessibilityLabel("Play from \(clock)")
 
@@ -3051,6 +3051,7 @@ struct BlockView: View {
             Text(block.speaker)
                 .font(.system(size: ReadingSize.scaled(13, at: readingSize), weight: .semibold))
                 .foregroundStyle(SpeakerPalette.ink(slot))
+                .alignmentGuide(.speakerName) { $0[.firstTextBaseline] }
             Spacer(minLength: 0)
             if isEditing {
                 Button("Cancel", action: onCancel)
@@ -3109,6 +3110,17 @@ struct BlockView: View {
             }
         }
     }
+}
+
+extension VerticalAlignment {
+    /// The baseline of the speaker's name over a turn, which the turn's
+    /// timestamp sits on. Anything else in the row sits on its own first
+    /// baseline.
+    private enum SpeakerName: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context[.firstTextBaseline] }
+    }
+
+    fileprivate static let speakerName = VerticalAlignment(SpeakerName.self)
 }
 
 /// A turn of the transcript, to VoiceOver: one element — who, when, and what
