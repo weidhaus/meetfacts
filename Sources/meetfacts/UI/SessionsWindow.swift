@@ -2139,7 +2139,9 @@ private struct TranscriptPane: View {
 
     var body: some View {
         Group {
-            if !blocks.isEmpty {
+            // Paused for all of it: the pauses are what there is to show,
+            // and nothing about the microphone went wrong.
+            if !blocks.isEmpty || !trailingPauses.isEmpty {
                 ScrollViewReader { proxy in
                     reading(proxy)
                 }
@@ -2280,6 +2282,7 @@ private struct TranscriptPane: View {
                 .id(block.id)
             }
             ForEach(trailingPauses, id: \.self) { PauseMarker(pause: $0) }
+            if blocks.isEmpty { pausedThroughout }
         }
         .scrollTargetLayout()
         .padding(.horizontal, layout.padding)
@@ -2317,6 +2320,20 @@ private struct TranscriptPane: View {
                 matchBar(proxy)
             }
         }
+    }
+
+    /// Under the pause markers of a recording with no words outside them.
+    private var pausedThroughout: some View {
+        VStack(spacing: Studio.Space.m) {
+            Text("Nothing was said outside the pauses, so there is nothing to read or summarize.")
+                .font(.system(size: 13))
+                .foregroundStyle(Studio.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Move to Trash…") { model.requestTrash([session]) }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, Studio.Space.s)
     }
 
     private func load() {
