@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.19 — 2026-11-10
+
+### Changed
+
+- In a wide library window the title, player, speakers, transcript and summary now share one centred column.
+- In the transcript you are always amber and the other side of the call is blue. Further voices get mauve, sea and slate. If you rename yourself, you stay amber and nobody else's colour changes.
+- The main buttons are readable in dark mode in every theme, and when the window isn't in front.
+- Checkboxes and the selected row in the sidebar are amber instead of the system's blue.
+- The consent panel's small text is easier to read, and the panel keeps one height while it changes.
+- The library window keeps one background when you select a session, and the sidebar rows share one left edge.
+- The player opens with the session instead of a moment after it, and its position moves smoothly while playing.
+- The menu-bar pause sign is sharper on non-Retina displays.
+- The window's Controls menu says Resuming… and Stopping… as the menu bar does.
+- A recording that was paused for its whole length shows its pauses instead of advice to test the microphone.
+- The length of a pause reads the same on screen and to VoiceOver.
+- Settings left over from the removed ntfy alerts, including the server's token, are taken out of the settings file.
+
 ## 1.2.18 — 2026-11-08
 
 ### Changed
