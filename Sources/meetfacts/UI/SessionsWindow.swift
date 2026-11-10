@@ -1884,6 +1884,13 @@ private struct SessionRow: View {
 
 // MARK: - Detail
 
+extension ReadingLayout {
+    /// The session's title over reading text of `size`: the window's own
+    /// size, or a fifth larger than the text once that is bigger. At 30 pt
+    /// the body outranked a 24 pt title.
+    func titleSize(reading size: CGFloat) -> CGFloat { max(titleSize, (size * 1.2).rounded()) }
+}
+
 private struct SessionDetail: View {
     let session: Session
     /// A value, not a binding: the toolbar sets it. A binding here was
@@ -1895,6 +1902,7 @@ private struct SessionDetail: View {
 
     @Environment(SessionsModel.self) private var model
     @Environment(\.readingLayout) private var layout
+    @Environment(\.readingSize) private var readingSize
     /// nil while the title is just a title. Non-nil is the text being typed.
     @State private var titleDraft: String?
     @FocusState private var titleFocused: Bool
@@ -1932,7 +1940,7 @@ private struct SessionDetail: View {
                 text: Binding(get: { titleDraft ?? "" }, set: { titleDraft = $0 })
             )
             .textFieldStyle(.plain)
-            .font(.system(size: layout.titleSize, weight: .semibold))
+            .font(.system(size: layout.titleSize(reading: readingSize), weight: .semibold))
             .foregroundStyle(Studio.textPrimary)
             .focused($titleFocused)
             .onSubmit(commitTitle)
@@ -1942,7 +1950,7 @@ private struct SessionDetail: View {
             .onExitCommand { titleDraft = nil }
         } else {
             Text(session.title)
-                .font(.system(size: layout.titleSize, weight: .semibold))
+                .font(.system(size: layout.titleSize(reading: readingSize), weight: .semibold))
                 .foregroundStyle(Studio.textPrimary)
                 .lineLimit(2)
                 .onTapGesture(perform: beginRename)
