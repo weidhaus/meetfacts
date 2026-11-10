@@ -57,17 +57,17 @@ enum SpeakerNaming {
 
         // Read the transcript before touching the registry: learning a voice
         // for a rename that then fails leaves a profile behind that no
-        // transcript backs up.
+        // transcript backs up. Every voice by that label: both halves of one
+        // the diarizer split in two carry its name (`SpeakerRegistry.assign`).
         var learned = false
-        var speakers = SessionSpeakers.read(from: dir)
-        if let index = speakers?.speakers.firstIndex(where: {
-            $0.label.lowercased() == wanted.lowercased()
-        }) {
+        if var speakers = SessionSpeakers.read(from: dir) {
             var registry = SpeakerRegistry()
-            try registry.learn(name: name, embedding: speakers!.speakers[index].embedding)
-            speakers!.speakers[index].label = name
-            try speakers!.write(to: dir)
-            learned = true
+            for index in speakers.speakers.indices where speakers.speakers[index].label.lowercased() == wanted.lowercased() {
+                try registry.learn(name: name, embedding: speakers.speakers[index].embedding)
+                speakers.speakers[index].label = name
+                learned = true
+            }
+            if learned { try speakers.write(to: dir) }
         }
 
         let old = relabel(&transcript, from: wanted, to: name)
@@ -97,16 +97,15 @@ enum SpeakerNaming {
         // profile, so the merged speaker is recognised from either cluster in
         // later meetings rather than only the one that was named first.
         if var speakers = SessionSpeakers.read(from: dir) {
-            if let index = speakers.speakers.firstIndex(where: {
-                $0.label.lowercased() == source.lowercased()
-            }) {
+            var registry = SpeakerRegistry(), moved = false
+            for index in speakers.speakers.indices where speakers.speakers[index].label.lowercased() == source.lowercased() {
                 if SessionStore.isNamed(target) {
-                    var registry = SpeakerRegistry()
                     try registry.learn(name: target, embedding: speakers.speakers[index].embedding)
                 }
                 speakers.speakers[index].label = target
-                try speakers.write(to: dir)
+                moved = true
             }
+            if moved { try speakers.write(to: dir) }
         }
 
         _ = relabel(&transcript, from: source, to: target)

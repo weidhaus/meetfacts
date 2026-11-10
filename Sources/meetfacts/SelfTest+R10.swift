@@ -9,6 +9,7 @@ extension SelfTest {
         try forgetOnlyThatVoice(c)
         try correctedName(c)
         try heardOnMain(c)
+        try splitVoiceRenamed(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -83,6 +84,34 @@ extension SelfTest {
             c.expect([known == ["Ann"], noted], [true, true], "heard: the call's voices are named, and noted, on main")
             c.expect(SpeakerRegistry(file: file, legacy: nil).profiles.map { "\($0.name) \($0.lastHeard != nil)" },
                      ["Ann true", "Kai false"], "heard: Ann's last heard is in the voice file, Kai's isn't")
+        }
+    }
+
+    /// #7: both halves of a voice the diarizer split carry its name, and
+    /// rename and merge changed only the first in the session's speakers.json.
+    private func splitVoiceRenamed(_ c: Checks) throws {
+        try r10Scratch("split") { dir in
+            let restore = Self.setEnv("MEETFACTS_SPEAKERS", dir.appendingPathComponent("speakers-registry.json").path)
+            defer { restore() }
+            func session(_ labels: [String]) throws {
+                let segments = labels.enumerated().map {
+                    #"{"speaker":"\#($0.element)","start_ms":\#($0.offset * 1000),"end_ms":\#($0.offset * 1000 + 900),"text":"Hi."}"#
+                }
+                try Data(#"{"engine":"parakeet","model":"v3","created_at":"2026-11-10T10:00:00Z","segments":[\#(segments.joined(separator: ","))]}"#.utf8)
+                    .write(to: dir.appendingPathComponent("transcript.json"))
+                try SessionSpeakers(speakers: labels.enumerated().map {
+                    .init(label: $0.element, embedding: [1, Float($0.offset) * 0.1, 0])
+                }).write(to: dir)
+            }
+            func sidecar() -> [String] { SessionSpeakers.read(from: dir)?.speakers.map(\.label) ?? [] }
+            try session(["Andres", "Andres"])
+            try SpeakerNaming.rename("Andres", to: "Andreas", in: dir)
+            c.expect(sidecar(), ["Andreas", "Andreas"], "rename: both halves of a split voice take the new name")
+            c.expect(SpeakerRegistry().profiles.map { "\($0.name) \($0.samples ?? 0)" }, ["Andreas 2"],
+                     "rename: and the voice is learned from both")
+            try session(["them 1", "them 1", "Ann"])
+            try SpeakerNaming.merge("them 1", into: "Ann", in: dir)
+            c.expect(sidecar(), ["Ann", "Ann", "Ann"], "merge: both halves are merged")
         }
     }
 }
