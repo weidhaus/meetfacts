@@ -207,7 +207,8 @@ actor TranscriptionCoordinator {
     /// What `resumePending` queues, oldest first (folder names sort
     /// chronologically): sessions with a meta.json that reads and no
     /// transcript, unless marked `untranscribable` or `transcribingMarker`,
-    /// and transcripts carrying `summaryPending` with no summary. Never a
+    /// or failed `autoTries` times already, and transcripts carrying
+    /// `summaryPending` with no summary. Never a
     /// folder in `skipping`. With `recover`, rebuilds a missing or unreadable
     /// meta.json first, except in the folders it returns as `live`.
     /// `interrupted`: sessions Meetfacts died transcribing.
@@ -241,7 +242,7 @@ actor TranscriptionCoordinator {
         }
         return (
             untranscribed.filter {
-                !has($0, untranscribable) && !has($0, transcribingMarker) && metaReads($0)
+                !has($0, untranscribable) && !has($0, transcribingMarker) && metaReads($0) && failures(in: $0) < autoTries
             },
             candidates.filter(summaryCutShort), live, untranscribed.filter(interrupted))
     }
@@ -274,6 +275,23 @@ actor TranscriptionCoordinator {
         guard fd >= 0 else { return false }
         defer { close(fd) }
         return flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
+    }
+
+    /// How often a session is transcribed without being asked: at its stop,
+    /// and once more at a launch. After that only Retry tries it, and its
+    /// "Transcription failed" banner was said at the first failure only: a
+    /// session that fails for good was tried, with a banner, at every
+    /// launch, and with seven releases in three days that was one a day.
+    static let autoTries = 2
+
+    /// The failed attempts at a session, as its transcribe.log has them —
+    /// so a session that failed under an earlier build counts them too. Not
+    /// "not transcribed" for want of the models, which is tried again once
+    /// they are there.
+    static func failures(in dir: URL) -> Int {
+        guard let log = try? String(contentsOf: dir.appendingPathComponent("transcribe.log"), encoding: .utf8)
+        else { return 0 }
+        return log.split(whereSeparator: \.isNewline).filter { $0.contains(" transcription failed: ") }.count
     }
 
     /// Marks a session being transcribed, held locked while it is and
@@ -558,10 +576,14 @@ actor TranscriptionCoordinator {
                 withdrawNotification(Self.failureNotice(dir))
                 if Self.followsUp(segments: segments) {
                     // Now, not after the summary: that can take minutes, and the
-                    // transcript is ready to read while it is written.
-                    notifyUser(
-                        title: "Meetfacts — Transcript ready", body: title,
-                        userInfo: [Notifications.sessionKey: dir.path])
+                    // transcript is ready to read while it is written. One per
+                    // session, so the window can take it back once it is opened;
+                    // Settings can switch it off.
+                    if Config.notifyTranscriptReady() {
+                        notifyUser(
+                            title: "Meetfacts — Transcript ready", body: title, id: NoticeID.transcriptReady(dir),
+                            userInfo: [Notifications.sessionKey: dir.path])
+                    }
                     // After the transcript, never instead of it: a summary that
                     // fails must not cost you the record it was made from.
                     await summarizeIfEnabled(dir)
@@ -597,7 +619,8 @@ actor TranscriptionCoordinator {
                 }
                 lastFailure = (dir, title)
                 lastFailureWasModels = false
-                notifyFailed(dir, title: title)
+                // The menu and the window keep saying it, with Retry.
+                if Self.failures(in: dir) <= 1 { notifyFailed(dir, title: title) }
             }
         }
         await engine?.release()

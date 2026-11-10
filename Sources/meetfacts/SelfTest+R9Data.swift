@@ -12,6 +12,7 @@ extension SelfTest {
         try clockSetBack(c)
         try forgottenPause(c)
         diskHysteresis(c)
+        try failedTranscriptions(c)
     }
 
     /// A folder of the check's own, gone when it ends.
@@ -272,5 +273,37 @@ extension SelfTest {
         idle = false
         health.releaseDeferred()
         return [flapped] + quiet + [posts]
+    }
+
+    /// P2-8: a session that fails for good was retried, with a banner, at every launch.
+    private func failedTranscriptions(_ c: Checks) throws {
+        print("\nR9 data: failed transcriptions")
+        try r9Scratch("failed") { root in
+            func session(_ name: String, log lines: [String]) throws {
+                let dir = root.appendingPathComponent(name, isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: ["files": ["mic": "mic.caf"]])
+                    .write(to: dir.appendingPathComponent("meta.json"))
+                try Data(lines.map { "2026-11-07T10:00:00Z \($0)\n" }.joined().utf8)
+                    .write(to: dir.appendingPathComponent("transcribe.log"))
+            }
+            try session("2026.11.07-1000", log: ["transcribing mic.caf (parakeet)", "transcription failed: engine"])
+            try session("2026.11.07-1100", log: ["transcription failed: engine", "transcription failed: engine"])
+            try session("2026.11.07-1200", log: ["not transcribed: models missing", "not transcribed: models missing"])
+            try session("2026.11.07-1300", log: [])
+            c.expect(["1000", "1100", "1200"].map { TranscriptionCoordinator.failures(in: root.appendingPathComponent("2026.11.07-\($0)")) },
+                     [1, 2, 0], "failures: counted from transcribe.log, not the models' wait")
+            let queued = TranscriptionCoordinator.pending(in: root, recover: false, skipping: []).transcribe
+            c.expect(queued.map(\.lastPathComponent), ["2026.11.07-1000", "2026.11.07-1200", "2026.11.07-1300"],
+                     "failures: after two, a session is left for Retry; one, or the models' wait, is tried again")
+        }
+        try r9Scratch("ready") { dir in
+            let file = dir.appendingPathComponent("config.json")
+            let restore = Self.setEnv("MEETFACTS_CONFIG", file.path)
+            defer { restore() }
+            c.expect(Config.notifyTranscriptReady(), true, "transcript ready: on unless switched off")
+            try Data(#"{"notify_transcript_ready": false}"#.utf8).write(to: file)
+            c.expect(Config.notifyTranscriptReady(), false, "transcript ready: notify_transcript_ready switches it off")
+        }
     }
 }

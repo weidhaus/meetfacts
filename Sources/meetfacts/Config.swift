@@ -173,6 +173,9 @@ enum Config {
     /// so switching it off reaches a recording already running.
     static func autoStopEnabled() -> Bool { load()?["auto_stop"] as? Bool ?? true }
 
+    /// Whether a finished transcript says so with a notification.
+    static func notifyTranscriptReady() -> Bool { load()?["notify_transcript_ready"] as? Bool ?? true }
+
     /// Whether to notice a meeting has started and offer to record it.
     static func meetingRemindersEnabled() -> Bool {
         load()?["meeting_reminders"] as? Bool ?? true
