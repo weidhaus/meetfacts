@@ -80,8 +80,14 @@ enum Trial {
         // the sub-second `now` would hand back a date that never equals what
         // the next read produces.
         let begin = stored() ?? Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
-        if fileDate() != begin { writeFile(begin) }
-        if keychainDate() != begin { writeKeychain(begin) }
+        let file = fileDate() != begin, keychain = keychainDate() != begin
+        if file { writeFile(begin) }
+        if keychain { writeKeychain(begin) }
+        if file || keychain {
+            let to = [file ? supportURL.path : nil, keychain ? "the keychain" : nil].compactMap { $0 }
+            FileHandle.standardError.write(Data(
+                "trial: wrote its start, \(ISO8601DateFormatter().string(from: begin)), to \(to.joined(separator: " and "))\n".utf8))
+        }
         return begin
     }
 

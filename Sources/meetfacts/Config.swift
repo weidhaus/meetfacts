@@ -407,9 +407,13 @@ enum Config {
 
     /// Remember `root` as the newest folder sessions are made in, keeping
     /// the `rootsKept` most recent.
+    /// Written, and logged, only when the list changes: it is asked at
+    /// every launch and every start.
     static func rememberRoot(_ root: URL, _ defaults: UserDefaults = .standard) {
-        let roots = recordingRoots(current: root, defaults).prefix(rootsKept)
-        defaults.set(roots.map(\.standardizedFileURL.path), forKey: rootsKey)
+        let roots = recordingRoots(current: root, defaults).prefix(rootsKept).map(\.standardizedFileURL.path)
+        guard defaults.stringArray(forKey: rootsKey) != roots else { return }
+        defaults.set(roots, forKey: rootsKey)
+        FileHandle.standardError.write(Data("recordings folders remembered: \(roots.joined(separator: ", "))\n".utf8))
     }
 
     static let rootsKept = 5

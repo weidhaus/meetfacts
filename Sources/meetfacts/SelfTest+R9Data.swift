@@ -442,6 +442,10 @@ extension SelfTest {
             let dropped = r9Logged { Config.dropRetiredKeys() }
             c.expect([dropped.contains("removed the old ntfy settings"), Config.load()?["auto_stop"] as? Bool == true],
                      [true, true], "logged: retired settings removed, the rest kept")
+            let defaults = Self.scratchDefaults()
+            let remembered = r9Logged { Config.rememberRoot(home, defaults) }
+            c.expect([remembered.contains("recordings folders remembered"), r9Logged { Config.rememberRoot(home, defaults) }.isEmpty],
+                     [true, true], "logged: the recordings folders remembered, written only when they change")
 
             let log = home.appendingPathComponent("meetfacts.err.log")
             let line = Data(String(repeating: "x", count: 99).utf8) + Data([0x0A])
