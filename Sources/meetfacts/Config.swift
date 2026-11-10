@@ -173,6 +173,9 @@ enum Config {
     /// so switching it off reaches a recording already running.
     static func autoStopEnabled() -> Bool { load()?["auto_stop"] as? Bool ?? true }
 
+    /// Whether a finished transcript says so with a notification.
+    static func notifyTranscriptReady() -> Bool { load()?["notify_transcript_ready"] as? Bool ?? true }
+
     /// Whether to notice a meeting has started and offer to record it.
     static func meetingRemindersEnabled() -> Bool {
         load()?["meeting_reminders"] as? Bool ?? true
@@ -297,6 +300,7 @@ enum Config {
         guard let object = try? settings(), retiredKeys.contains(where: { object[$0] != nil }) else { return }
         do {
             try remove(retiredKeys)
+            FileHandle.standardError.write(Data("removed the old ntfy settings from \(path.path)\n".utf8))
         } catch {
             FileHandle.standardError.write(Data("could not remove the old ntfy settings from \(path.path): \(error)\n".utf8))
         }
@@ -403,9 +407,13 @@ enum Config {
 
     /// Remember `root` as the newest folder sessions are made in, keeping
     /// the `rootsKept` most recent.
+    /// Written, and logged, only when the list changes: it is asked at
+    /// every launch and every start.
     static func rememberRoot(_ root: URL, _ defaults: UserDefaults = .standard) {
-        let roots = recordingRoots(current: root, defaults).prefix(rootsKept)
-        defaults.set(roots.map(\.standardizedFileURL.path), forKey: rootsKey)
+        let roots = recordingRoots(current: root, defaults).prefix(rootsKept).map(\.standardizedFileURL.path)
+        guard defaults.stringArray(forKey: rootsKey) != roots else { return }
+        defaults.set(roots, forKey: rootsKey)
+        FileHandle.standardError.write(Data("recordings folders remembered: \(roots.joined(separator: ", "))\n".utf8))
     }
 
     static let rootsKept = 5

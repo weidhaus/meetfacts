@@ -4,7 +4,8 @@ import Foundation
 ///
 /// The failure this exists for: finishing a call and realising meetfacts was never
 /// started. It fires at most once per meeting and stays quiet while recording,
-/// because a reminder you have already acted on is just noise.
+/// because a reminder you have already acted on is just noise. The nudge is
+/// withdrawn once the call is recorded or over (`NoticeID.meetingNudge`).
 @MainActor
 final class MeetingWatcher {
     /// How often to look. Meetings do not start on sub-minute boundaries, and
@@ -12,10 +13,22 @@ final class MeetingWatcher {
     private let interval: TimeInterval
     private var timer: Timer?
 
-    /// The meeting already nudged about, so a single call cannot notify twice.
-    private var lastNotifiedKey: String?
+    /// The meeting already nudged about, by its calendar title and its app,
+    /// so a single call cannot notify twice: not when the app lets go of the
+    /// mic while muted, nor when the calendar event ends before the call.
+    private var nudged: (title: String?, app: String?)?
+    /// That nudge is still delivered.
+    private var nudgeShown = false
+    /// Consecutive looks with no meeting in them.
+    private var empty = 0
+    /// A call is over after this many empty looks in a row (two minutes):
+    /// one empty look was enough, and a blip every ten minutes nudged five
+    /// times in a 45-minute call.
+    static let forgetAfter = 6
+    /// Withdraws a delivered notification; the selftest watches instead.
+    var withdraw: (String) -> Void = Notifications.withdraw
 
-    /// Consecutive ticks the same signal has held.
+    /// Consecutive ticks the same meeting has held.
     ///
     /// Slack, Discord and WhatsApp play audio for notification dings, not just
     /// calls, so a single observation means nothing — the difference between a
@@ -68,9 +81,17 @@ final class MeetingWatcher {
     }
 
     private func forget() {
-        lastNotifiedKey = nil
+        nudged = nil
         streak = 0
         streakKey = nil
+        empty = 0
+        withdrawNudge()
+    }
+
+    private func withdrawNudge() {
+        guard nudgeShown else { return }
+        nudgeShown = false
+        withdraw(NoticeID.meetingNudge)
     }
 
     private func tick() {
@@ -100,36 +121,47 @@ final class MeetingWatcher {
         }
     }
 
-    /// What a tick's look found, back on the main thread.
-    private func looked(_ found: MeetingDetector.Look) {
+    /// What a tick's look found, back on the main thread. Internal for the
+    /// selftest, which plays a whole call through it.
+    func looked(_ found: MeetingDetector.Look) {
         looking = false
-        // Never interrupt a recording that is already running; once the
-        // meeting has ended, the next one may notify again. Asked now, not
-        // when the look began: a recording started meanwhile counts.
         let signal = found.signal
-        guard isRecording?() != true else {
-            if signal == nil { lastNotifiedKey = nil }
-            return
-        }
-        guard let signal else { return forget() }
-
-        let signalKey = String(describing: signal)
-        if signalKey == streakKey {
-            streak += 1
+        if signal == nil {
+            // A ding lasts one tick, so the streak needs looks in a row.
+            streak = 0
+            streakKey = nil
+            empty += 1
+            if empty >= Self.forgetAfter { forget() }
         } else {
-            streakKey = signalKey
-            streak = 1
+            empty = 0
         }
+        // Never interrupt a recording that is already running, and take back
+        // the nudge it answered. Asked now, not when the look began: a
+        // recording started meanwhile counts.
+        guard isRecording?() != true else { return withdrawNudge() }
+        guard let signal else { return }
+
+        // Key on the meeting, not the moment or the signal: one nudge per
+        // call, though the signal changes as the app holds and lets go of the mic.
+        let title = found.context?.title, app = signal.app
+        let key = title ?? app ?? "calendar"
+        streak = key == streakKey ? streak + 1 : 1
+        streakKey = key
         // A ding lasts one tick; a call lasts the whole meeting.
         guard streak >= Self.requiredStreak else { return }
+        if let nudged, key == nudged.title || key == nudged.app { return }
+        nudged = (title, app)
+        nudgeShown = true
+        onMeetingDetected?(found.context)
+    }
+}
 
-        let context = found.context
-        // Key on the meeting, not the moment: one nudge per call, even though
-        // the signal stays true for its whole duration.
-        let key = context?.title ?? signalKey
-        guard key != lastNotifiedKey else { return }
-        lastNotifiedKey = key
-
-        onMeetingDetected?(context)
+extension MeetingDetector.Signal {
+    /// The app the signal is about; nil for a calendar event alone.
+    var app: String? {
+        switch self {
+        case .callInProgress(let app), .meetingApp(let app), .browserDuringEvent(let app): return app
+        case .calendarOnly: return nil
+        }
     }
 }

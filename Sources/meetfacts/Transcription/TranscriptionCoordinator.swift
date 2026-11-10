@@ -154,20 +154,25 @@ actor TranscriptionCoordinator {
     /// never queued either way. `rescan`: a folder that looked live is looked
     /// at once more, `liveWindow` later.
     func resumePending(roots: [URL], recover: Bool = true, skipping: [URL] = [], rescan: Bool = true) {
+        // Each meta.json read once for every pass below.
+        let metas = MetaReads()
         // Once a launch: tracks a full disk left uncompressed, now there is room.
         if recover, rescan {
-            for dir in roots.flatMap({ Self.compressionRetries(in: $0, skipping: skipping) }) { Self.compressIfPending(in: dir) }
+            for dir in roots.flatMap({ Self.compressionRetries(in: $0, skipping: skipping, meta: metas.json) }) {
+                Self.compressIfPending(in: dir)
+                metas.forget(dir)
+            }
         }
         guard Config.transcriptionEnabled() else {
             // Nothing to queue, but a recording a quit stopped before its
             // enqueue still has LPCM tracks and an on_stop hook to run.
-            for dir in roots.flatMap({ Self.uncompressed(in: $0, skipping: skipping) }) {
+            for dir in roots.flatMap({ Self.uncompressed(in: $0, skipping: skipping, meta: metas.json) }) {
                 Self.compressIfPending(in: dir)
                 runHook(for: dir)
             }
             return
         }
-        let found = roots.map { Self.pending(in: $0, recover: recover, skipping: skipping) }
+        let found = roots.map { Self.pending(in: $0, recover: recover, skipping: skipping, metas: metas) }
         let transcribe = found.flatMap(\.transcribe), live = found.flatMap(\.live)
         for dir in transcribe where !queue.contains(.session(dir)) && current != .session(dir) {
             queue.append(.session(dir))
@@ -207,11 +212,12 @@ actor TranscriptionCoordinator {
     /// What `resumePending` queues, oldest first (folder names sort
     /// chronologically): sessions with a meta.json that reads and no
     /// transcript, unless marked `untranscribable` or `transcribingMarker`,
-    /// and transcripts carrying `summaryPending` with no summary. Never a
+    /// or failed `autoTries` times already, and transcripts carrying
+    /// `summaryPending` with no summary. Never a
     /// folder in `skipping`. With `recover`, rebuilds a missing or unreadable
     /// meta.json first, except in the folders it returns as `live`.
     /// `interrupted`: sessions Meetfacts died transcribing.
-    static func pending(in root: URL, recover: Bool, skipping: [URL], now: Date = Date())
+    static func pending(in root: URL, recover: Bool, skipping: [URL], now: Date = Date(), metas: MetaReads = MetaReads())
         -> (transcribe: [URL], summarize: [URL], live: [URL], interrupted: [URL])
     {
         let fm = FileManager.default
@@ -228,11 +234,16 @@ actor TranscriptionCoordinator {
         // the transcript.
         // So is one whose meta.json a full disk or a power cut left unreadable:
         // it failed at every launch, and Retry could not help.
-        func metaReads(_ dir: URL) -> Bool { (try? SessionMeta.read(from: dir)) != nil }
+        func metaReads(_ dir: URL) -> Bool { (try? SessionMeta.read(metas.json(dir), at: dir)) != nil }
         var live: [URL] = []
         if recover {
             for dir in candidates where !has(dir, "meta.json") || (!has(dir, "transcript.json") && !metaReads(dir)) {
-                if isLive(dir, now: now) { live.append(dir) } else { recoverMeta(in: dir) }
+                if isLive(dir, now: now) {
+                    live.append(dir)
+                } else {
+                    recoverMeta(in: dir)
+                    metas.forget(dir)
+                }
             }
         }
         let untranscribed = candidates.filter { !has($0, "transcript.json") }
@@ -241,7 +252,7 @@ actor TranscriptionCoordinator {
         }
         return (
             untranscribed.filter {
-                !has($0, untranscribable) && !has($0, transcribingMarker) && metaReads($0)
+                !has($0, untranscribable) && !has($0, transcribingMarker) && metaReads($0) && failures(in: $0) < autoTries
             },
             candidates.filter(summaryCutShort), live, untranscribed.filter(interrupted))
     }
@@ -274,6 +285,23 @@ actor TranscriptionCoordinator {
         guard fd >= 0 else { return false }
         defer { close(fd) }
         return flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
+    }
+
+    /// How often a session is transcribed without being asked: at its stop,
+    /// and once more at a launch. After that only Retry tries it, and its
+    /// "Transcription failed" banner was said at the first failure only: a
+    /// session that fails for good was tried, with a banner, at every
+    /// launch, and with seven releases in three days that was one a day.
+    static let autoTries = 2
+
+    /// The failed attempts at a session, as its transcribe.log has them —
+    /// so a session that failed under an earlier build counts them too. Not
+    /// "not transcribed" for want of the models, which is tried again once
+    /// they are there.
+    static func failures(in dir: URL) -> Int {
+        guard let log = try? String(contentsOf: dir.appendingPathComponent("transcribe.log"), encoding: .utf8)
+        else { return 0 }
+        return log.split(whereSeparator: \.isNewline).filter { $0.contains(" transcription failed: ") }.count
     }
 
     /// Marks a session being transcribed, held locked while it is and
@@ -313,7 +341,7 @@ actor TranscriptionCoordinator {
 
     /// A transcript.json that reads: the session is done, and may have been
     /// edited since. Nothing queued runs over it.
-    static func transcribed(_ dir: URL) -> Bool { (try? Transcript.read(from: dir)) != nil }
+    static func transcribed(_ dir: URL) -> Bool { (try? Transcript.read(from: dir, rewriting: false)) != nil }
 
     /// A transcript whose automatic summary was started and never finished.
     /// Asked again when its job runs: one queued while that same summary was
@@ -326,14 +354,13 @@ actor TranscriptionCoordinator {
 
     /// Sessions whose meta.json says their tracks are still LPCM and were
     /// never tried: one with `compress_failed` had its hook run then.
-    static func uncompressed(in root: URL, skipping: [URL]) -> [URL] {
+    static func uncompressed(
+        in root: URL, skipping: [URL], meta read: (URL) -> [String: Any]? = { MetaReads().json($0) }
+    ) -> [URL] {
         let skipped = Set(skipping.map(key))
         let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return entries.filter { dir in
-            guard !skipped.contains(key(dir)),
-                let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
-                let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return false }
+            guard !skipped.contains(key(dir)), let meta = read(dir) else { return false }
             return meta["compressed"] as? Bool == false && meta["compress_failed"] == nil
         }
     }
@@ -348,14 +375,13 @@ actor TranscriptionCoordinator {
     /// that left an hour at a gigabyte may have room by then; one that still
     /// hasn't is not filled up trying. `free` is the bytes free where a folder is.
     static func compressionRetries(
-        in root: URL, skipping: [URL], free: (URL) -> Int? = { TranscriptionCoordinator.freeBytes(at: $0) }
+        in root: URL, skipping: [URL], free: (URL) -> Int? = { TranscriptionCoordinator.freeBytes(at: $0) },
+        meta read: (URL) -> [String: Any]? = { MetaReads().json($0) }
     ) -> [URL] {
         let skipped = Set(skipping.map(key))
         let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return entries.filter { dir in
-            guard !skipped.contains(key(dir)),
-                let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
-                let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard !skipped.contains(key(dir)), let meta = read(dir),
                 let failed = meta["compress_failed"] as? [String],
                 (meta["compress_attempts"] as? Int ?? 0) < compressAttempts
             else { return false }
@@ -558,10 +584,14 @@ actor TranscriptionCoordinator {
                 withdrawNotification(Self.failureNotice(dir))
                 if Self.followsUp(segments: segments) {
                     // Now, not after the summary: that can take minutes, and the
-                    // transcript is ready to read while it is written.
-                    notifyUser(
-                        title: "Meetfacts — Transcript ready", body: title,
-                        userInfo: [Notifications.sessionKey: dir.path])
+                    // transcript is ready to read while it is written. One per
+                    // session, so the window can take it back once it is opened;
+                    // Settings can switch it off.
+                    if Config.notifyTranscriptReady() {
+                        notifyUser(
+                            title: "Meetfacts — Transcript ready", body: title, id: NoticeID.transcriptReady(dir),
+                            userInfo: [Notifications.sessionKey: dir.path])
+                    }
                     // After the transcript, never instead of it: a summary that
                     // fails must not cost you the record it was made from.
                     await summarizeIfEnabled(dir)
@@ -597,7 +627,8 @@ actor TranscriptionCoordinator {
                 }
                 lastFailure = (dir, title)
                 lastFailureWasModels = false
-                notifyFailed(dir, title: title)
+                // The menu and the window keep saying it, with Retry.
+                if Self.failures(in: dir) <= 1 { notifyFailed(dir, title: title) }
             }
         }
         await engine?.release()
@@ -731,10 +762,20 @@ actor TranscriptionCoordinator {
                                 ?? SpeakerDiarizer.meetingThreshold)
                     self.diarizer = diarizer
                     let result = try await diarizer.diarize(audio)
-                    let built = SpeakerLabeler(result: result, registry: SpeakerRegistry())
+                    var registry = SpeakerRegistry()
+                    let built = SpeakerLabeler(result: result, registry: registry)
                     try built.writeSidecar(to: dir)
                     labeler = built
                     log(dir, "diarization: \(built.labelSummary)")
+                    // When each known voice was last heard, for the voices sheet.
+                    if !built.known.isEmpty {
+                        do {
+                            try registry.heard(built.known)
+                            log(dir, "voice profiles: noted \(built.known.sorted().joined(separator: ", ")) as heard")
+                        } catch {
+                            log(dir, "voice profiles: couldn’t note who was heard: \(error)")
+                        }
+                    }
                 } catch {
                     log(dir, "diarization failed (continuing with plain labels): \(error)")
                 }
@@ -928,12 +969,13 @@ struct SessionMeta {
     }
 
     static func read(from dir: URL) throws -> SessionMeta {
+        try read(MetaReads().json(dir), at: dir)
+    }
+
+    /// From meta.json already read (`MetaReads`), nil when it couldn't be.
+    static func read(_ json: [String: Any]?, at dir: URL) throws -> SessionMeta {
         let url = dir.appendingPathComponent("meta.json")
-        guard
-            let data = try? Data(contentsOf: url),
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let files = json["files"] as? [String: String]
-        else { throw MetaError.unreadable(url) }
+        guard let json, let files = json["files"] as? [String: String] else { throw MetaError.unreadable(url) }
 
         // Sessions recorded before offsets were captured default to 0 —
         // tracks start within tens of milliseconds of each other anyway.
@@ -955,6 +997,28 @@ struct SessionMeta {
         }
         return SessionMeta(tracks: tracks, pauses: pauses)
     }
+}
+
+/// Each session folder's meta.json, read and parsed at most once for a
+/// whole launch scan (`resumePending`): read again by each of its passes,
+/// 5,000 sessions took 570 ms. Not shared between threads.
+final class MetaReads {
+    private var parsed: [String: [String: Any]?] = [:]
+    /// Files read so far, for the selftest.
+    private(set) var reads = 0
+
+    func json(_ dir: URL) -> [String: Any]? {
+        let key = TranscriptionCoordinator.key(dir)
+        if let known = parsed[key] { return known }
+        reads += 1
+        let json = (try? Data(contentsOf: dir.appendingPathComponent("meta.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        parsed[key] = .some(json)
+        return json
+    }
+
+    /// Written since: read again at the next ask.
+    func forget(_ dir: URL) { parsed[TranscriptionCoordinator.key(dir)] = nil }
 }
 
 // Transcript moved to Transcription/Transcript.swift so `meetfacts speakers`

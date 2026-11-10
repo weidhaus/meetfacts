@@ -294,9 +294,11 @@ extension SelfTest {
             func voices(_ names: [String]) -> Data {
                 try! JSONEncoder().encode(names.map { SpeakerRegistry.Profile(name: $0, embedding: [0.5, 0.5]) })
             }
-            /// `newer`: the new file was saved after the legacy one (an edit
-            /// since the copy) or before it.
-            func retired(legacy old: Data, current new: Data?, newer: Bool = false) throws -> Bool {
+            /// What became of the legacy copy (round 9): "deleted", "set aside"
+            /// beside the new file, or "kept" where it was. `newer`: the new
+            /// file was saved after the legacy one (an edit since the copy).
+            func retired(legacy old: Data, current new: Data?, newer: Bool = false) throws -> String {
+                for kept in SetAside.kept(current, "legacy") { try fm.removeItem(at: kept) }
                 try old.write(to: legacy)
                 if let new {
                     try fm.createDirectory(at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -310,27 +312,28 @@ extension SelfTest {
                 }
                 SpeakerRegistry.migrate(from: legacy, to: current)
                 SpeakerRegistry.retireLegacy(legacy, current: current)
-                return !fm.fileExists(atPath: legacy.path)
+                if fm.fileExists(atPath: legacy.path) { return "kept" }
+                return SetAside.kept(current, "legacy").map { try? Data(contentsOf: $0) } == [old] ? "set aside" : "deleted"
             }
-            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: nil), true,
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: nil), "deleted",
                      "legacy: copied forward, and removed once the copy reads with every voice")
             c.expect(SpeakerRegistry.profiles(at: current)?.count, 2, "legacy: the voices are in the new file")
-            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"])), false,
-                     "legacy: kept while the new file has fewer voices and no edit since")
-            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"]), newer: true), true,
-                     "legacy: removed when the new file was edited since: a voice forgotten stays forgotten")
-            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices([]), newer: true), false,
-                     "legacy: kept when the new file is empty")
-            c.expect(try retired(legacy: voices(["Ada"]), current: Data("[{".utf8)), false,
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"])), "set aside",
+                     "legacy: set aside beside the new file while that has fewer voices")
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"]), newer: true), "set aside",
+                     "legacy: and when the new file was edited since: nothing it alone holds is deleted")
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices([]), newer: true), "set aside",
+                     "legacy: set aside when the new file is empty")
+            c.expect(try retired(legacy: voices(["Ada"]), current: Data("[{".utf8)), "kept",
                      "legacy: kept while the new file can't be read")
-            c.expect(try retired(legacy: Data("[{".utf8), current: voices(["Ada"])), false,
+            c.expect(try retired(legacy: Data("[{".utf8), current: voices(["Ada"])), "kept",
                      "legacy: kept when it can't be read itself")
-            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Bob", "Eve"])), false,
-                     "legacy: kept while the new file has as many voices, but not the same ones")
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Bob", "Eve"])), "set aside",
+                     "legacy: set aside while the new file has as many voices, but not the same ones")
             let aside = current.deletingLastPathComponent().appendingPathComponent("speakers.json.corrupt-2026-11-01-120000")
             try Data("[{".utf8).write(to: aside)
-            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"]), newer: true), false,
-                     "legacy: an edit since doesn't count while an unreadable registry is kept beside the new one")
+            c.expect(try retired(legacy: voices(["Ada", "Kai"]), current: voices(["Ada"]), newer: true), "set aside",
+                     "legacy: set aside, not deleted, while an unreadable registry is kept beside the new one")
             try fm.removeItem(at: aside)
         }
         try legacyVoicesKept(c)
@@ -346,10 +349,16 @@ extension SelfTest {
             let current = home.appendingPathComponent("Library/Application Support/Meetfacts/speakers.json")
             let five = ["Ada", "Kai", "Bob", "Eve", "Max"]
             let damaged = Data("[{\"name\":\"Ada\",\"embedding\":[0.1,".utf8)
+            /// Each name its own voice: Forget takes voices within the
+            /// threshold of the one forgotten out of the old copies too.
             func voices(_ names: [String]) -> Data {
-                try! JSONEncoder().encode(names.map { SpeakerRegistry.Profile(name: $0, embedding: [0.5, 0.5]) })
+                try! JSONEncoder().encode(names.map { name in
+                    SpeakerRegistry.Profile(name: name, embedding: (five + ["Zoe"]).map { $0 == name ? 1 : 0 })
+                })
             }
             func names(_ url: URL) -> [String]? { SpeakerRegistry.profiles(at: url)?.map(\.name) }
+            /// The old copy, where it was or set aside beside the new file (round 9).
+            func older() -> [String]? { names(legacy) ?? SetAside.kept(current, "legacy").first.flatMap(names) }
             /// A month-old legacy file, the new one as given, and an unreadable
             /// one already kept beside it when `kept`.
             func setUp(legacy old: Data, current new: Data, kept: Bool = false) throws {
@@ -390,19 +399,19 @@ extension SelfTest {
 
             try setUp(legacy: voices(five), current: voices(["Zoe"]), kept: true)
             var aside = registry()
-            c.expect(names(legacy), five, "legacy: kept at launch while an unreadable registry sits beside the new one")
+            c.expect(older(), five, "legacy: kept at launch while an unreadable registry sits beside the new one")
             try aside.forget("Zoe")
-            c.expect(names(legacy), five, "legacy: forgetting a voice it doesn't hold leaves it as it was")
+            c.expect(older(), five, "legacy: forgetting a voice it doesn't hold leaves it as it was")
             try aside.forget("Ada")
-            c.expect([names(legacy), names(current)], [["Kai", "Bob", "Eve", "Max"], []],
+            c.expect([older(), names(current)], [["Kai", "Bob", "Eve", "Max"], []],
                      "legacy: forgetting one it holds writes it again without that voice, never deletes the rest")
             _ = registry()
-            c.expect(names(legacy), ["Kai", "Bob", "Eve", "Max"], "legacy: and the next launch keeps it")
+            c.expect(older(), ["Kai", "Bob", "Eve", "Max"], "legacy: and the next launch keeps it")
 
             try setUp(legacy: voices(["Ada", "Kai"]), current: voices(["Kai", "Zoe"]), kept: true)
             var covered = registry()
             try covered.forget("Ada")
-            c.expect([fm.fileExists(atPath: legacy.path), names(current) == ["Kai", "Zoe"]], [false, true],
+            c.expect([older() != nil, names(current) == ["Kai", "Zoe"]], [false, true],
                      "legacy: removed once every other voice in it is in the new file")
 
             try setUp(legacy: Data("[{".utf8), current: voices(["Zoe"]))

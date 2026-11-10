@@ -351,7 +351,8 @@ enum SessionStore {
         guard lstat(dir.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o077 != 0,
             info.st_uid == getuid(), date(fromFolderName: dir.lastPathComponent) != nil
         else { return }
-        chmod(dir.path, info.st_mode & ~0o077)
+        guard chmod(dir.path, info.st_mode & ~0o077) == 0 else { return }
+        FileHandle.standardError.write(Data("made \(dir.lastPathComponent) owner-only, as recordings are now\n".utf8))
     }
 
     /// One of each for every folder, rather than one per read: making a
@@ -422,8 +423,9 @@ enum SessionStore {
         return try? isoDecoder.decode(MeetingSummary.self, from: data)
     }
 
+    /// For showing and searching; never written back (`Transcript.read`).
     static func transcript(in dir: URL) -> Transcript? {
-        try? Transcript.read(from: dir)
+        try? Transcript.read(from: dir, rewriting: false)
     }
 
     /// The session's transcript in its Markdown rendering (`transcript.md`),

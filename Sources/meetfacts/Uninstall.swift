@@ -6,8 +6,9 @@ import AppKit
 /// Kept, on purpose, and named in the confirmation: every recordings folder,
 /// current and past, and the voice-notes folder; the trial file and its
 /// keychain item, so a reinstall does not start a fresh trial; the licence,
-/// so it keeps Pro; the speaker names, and any copy of them Meetfacts
-/// couldn't read (`speakers.json.corrupt-…`), voice prints like them; the
+/// so it keeps Pro; the speaker names, any copy of them Meetfacts couldn't
+/// read (`speakers.json.corrupt-…`) and the older copy set aside beside them
+/// (`speakers.json.legacy-…`), voice prints like them; the
 /// settings and the preferences, which say where the recordings are — only
 /// "onboarded" is taken out, so a reinstall gets the welcome and the model
 /// download again. A copy of a settings file it couldn't read
@@ -137,9 +138,11 @@ enum Uninstall {
 
     /// What stays, in the confirmation's words, recordings first.
     /// `unreadableVoices`: copies of the speaker names Meetfacts couldn't
-    /// read are kept beside them. Pure.
+    /// read are kept beside them; `olderVoices`, an older copy of them
+    /// (`SpeakerRegistry.retireLegacy`). Pure.
     static func kept(
-        recordings: URL, earlier: Int, voiceNotes: URL?, licence: Bool, unreadableVoices: Bool = false
+        recordings: URL, earlier: Int, voiceNotes: URL?, licence: Bool, unreadableVoices: Bool = false,
+        olderVoices: Bool = false
     ) -> [String] {
         func place(_ url: URL) -> String { (url.path as NSString).abbreviatingWithTildeInPath }
         let before = earlier == 0 ? "" : earlier == 1 ? ", and in the folder you used before" : ", and in the \(earlier) folders you used before"
@@ -147,6 +150,7 @@ enum Uninstall {
             + (voiceNotes.map { ["Your voice notes, in \(place($0))"] } ?? [])
             + ["Speaker names and settings, so a reinstall finds your recordings"]
             + (unreadableVoices ? ["Copies of your speaker names Meetfacts couldn’t read, beside them"] : [])
+            + (olderVoices ? ["An older copy of your speaker names, beside them"] : [])
             + [
                 licence ? "Your licence and your trial" : "Your trial",
                 "Permissions you gave Meetfacts, until you remove them in System Settings › Privacy & Security",
@@ -161,7 +165,8 @@ enum Uninstall {
         return kept(
             recordings: current, earlier: Config.recordingRoots(current: current).count - 1,
             voiceNotes: FileManager.default.fileExists(atPath: voice.path) ? voice : nil, licence: licence,
-            unreadableVoices: !SetAside.kept(SpeakerRegistry.url, "corrupt").isEmpty)
+            unreadableVoices: !SetAside.kept(SpeakerRegistry.url, "corrupt").isEmpty,
+            olderVoices: !SetAside.kept(SpeakerRegistry.url, "legacy").isEmpty)
     }
 
     /// Set once removal begins, so nothing quitting writes any of it back
@@ -201,6 +206,7 @@ enum Uninstall {
             ".config/meetfacts/config.json", "Library/Preferences/\(id).plist",
             "Library/Application Support/FluidAudio", "Documents/huggingface", "Downloads", "Recordings", "Transcribe",
         ].map(at) + setAside("Library/Application Support/Meetfacts", "speakers.json", "corrupt")
+            + setAside("Library/Application Support/Meetfacts", "speakers.json", "legacy")
         let shared = [
             "", "Library", "Library/Application Support", "Library/Application Support/Meetfacts",
             "Library/Application Support/meetfacts", "Library/Caches", "Library/HTTPStorages", "Library/WebKit",
@@ -221,7 +227,9 @@ enum Uninstall {
     static let leftovers = ["Library/Application Support/Meetfacts/licence.txt"]
 
     static func removeLeftovers(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
-        for path in leftovers { try? FileManager.default.removeItem(at: home.appendingPathComponent(path)) }
+        for path in leftovers where (try? FileManager.default.removeItem(at: home.appendingPathComponent(path))) != nil {
+            FileHandle.standardError.write(Data("removed \(path), which nothing reads any more\n".utf8))
+        }
     }
 
     // MARK: - Paths

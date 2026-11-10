@@ -10,9 +10,13 @@ import Foundation
 /// here that cannot be regenerated. Settings stay in ~/.config (they are
 /// text you edit); voice prints are data, so they moved.
 struct SpeakerRegistry {
-    struct Profile: Codable {
+    struct Profile: Codable, Equatable {
         let name: String
         var embedding: [Float]
+        /// How many voices were blended into `embedding` (round 9 contract). Absent in older files.
+        var samples: Int? = nil
+        /// When this voice was last matched (round 9 contract). Absent in older files.
+        var lastHeard: Date? = nil
     }
 
     /// Overridable through MEETFACTS_SPEAKERS so a test can point somewhere
@@ -38,8 +42,8 @@ struct SpeakerRegistry {
 
     /// Where the registry lived before. Read once, on first use, when the new
     /// path has nothing or can't be read — written to again only to take a
-    /// forgotten voice out (`forget`), and deleted once the new one holds
-    /// every voice it does (`retireLegacy`).
+    /// forgotten voice out (`forget`), and deleted or set aside beside the
+    /// new one once that reads (`retireLegacy`).
     static var legacyURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/meetfacts/speakers.json")
@@ -48,6 +52,11 @@ struct SpeakerRegistry {
     /// Cosine-similarity floor for treating a voice as a known speaker —
     /// conservative on purpose: a wrong name is worse than "them 2".
     static let threshold: Float = 0.72
+
+    /// How far a voice's best match must beat its second best to be named:
+    /// two profiles about as close is a guess, and a wrong name is worse
+    /// than "them 2".
+    static let margin: Float = 0.05
 
     private(set) var profiles: [Profile]
 
@@ -80,35 +89,47 @@ struct SpeakerRegistry {
         FileManager.default.fileExists(atPath: url.path) && profiles(at: url) == nil
     }
 
-    /// Delete the legacy copy once `current` reads and holds every voice in
-    /// it, by name — or has voices and was saved after the legacy copy, so
-    /// one missing was forgotten (or renamed, or merged) since the copy was
-    /// made. Left behind, it brought a forgotten voice back the moment the
-    /// new registry went (`init` copies it forward again) — and a voice print
-    /// is biometric data someone asked to be rid of. Kept while either file
-    /// can't be read, or the new one is empty and was never edited — and,
-    /// by that second rule, never while an unreadable registry is kept
-    /// beside the new one (`speakers.json.corrupt-…`): saved over that, the
-    /// new file says nothing about which voices were forgotten, and the
-    /// legacy copy may be the only one of them that still reads.
+    /// Retire the legacy copy once both it and `current` read. Deleted only
+    /// when it holds nothing the new file doesn't — every voice in it is
+    /// there by the same name with the same embedding; otherwise kept beside
+    /// the registry (`speakers.json.legacy-<date>`), where `forget` and
+    /// Uninstall reach it, and the voices that differ are named in the log.
+    /// Either way it is gone from where `init` copies forward from, so a
+    /// forgotten voice never comes back. A check by name alone deleted a
+    /// voice print whose name the new file held for someone else's voice,
+    /// and an "edited since" rule deleted voices nothing else held. Kept
+    /// where it is while either file can't be read. Idempotent: a copy of
+    /// the same bytes is not set aside twice.
     @discardableResult
     static func retireLegacy(_ legacy: URL, current: URL) -> Bool {
-        guard let old = profiles(at: legacy), let new = profiles(at: current) else { return false }
-        let edited = !new.isEmpty && SetAside.kept(current, "corrupt").isEmpty
-            && (modified(current) ?? .distantPast) > (modified(legacy) ?? .distantFuture)
-        guard holds(new, every: old) || edited else { return false }
-        return (try? FileManager.default.removeItem(at: legacy)) != nil
+        guard let data = try? Data(contentsOf: legacy),
+            let old = try? JSONDecoder().decode([Profile].self, from: data),
+            let new = profiles(at: current)
+        else { return false }
+        let fm = FileManager.default
+        if holds(new, every: old) {
+            guard (try? fm.removeItem(at: legacy)) != nil else { return false }
+            FileHandle.standardError.write(Data(
+                "removed the old copy of the voice profiles, \(legacy.path): every voice in it is in \(current.path)\n"
+                    .utf8))
+            return true
+        }
+        // By what it holds, not its bytes: an encoder may order keys otherwise.
+        guard let kept = try? SetAside.kept(current, "legacy").first(where: { profiles(at: $0) == old })
+                ?? SetAside.keep(current, "legacy", copying: data),
+            (try? fm.removeItem(at: legacy)) != nil
+        else { return false }
+        let differing = old.filter { !holds(new, every: [$0]) }.map(\.name)
+        FileHandle.standardError.write(Data(
+            ("moved the old copy of the voice profiles, \(legacy.path), beside the new one as "
+                + "\(kept.lastPathComponent): \(differing.joined(separator: ", ")) differ from \(current.path)\n").utf8))
+        return true
     }
 
-    /// Every name in `old` is in `new`.
+    /// Every voice in `old` is in `new` as it is: the same name, the same
+    /// embedding.
     private static func holds(_ new: [Profile], every old: [Profile]) -> Bool {
-        Set(old.map(\.name)).isSubset(of: new.map(\.name))
-    }
-
-    /// From the file system each time: `URL.resourceValues` caches on the
-    /// URL, and a stale date would decide whether voice prints are deleted.
-    private static func modified(_ url: URL) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        old.allSatisfy { voice in new.contains { $0.name == voice.name && $0.embedding == voice.embedding } }
     }
 
     /// Copy the registry forward from an older location, once.
@@ -148,9 +169,7 @@ struct SpeakerRegistry {
             if Self.migrate(from: legacy, to: file) {
                 FileHandle.standardError.write(Data("copied voice profiles to \(file.path)\n".utf8))
             }
-            if Self.retireLegacy(legacy, current: file) {
-                FileHandle.standardError.write(Data("removed the old copy of the voice profiles, \(legacy.path)\n".utf8))
-            }
+            Self.retireLegacy(legacy, current: file)
         }
         let loaded = Self.profiles(at: file)
         profiles = loaded ?? []
@@ -158,35 +177,75 @@ struct SpeakerRegistry {
     }
 
     func bestMatch(for embedding: [Float]) -> String? {
-        var bestName: String?
-        var bestScore = Self.threshold
-        for profile in profiles {
-            let score = Self.cosine(profile.embedding, embedding)
-            if score > bestScore {
-                bestScore = score
-                bestName = profile.name
-            }
-        }
-        return bestName
+        assign(["": embedding])[""]
     }
 
-    mutating func learn(name: String, embedding: [Float]) throws {
+    /// Names for the voices of one call, by cluster id: each voice is named
+    /// for its best match when that clears `threshold` and beats its second
+    /// best by `margin`, and no name goes to two voices — the closer one
+    /// keeps it, the other stays unnamed. Matched one at a time, two voices
+    /// in a call both came out "Andres". Unless the two are within
+    /// `threshold` of each other too: that is one voice the diarizer split
+    /// in two, and both halves are named.
+    func assign(_ voices: [String: [Float]]) -> [String: String] {
+        var best: [String: (name: String, score: Float)] = [:]
+        for (id, embedding) in voices {
+            let scores = profiles.map { ($0.name, Self.cosine($0.embedding, embedding)) }.sorted { $0.1 > $1.1 }
+            guard let top = scores.first, top.1 > Self.threshold,
+                top.1 - (scores.dropFirst().first?.1 ?? -1) >= Self.margin
+            else { continue }
+            best[id] = top
+        }
+        return best.filter { id, match in
+            !best.contains { other in
+                other.key != id && other.value.name == match.name && (other.value.score, other.key) > (match.score, id)
+                    && Self.cosine(voices[other.key] ?? [], voices[id] ?? []) <= Self.threshold
+            }
+        }.mapValues(\.name)
+    }
+
+    /// Learn `embedding` as `name`'s, `samples` voices' worth: into an
+    /// existing profile as a mean weighted by the voices already in it, so
+    /// the profile tracks the voice across meetings, mics and codecs, and
+    /// one wrong naming moves a well-known voice by a little — blended half
+    /// and half, it took a profile from 0.99 to 0.77 against the true
+    /// voice, near the threshold. A profile from before `samples` counts as
+    /// one. `heard`: when the voice was last matched, kept on a rename.
+    mutating func learn(name: String, embedding: [Float], samples: Int = 1, heard: Date? = nil) throws {
+        let added = max(1, samples)
         if let i = profiles.firstIndex(where: { $0.name.lowercased() == name.lowercased() }) {
-            // Blend with the stored embedding so the profile tracks the voice
-            // across different meetings, mics, and call codecs.
-            let old = profiles[i].embedding
+            let old = profiles[i].embedding, had = max(1, profiles[i].samples ?? 1)
             if old.count == embedding.count {
-                profiles[i].embedding = zip(old, embedding).map { ($0 + $1) / 2 }
+                let n = Float(had), m = Float(added)
+                profiles[i].embedding = zip(old, embedding).map { ($0 * n + $1 * m) / (n + m) }
+                profiles[i].samples = had + added
             } else {
                 profiles[i].embedding = embedding
+                profiles[i].samples = added
             }
+            profiles[i].lastHeard = [profiles[i].lastHeard, heard].compactMap { $0 }.max()
         } else {
-            profiles.append(Profile(name: name, embedding: embedding))
+            profiles.append(Profile(name: name, embedding: embedding, samples: added, lastHeard: heard))
         }
         try save()
     }
 
-    /// Rename a remembered voice.
+    /// Note that these voices were matched in a meeting just now
+    /// (`lastHeard`), in the file as it is now rather than as it was
+    /// loaded: saved whole from then, a voice forgotten in the Speakers
+    /// sheet meanwhile came back. Nothing is noted when it can't be read.
+    /// Saved only when one of them is a profile.
+    mutating func heard(_ names: Set<String>, at date: Date = Date()) throws {
+        guard let now = Self.profiles(at: file) else { return }
+        profiles = now
+        let matched = profiles.indices.filter { names.contains(profiles[$0].name) }
+        guard !matched.isEmpty else { return }
+        for i in matched { profiles[i].lastHeard = date }
+        try save()
+    }
+
+    /// Rename a remembered voice, in the older copies too (`copies`): a
+    /// Forget by the new name then reaches it there.
     ///
     /// Renaming onto a name that already exists blends the two embeddings —
     /// the same operation as merging two voices inside a session, and for the
@@ -196,28 +255,56 @@ struct SpeakerRegistry {
         guard !wanted.isEmpty, wanted != name,
             let index = profiles.firstIndex(where: { $0.name == name })
         else { return }
-        let embedding = profiles[index].embedding
-        profiles.remove(at: index)
-        try learn(name: wanted, embedding: embedding)
+        let moved = profiles.remove(at: index)
+        try learn(name: wanted, embedding: moved.embedding, samples: moved.samples ?? 1, heard: moved.lastHeard)
+        for copy in copies {
+            guard let old = Self.profiles(at: copy), old.contains(where: { $0.name == name }) else { continue }
+            let renamed = old.map { $0.name == name ? Profile(
+                name: wanted, embedding: $0.embedding, samples: $0.samples, lastHeard: $0.lastHeard) : $0 }
+            try JSONEncoder().encode(renamed).write(to: copy, options: .atomic)
+        }
     }
 
     /// Forget a voice. Transcripts that already carry the name keep it — this
     /// only stops future meetings being labelled automatically.
     mutating func forget(_ name: String) throws {
+        // The voice as every copy has it, to find it there under another name.
+        let voice = (profiles + copies.compactMap(Self.profiles(at:)).joined()).filter { $0.name == name }.map(\.embedding)
         profiles.removeAll { $0.name == name }
         try save()
-        // Forgetting is the owner asking for a voice print to be gone, and the
-        // legacy copy may still hold it. The copy goes once every other voice
-        // in it is in the saved file; until then it is written again without
-        // this one, never deleted with voices nothing else holds readably.
-        // No legacy copy under an override (`migrationSource`).
-        guard let legacy, let old = Self.profiles(at: legacy), let new = Self.profiles(at: file) else { return }
-        let rest = old.filter { $0.name != name }
-        if Self.holds(new, every: rest) {
-            try FileManager.default.removeItem(at: legacy)
-        } else if rest.count < old.count {
-            try JSONEncoder().encode(rest).write(to: legacy, options: .atomic)
+        // Forgetting is the owner asking for a voice print to be gone, and an
+        // older copy may still hold it (`copies`), by this name or — renamed
+        // since, or named otherwise — as a voice within `threshold` of it.
+        // A copy goes once every other voice in it is in the saved file as
+        // it is; until then it is written again without this one, never
+        // deleted with voices nothing else holds readably.
+        guard let new = Self.profiles(at: file) else { return }
+        for copy in copies {
+            guard let old = Self.profiles(at: copy) else { continue }
+            let rest = old.filter { kept in
+                kept.name != name && !voice.contains { Self.cosine($0, kept.embedding) > Self.threshold }
+            }
+            if Self.holds(new, every: rest) {
+                try FileManager.default.removeItem(at: copy)
+            } else if rest.count < old.count {
+                try JSONEncoder().encode(rest).write(to: copy, options: .atomic)
+            }
         }
+    }
+
+    /// Every older copy of these voices: the legacy file, while it is where
+    /// it was, and each copy set aside beside the registry, older or
+    /// unreadable once (`SetAside`). No legacy file under an override
+    /// (`migrationSource`); copies beside it are its own.
+    private var copies: [URL] {
+        (legacy.map { [$0] } ?? []) + SetAside.kept(file, "legacy") + SetAside.kept(file, "corrupt")
+    }
+
+    /// The names only an older copy holds, for the Speakers sheet, where
+    /// Forget reaches them: a voice print the list never showed was one
+    /// nobody could ask to be gone.
+    var olderOnly: [String] {
+        Array(Set(copies.compactMap(Self.profiles(at:)).joined().map(\.name)).subtracting(profiles.map(\.name)))
     }
 
     /// A file that could not be read when this loaded — or still can't —
@@ -284,6 +371,8 @@ struct SpeakerLabeler {
     private let turns: [SpeakerDiarizer.SpeakerTurn]
     private let labelByCluster: [String: String]
     private let embeddings: [String: [Float]]
+    /// The registered voices this call matched, for `SpeakerRegistry.heard`.
+    let known: Set<String>
 
     init(result: SpeakerDiarizer.Result, registry: SpeakerRegistry) {
         turns = result.turns.sorted { $0.start < $1.start }
@@ -297,14 +386,8 @@ struct SpeakerLabeler {
             firstSeen.append(id)
         }
 
-        var named: [String: String] = [:]
-        for id in firstSeen {
-            if let embedding = result.embeddings[id],
-                let known = registry.bestMatch(for: embedding)
-            {
-                named[id] = known
-            }
-        }
+        let named = registry.assign(result.embeddings)
+        known = Set(named.values)
 
         // Numbering counts only the voices we could not name: a call with one
         // known speaker and one stranger reads "Andres" and "them".

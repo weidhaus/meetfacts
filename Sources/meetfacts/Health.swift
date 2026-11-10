@@ -12,15 +12,22 @@ import Foundation
 ///   welcome window is up, which never holds a recording's own problems, or
 ///   macOS has not yet asked about notifications). Then it alerts once that
 ///   ends, if it is still there.
-/// - It comes back quietly — menu and mark, no alert — only within ten
-///   minutes of the clear of an occurrence that was announced and whose end
-///   was not. Quiet returns in between neither extend nor end that window,
-///   so a flapping headset alerts once per ten minutes. After a "resolved",
-///   or when nobody was ever told, its return is news.
-/// - A quiet return that lasts a minute is announced after all: it is no
-///   longer a flap, and the user's last word must not stay "all clear".
+/// - It comes back quietly — menu and mark, no alert — until it has stayed
+///   clear for five minutes since an occurrence that was announced or came
+///   back quietly. Each quiet return's clear starts those five minutes again,
+///   so a headset flapping all meeting alerts at its start, not every flap.
+///   When nobody was ever told, or the last word was "resolved", which must
+///   not stay the last word, its return is news.
+/// - A quiet return that lasts five minutes is announced after all: it is
+///   no longer a flap. One that means the meeting goes unrecorded
+///   (`Severity.critical`) is announced after a minute: waiting five for a
+///   mic that really failed lost five minutes of the meeting.
 /// - "Resolved" is said only for a problem that was announced and lasted a
-///   minute; one that came and went in seconds was never worth a second banner.
+///   minute, and once per problem until a recording starts, pauses or ends
+///   (`clearAll`): a flaky mic said it every flap, 72 banners an hour.
+/// - Each problem's notification has one id (`noticeID`): its "resolved"
+///   replaces it, and it is withdrawn (`withdraw`) when the problem clears
+///   without one, or with the recording it belonged to.
 @MainActor
 final class Health {
     /// "You are not being recorded" outranks everything else: it sorts first
@@ -50,10 +57,16 @@ final class Health {
         let body: String
         /// What the notification opens when clicked.
         let link: String?
+        /// A stable notification id, so the alert can be withdrawn when its problem clears.
+        var id: String? = nil
     }
 
     static let resolvedAfter: TimeInterval = 60
-    static let cooldown: TimeInterval = 600
+    /// How long a problem stays clear before its return is news again.
+    static let cooldown: TimeInterval = 300
+
+    /// The notification id of problem `id`, its alert and its "resolved" alike.
+    nonisolated static func noticeID(_ id: String) -> String { "meetfacts.health.\(id)" }
 
     /// The problems that mean the meeting is going, or will go, unrecorded.
     /// "No sound from the other side yet" is a recording's, but a lobby
@@ -67,10 +80,16 @@ final class Health {
     /// menu lists them in this order and the mark names the first.
     private(set) var problems: [Problem] = []
     var onChange: (() -> Void)?
-    /// When an announced occurrence of each id cleared without a "resolved":
-    /// its returns are quiet for `cooldown` after. Set only by that clear,
-    /// removed only by one that says "resolved".
+    /// Withdraws a delivered notification by its id (`noticeID`).
+    var withdraw: ((String) -> Void)?
+    /// When each id last cleared after it was announced or came back
+    /// quietly: its returns are quiet until `cooldown` after.
     private var cleared: [String: Date] = [:]
+    /// Ids whose "resolved" has been said since `clearAll`.
+    private var resolvedSaid: Set<String> = []
+    /// What each id's notification says, while one is delivered.
+    private var shown: [String: Shown] = [:]
+    private enum Shown { case problem, resolved }
     /// Whether to hold back the alert for this problem id now.
     private let deferring: (_ id: String) -> Bool
     private let now: () -> Date
@@ -101,7 +120,7 @@ final class Health {
         } else {
             let at = now()
             var problem = Problem(id: id, text: text, detail: detail, settingsURL: settingsURL, raisedAt: at)
-            problem.quiet = cleared[id].map { at.timeIntervalSince($0) < Self.cooldown } ?? false
+            problem.quiet = shown[id] != .resolved && cleared[id].map { at.timeIntervalSince($0) < Self.cooldown } ?? false
             FileHandle.standardError.write(Data(
                 "\(Self.stamp(at)) problem: \(text)\(problem.quiet ? " (again, quietly)" : "")\n".utf8))
             if !problem.quiet, !deferring(id) { announce(&problem) }
@@ -116,20 +135,25 @@ final class Health {
     func clear(_ id: String, resolved: String? = nil) {
         guard let gone = drop(id) else { return }
         let at = now()
-        if let resolved, gone.announced, at.timeIntervalSince(gone.raisedAt) >= Self.resolvedAfter {
-            post(Alert(title: "Meetfacts — \(resolved)", body: "Was: \(gone.text)", link: nil))
-            cleared[id] = nil
-        } else if gone.announced {
-            cleared[id] = at
+        if let resolved, gone.announced, at.timeIntervalSince(gone.raisedAt) >= Self.resolvedAfter,
+           resolvedSaid.insert(id).inserted {
+            post(Alert(title: "Meetfacts — \(resolved)", body: "Was: \(gone.text)", link: nil, id: Self.noticeID(id)))
+            shown[id] = .resolved
+        } else if shown[id] == .problem {
+            unshow(id)
         }
-        // Never announced (quiet, or held back): the window, if any, stands as it was.
+        // Held back and never announced: the cooldown, if any, stands as it was.
+        if gone.announced || gone.quiet { cleared[id] = at }
         onChange?()
     }
 
     /// Drop every problem under `prefix` silently — a recording's own, once it
-    /// stops. Not a recovery, so no cooldown: the next recording's trouble is news.
+    /// stops — and withdraw what was said about them. Not a recovery, so no
+    /// cooldown: the next recording's trouble is news, and its "resolved" too.
     func clearAll(_ prefix: String) {
         cleared = cleared.filter { !$0.key.hasPrefix(prefix) }
+        resolvedSaid = []
+        for id in shown.keys where id.hasPrefix(prefix) { unshow(id) }
         let ids = problems.map(\.id).filter { $0.hasPrefix(prefix) }
         guard !ids.isEmpty else { return }
         for id in ids { drop(id) }
@@ -143,7 +167,8 @@ final class Health {
         let at = now()
         var released = false
         for i in problems.indices where !problems[i].announced && !deferring(problems[i].id) {
-            guard !problems[i].quiet || at.timeIntervalSince(problems[i].raisedAt) >= Self.resolvedAfter else { continue }
+            let after = problems[i].severity == .critical ? Self.resolvedAfter : Self.cooldown
+            guard !problems[i].quiet || at.timeIntervalSince(problems[i].raisedAt) >= after else { continue }
             announce(&problems[i])
             released = true
         }
@@ -152,8 +177,14 @@ final class Health {
 
     private func announce(_ problem: inout Problem) {
         problem.announced = true
+        shown[problem.id] = .problem
         post(Alert(title: "Meetfacts — \(problem.text)", body: problem.detail ?? problem.text,
-                   link: problem.settingsURL ?? AppLink.menu))
+                   link: problem.settingsURL ?? AppLink.menu, id: Self.noticeID(problem.id)))
+    }
+
+    private func unshow(_ id: String) {
+        shown[id] = nil
+        withdraw?(Self.noticeID(id))
     }
 
     @discardableResult
@@ -197,15 +228,51 @@ enum Heartbeat {
         var recording: String?
         /// That recording was paused. Absent, as from an older copy: not paused.
         var paused: Bool?
+        /// Unclean exits in a row before this run, each within `loopWithin`
+        /// of the one before. Absent, as from an older copy: none counted.
+        var unclean: Int? = nil
+        /// When the last of them was.
+        var uncleanAt: Date? = nil
     }
 
     static let url = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/meetfacts/heartbeat.json")
 
+    /// Exits closer together than this are one crash loop.
+    static let loopWithin: TimeInterval = 15 * 60
+    /// The unclean exit that says "keeps stopping"; those after it say nothing.
+    static let loopAfter = 3
+
+    /// This run's place in a run of unclean exits (`launched`), written into
+    /// every beat until it quits in order, so the next launch can count on.
+    nonisolated(unsafe) static var streak: (count: Int, at: Date)?
+
+    /// What a launch says about the run before it, and the run of unclean
+    /// exits it continues. Pure.
+    ///
+    /// KeepAlive relaunches a crashing app every ten seconds, and every
+    /// launch said "Stopped unexpectedly". Now the first two do, the third
+    /// says it keeps stopping, and the rest say nothing — unless one cut a
+    /// recording short, which is always said.
+    static func launched(after beat: Beat?) -> (notice: (title: String, body: String)?, streak: (count: Int, at: Date)?) {
+        guard let beat, let gone = uncleanExit(beat) else { return (nil, nil) }
+        let onward = beat.uncleanAt.map { beat.at.timeIntervalSince($0) < loopWithin } ?? false
+        let count = onward ? (beat.unclean ?? 0) + 1 : 1
+        let streak = (count, beat.at)
+        if count < loopAfter { return (("Meetfacts — Stopped unexpectedly", gone), streak) }
+        guard count == loopAfter || beat.recording != nil else { return (nil, streak) }
+        return (("Meetfacts — Keeps stopping", "It has stopped \(count) times in a row, minutes apart. \(gone)"), streak)
+    }
+
     /// Not once Uninstall has removed it: every caller — the minute's beat,
     /// a quit — would put it back.
     static func write(_ beat: Beat, to url: URL = url) {
         guard !Uninstall.done else { return }
+        var beat = beat
+        if !beat.clean, beat.unclean == nil, let streak {
+            beat.unclean = streak.count
+            beat.uncleanAt = streak.at
+        }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         do {

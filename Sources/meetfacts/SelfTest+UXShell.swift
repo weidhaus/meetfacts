@@ -476,10 +476,11 @@ extension SelfTest {
         for (actual, expected, label) in steps { c.expect(actual, expected, label) }
     }
 
-    /// The policy holdfn shares: alert when raised unless deferred, then once
-    /// the deferral ends; "resolved" only after a minute; a return is quiet
-    /// only after an announced occurrence whose end was not announced, and a
-    /// quiet return that lasts a minute is announced after all.
+    /// The policy: alert when raised unless deferred, then once the
+    /// deferral ends; "resolved" only after a minute, and once per recording;
+    /// a return is quiet until the problem has stayed clear for 5 min, unless
+    /// the last word was "resolved", and a quiet return that lasts 5 min is
+    /// announced after all — a minute, when it leaves the meeting unrecorded.
     @MainActor
     private func alertPolicy(_ note: (Any?, Any?, String) -> Void) {
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -497,53 +498,56 @@ extension SelfTest {
         health.clear(mic, resolved: back)
         note(alerts.count, 1, "policy: cleared after 30 s, no resolved notice")
 
-        tick(5 * 60)
+        tick(4 * 60)
         health.report(mic, jabra)
-        note(alerts.count, 1, "policy: back 5 min after an announced flap, quietly")
+        note(alerts.count, 1, "policy: back 4 min after an announced flap, quietly")
         note(health.problems.map(\.id), [mic], "policy: but the menu shows it")
-        tick(30)
+        tick(59)
         health.releaseDeferred()
-        note(alerts.count, 1, "policy: a quiet return 30 s old stays quiet")
-        tick(30)
+        note(alerts.count, 1, "policy: a quiet return under a minute old stays quiet: the last word was the alarm")
+        tick(1)
         health.releaseDeferred()
-        note(alerts.count, 2, "policy: a quiet return that lasts 60 s is announced on the timer")
+        note(alerts.count, 2, "policy: a quiet return of a mic sending nothing is announced on the timer after a minute")
+        tick(4 * 60)
+        health.releaseDeferred()
+        note(alerts.count, 2, "policy: and only once")
         tick(60)
         health.clear(mic, resolved: back)
         note(alerts.last?.title, "Meetfacts — \(back)", "policy: active 60 s and announced, resolved is said")
 
-        tick(4 * 60)
+        tick(30)
         health.report(mic, jabra)
-        note(alerts.count, 4, "policy: back 4 min after \"resolved\", it alerts: the last word is not \"all clear\"")
-        // A flapping headset: announced, then down and up every half minute.
+        note(alerts.count, 4, "policy: back 30 s after \"resolved\", it alerts: the last word must not stay \"all clear\"")
+        // A flapping headset: down and up every half minute, for 20 min.
+        for _ in 0..<20 {
+            tick(30)
+            health.clear(mic, resolved: back)
+            tick(30)
+            health.report(mic, jabra)
+            health.releaseDeferred()
+        }
+        note(alerts.count, 4, "policy: a flap after that stays one alarm, and \"resolved\" is said once per recording")
         tick(30)
         health.clear(mic, resolved: back)
-        tick(30)
+        tick(5 * 60 - 1)
         health.report(mic, jabra)
-        note(alerts.count, 4, "policy: a flap after an alert stays one alarm")
+        note(alerts.count, 4, "policy: still quiet just inside 5 min of the last clear")
         tick(30)
         health.clear(mic, resolved: back)
-        tick(30)
+        tick(5 * 60)
         health.report(mic, jabra)
-        note(alerts.count, 4, "policy: a quiet return's clear keeps the window: still quiet, 90 s after the first clear")
-        tick(30)
-        health.clear(mic, resolved: back)
-        tick(10 * 60 - 120 - 1)
-        health.report(mic, jabra)
-        note(alerts.count, 4, "policy: still quiet just inside 10 min of the first clear")
-        tick(30)
-        health.clear(mic, resolved: back)
-        tick(2)
-        health.report(mic, jabra)
-        note(alerts.count, 5, "policy: and alerts once 10 min have passed since it: once per 10 min, not every other flap")
+        note(alerts.count, 5, "policy: and news once it has stayed clear for 5 min")
         tick(60)
         health.clear(mic, resolved: back)
+        note(alerts.count, 5, "policy: its end, in the same recording, is not said a second time")
+        let base = alerts.count
 
         deferring = true
         health.report("doctor.microphone", "Meetfacts can’t use the microphone")
-        note(alerts.count, 6, "policy: held back while deferring")
+        note(alerts.count, base, "policy: held back while deferring")
         note(health.problems.contains { $0.id == "doctor.microphone" }, true, "policy: but the menu shows it")
         health.releaseDeferred()
-        note(alerts.count, 6, "policy: not released while the deferral lasts")
+        note(alerts.count, base, "policy: not released while the deferral lasts")
         health.report("rec.start", "Recording didn’t start")
         tick(10)
         health.clear("rec.start", resolved: "Recording works")
@@ -552,9 +556,9 @@ extension SelfTest {
         note(alerts.map(\.title).suffix(1), ["Meetfacts — Meetfacts can’t use the microphone"],
              "policy: when it ends, what is still active alerts once; what cleared meanwhile does not")
         health.releaseDeferred()
-        note(alerts.count, 7, "policy: and only once")
+        note(alerts.count, base + 1, "policy: and only once")
         health.report("rec.start", "Recording didn’t start")
-        note(alerts.count, 8, "policy: a clear of a never-announced problem starts no cooldown")
+        note(alerts.count, base + 2, "policy: a clear of a never-announced problem starts no cooldown")
 
         health.report("disk.space", "Only 1.2 GB of disk space left")
         note(alerts.last?.link, AppLink.menu, "policy: a problem with nowhere to go opens the menu")
@@ -564,10 +568,10 @@ extension SelfTest {
         tick(10)
         health.clear(tap)
         health.report(tap, stopped)
-        note(alerts.count, 10, "policy: (a flap: quiet)")
+        note(alerts.count, base + 4, "policy: (a flap: quiet)")
         health.clearAll("rec.")
         health.report(tap, stopped)
-        note(alerts.count, 11, "policy: a stopped recording's problems carry no cooldown into the next")
+        note(alerts.count, base + 5, "policy: a stopped recording's problems carry no cooldown into the next")
 
         note(["doctor.microphone", "disk.space", "rec.mic.stopped", "rec.start"]
             .map { AppController.holdsAlert($0, onboarding: true, undecided: false) },
@@ -994,7 +998,7 @@ extension SelfTest {
             c.expect(TranscriptionCoordinator.isLive(session.dir, now: later), true,
                      "live: a recording holds its folder locked from the moment it is made")
             session.sleptSeconds = 600
-            session.stop(endedAt: session.startedAt.addingTimeInterval(1_000))
+            session.stop(endedAt: session.startedAt.addingTimeInterval(1_000), endedClock: session.startedClock + 1_000)
             c.expect([TranscriptionCoordinator.isLive(session.dir, now: later),
                       FileManager.default.fileExists(atPath: session.dir.appendingPathComponent(RecordingSession.liveMarker).path)],
                      [false, false], "live: and lets go, marker and all, once meta.json is written")

@@ -40,6 +40,8 @@ enum Notifications {
         /// The identifier from when the button said Resume Recording.
         static let resumeRecording = "meetfacts.resume-recording"
         static let title = "Start New Recording"
+        /// One request id, so a crash loop's notices replace each other.
+        static let id = "meetfacts.stopped-unexpectedly"
     }
 
     /// userInfo keys: the session folder a notification is about (its full
@@ -268,6 +270,7 @@ enum Notifications {
                         options: Consent.isEnabled ? [.foreground] : [])
                 ],
                 intentIdentifiers: [], options: []),
+            StillPaused.notificationCategory,
         ])
     }
 
@@ -348,6 +351,9 @@ enum Notifications {
         }
     }
 
+    /// `withdrawNotification`, by the name `Health.withdraw` is set from.
+    static func withdraw(_ id: String) { withdrawNotification(id) }
+
     static func name(of status: UNAuthorizationStatus) -> String {
         switch status {
         case .notDetermined: return "not determined"
@@ -386,7 +392,8 @@ func notifyUser(
     content.userInfo = userInfo
     if let category {
         content.categoryIdentifier = category
-        if category == Notifications.Meeting.category || category == Notifications.StoppedUnexpectedly.category {
+        if category == Notifications.Meeting.category || category == Notifications.StoppedUnexpectedly.category
+            || category == StillPaused.category {
             Notifications.registerCategories()
         }
     }
@@ -430,4 +437,12 @@ private func notifyViaAppleScript(title: String, body: String) {
 /// deliberately rather than as a consequence of failure.
 func notifyViaAppleScriptForTest() {
     notifyViaAppleScript(title: "Meetfacts — test", body: "Fallback notification.")
+}
+
+/// Stable notification ids, so a notice can be replaced or withdrawn: a
+/// session's when it is opened in the window, the nudge when its call is
+/// recorded or over.
+enum NoticeID {
+    static func transcriptReady(_ dir: URL) -> String { "meetfacts.transcript-ready.\(dir.lastPathComponent)" }
+    static let meetingNudge = "meetfacts.meeting-nudge"
 }
