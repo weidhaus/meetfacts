@@ -184,7 +184,9 @@ struct SpeakerRegistry {
     /// for its best match when that clears `threshold` and beats its second
     /// best by `margin`, and no name goes to two voices — the closer one
     /// keeps it, the other stays unnamed. Matched one at a time, two voices
-    /// in a call both came out "Andres".
+    /// in a call both came out "Andres". Unless the two are within
+    /// `threshold` of each other too: that is one voice the diarizer split
+    /// in two, and both halves are named.
     func assign(_ voices: [String: [Float]]) -> [String: String] {
         var best: [String: (name: String, score: Float)] = [:]
         for (id, embedding) in voices {
@@ -195,7 +197,10 @@ struct SpeakerRegistry {
             best[id] = top
         }
         return best.filter { id, match in
-            !best.contains { $0.key != id && $0.value.name == match.name && ($0.value.score, $0.key) > (match.score, id) }
+            !best.contains { other in
+                other.key != id && other.value.name == match.name && (other.value.score, other.key) > (match.score, id)
+                    && Self.cosine(voices[other.key] ?? [], voices[id] ?? []) <= Self.threshold
+            }
         }.mapValues(\.name)
     }
 

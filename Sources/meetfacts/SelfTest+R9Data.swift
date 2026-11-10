@@ -118,8 +118,10 @@ extension SelfTest {
         typealias P = SpeakerRegistry.Profile
         let andres = P(name: "Andres", embedding: [1, 0, 0]), kai = P(name: "Kai", embedding: [0, 1, 0])
         let two = SpeakerRegistry(profiles: [andres, kai])
-        c.expect(two.assign(["s1": [1, 0.05, 0], "s2": [0.97, 0.15, 0]]), ["s1": "Andres"],
-                 "one-to-one: two voices close to Andres, only the closer is named")
+        c.expect(two.assign(["s1": [0.8, 0, 0.6], "s2": [0.77, 0, -0.64]]), ["s1": "Andres"],
+                 "one-to-one: two voices close to Andres, not to each other, only the closer is named")
+        c.expect(two.assign(["s1": [1, 0.05, 0], "s2": [0.97, 0.15, 0]]), ["s1": "Andres", "s2": "Andres"],
+                 "over-split: two halves of one voice, close to Andres and to each other, both named")
         c.expect(two.assign(["s1": [1, 0.05, 0], "s2": [0.05, 1, 0]]), ["s1": "Andres", "s2": "Kai"],
                  "one-to-one: two voices, two names")
         let close = SpeakerRegistry(profiles: [andres, P(name: "Ann", embedding: [0.98, 0.2, 0])])
