@@ -10,7 +10,7 @@ struct Meetfacts: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "meetfacts",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, ModelsCommand.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, SelfTest.self],
+        subcommands: [Run.self, Doctor.self, ModelsCommand.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, SelfTest.self, SiteCapture.self],
         defaultSubcommand: Run.self
     )
 
@@ -20,7 +20,7 @@ struct Meetfacts: ParsableCommand {
         // Before anything can reach a FluidAudio loader: Meetfacts does not
         // fetch models, whichever subcommand this turns out to be.
         ModelFetch.forbid()
-        Rebrand.migrateStateDirectories()
+        if ProcessInfo.processInfo.environment["SITE_CAPTURE"] == nil { Rebrand.migrateStateDirectories() }
         main(nil)
     }
 }

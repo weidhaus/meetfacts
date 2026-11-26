@@ -716,7 +716,7 @@ final class SessionsModel {
     private(set) var listed = false
     /// Read with the sessions, for the rows' marks: whether the speech
     /// model is installed, and whether transcription is on at all.
-    private(set) var modelsReady = true
+    var modelsReady = true
     private(set) var transcriptionOn = true
     /// The speech model this Mac is set to use, as of the last re-read.
     private(set) var speechModel: LocalModel?

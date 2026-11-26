@@ -5,7 +5,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>Meetfacts</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.meetfacts.Meetfacts</string>
+	<string>com.meetfacts.Meetfacts.sitecapture</string>
 	<key>CFBundleName</key>
 	<string>Meetfacts</string>
 	<key>CFBundleShortVersionString</key>

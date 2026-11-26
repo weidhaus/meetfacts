@@ -882,7 +882,8 @@ enum SessionStore {
         }
 
         static func speechModelReady() -> Bool {
-            (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) != nil
+            if ProcessInfo.processInfo.environment["SITE_CAPTURE"] != nil { return true }
+            return (try? LocalModelStore.standard.ready(ModelsCommand.wanted()[0])) != nil
         }
 
         /// Why the last run failed, from the line the coordinator logged:

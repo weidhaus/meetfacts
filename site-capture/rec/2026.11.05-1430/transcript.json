@@ -1,0 +1,25 @@
+{
+  "created_at" : "now",
+  "engine" : "parakeet",
+  "model" : "v3",
+  "segments" : [
+    {
+      "end_ms" : 9000,
+      "speaker" : "me",
+      "start_ms" : 0,
+      "text" : "Morning. Two things today: the beta date, and who writes the release notes."
+    },
+    {
+      "end_ms" : 27000,
+      "speaker" : "Alex",
+      "start_ms" : 18000,
+      "text" : "Before we start, can we stop for five minutes? I have to sign for a delivery downstairs."
+    },
+    {
+      "end_ms" : 40000,
+      "speaker" : "me",
+      "start_ms" : 31000,
+      "text" : "Sure, I will pause the recording."
+    }
+  ]
+}

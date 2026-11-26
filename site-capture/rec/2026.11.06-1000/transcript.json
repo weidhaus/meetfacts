@@ -1,0 +1,67 @@
+{
+  "created_at" : "now",
+  "engine" : "parakeet",
+  "model" : "v3",
+  "pauses" : [
+    {
+      "at_ms" : 36000,
+      "wall_seconds" : 360
+    }
+  ],
+  "segments" : [
+    {
+      "end_ms" : 9000,
+      "speaker" : "me",
+      "start_ms" : 0,
+      "text" : "Morning. Two things today: the beta date, and who writes the release notes."
+    },
+    {
+      "end_ms" : 27000,
+      "speaker" : "Alex",
+      "start_ms" : 18000,
+      "text" : "Before we start, can we stop for five minutes? I have to sign for a delivery downstairs."
+    },
+    {
+      "end_ms" : 40000,
+      "speaker" : "me",
+      "start_ms" : 31000,
+      "text" : "Sure, I will pause the recording."
+    },
+    {
+      "end_ms" : 47000,
+      "speaker" : "me",
+      "start_ms" : 38000,
+      "text" : "Back on. The beta first: Alex, where are we?"
+    },
+    {
+      "end_ms" : 201000,
+      "speaker" : "Alex",
+      "start_ms" : 192000,
+      "text" : "It can go out on Thursday if the sign-in fix is merged by Wednesday."
+    },
+    {
+      "end_ms" : 589000,
+      "speaker" : "Sam",
+      "start_ms" : 580000,
+      "text" : "It is in review now. I would rather not promise Wednesday until the tests pass."
+    },
+    {
+      "end_ms" : 1034000,
+      "speaker" : "me",
+      "start_ms" : 1025000,
+      "text" : "Fair. Wednesday for the fix, Thursday for the beta. Sam, can you draft the release notes?"
+    },
+    {
+      "end_ms" : 1219000,
+      "speaker" : "Sam",
+      "start_ms" : 1210000,
+      "text" : "Yes, by Wednesday evening, from the merged changes."
+    },
+    {
+      "end_ms" : 1459000,
+      "speaker" : "Alex",
+      "start_ms" : 1450000,
+      "text" : "And keep them short. Three lines a feature at most."
+    }
+  ]
+}
