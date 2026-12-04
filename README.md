@@ -9,6 +9,12 @@ click records your mic and all system audio as two separate tracks; when you
 stop, meetfacts transcribes both on-device and writes a speaker-tagged transcript.
 Nothing ever leaves the machine.
 
+<p align="center">
+  <a href="docs/media/meetfacts.mp4"><img src="docs/media/meetfacts.gif" width="720" alt="Meetfacts demo: start recording from the menu bar, two audio tracks fill, then a speaker-tagged transcript and a summary with action items"></a>
+  <br>
+  <sub><a href="docs/media/meetfacts.mp4">Watch with sound (MP4, 21 s)</a></sub>
+</p>
+
 Sibling of [HoldFn](https://github.com/weidhaus/holdfn), same skeleton: single
 Swift binary, menu-bar tray, no app bundle.
 
