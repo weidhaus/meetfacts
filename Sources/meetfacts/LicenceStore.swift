@@ -528,22 +528,22 @@ enum LicenceStore {
 /// or on its own.
 ///
 /// Deliberately not a format check. Polar's keys are a prefix and a UUID
-/// today — MEETFACTS — but a key in a shape Polar has not issued yet must
-/// still reach Polar, so only what is clearly no Meetfacts key is refused
-/// here.
+/// today — MEETFACTS, or AVIARY for the bundle — but a key in a shape Polar
+/// has not issued yet must still reach Polar, so only what is clearly no
+/// Meetfacts key is refused here.
 enum LicenceKey {
     nonisolated(unsafe) private static let ours = try? Regex(
-        "MEETFACTS-[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"
+        "(?:MEETFACTS|AVIARY)-[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"
     ).ignoresCase()
     nonisolated(unsafe) private static let bare = try? Regex(
         "[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"
     ).ignoresCase()
 
     static let holdfn =
-        "That is a HoldFn key. Meetfacts takes the key from a Meetfacts purchase, "
-        + "starting MEETFACTS-."
+        "That is a HoldFn key. Meetfacts takes the key from a Meetfacts or bundle purchase, "
+        + "starting MEETFACTS- or AVIARY-."
 
-    /// The key in `text`: a Meetfacts key anywhere in it — the
+    /// The key in `text`: a Meetfacts or bundle key anywhere in it — the
     /// purchase email's paragraph, an order number before it and all — or a
     /// bare UUID that is the whole of it. A UUID inside a longer paste is an
     /// order or checkout id as often as a key, so it is not taken. Nil when
@@ -562,7 +562,7 @@ enum LicenceKey {
         guard extract(from: text) == nil else { return nil }
         let words = words(text)
         if words.isEmpty {
-            return "Paste the licence key from your purchase email. It starts MEETFACTS-."
+            return "Paste the licence key from your purchase email. It starts MEETFACTS- or AVIARY-."
         }
         if words.contains(where: { $0.uppercased().hasPrefix("HOLDFN-") }) { return holdfn }
         return nil

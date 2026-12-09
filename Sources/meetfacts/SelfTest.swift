@@ -1198,8 +1198,8 @@ struct SelfTest: ParsableCommand {
             "✗ refusing to bundle a release build: PolarConfig.isConfigured is false",
             "a perfect certificate does not excuse an unfilled product id")
         c.expect(
-            detail(real, unset: ["holdfnBenefitID", "organizationID"]),
-            "  still a placeholder: holdfnBenefitID, organizationID",
+            detail(real, unset: ["bundleBenefitID", "organizationID"]),
+            "  still a placeholder: bundleBenefitID, organizationID",
             "and the refusal names every id, so nobody has to go and diff PolarConfig")
         c.expect(
             refusal(identity("-"), unset: ["organizationID"]),
@@ -1249,9 +1249,16 @@ struct SelfTest: ParsableCommand {
             PolarConfig.meetfactsBenefitID, "0c024f3a-c6ea-4e1d-a028-7a7c7b049591",
             "this app's licence-key benefit, Polar key prefix MEETFACTS")
         c.expect(
+            PolarConfig.bundleBenefitID, "cb807c53-3b2d-445d-a5ca-7dd6ecf8dc7b",
+            "the two-app bundle benefit, prefix AVIARY — the id on the owner's own key")
+
+        // The bundle must unlock this app too. This is the one line of the
+        // four-id edit that is per-app rather than shared, so it is the one a
+        // copy-paste between the two repos silently gets wrong.
+        c.expect(
             PolarConfig.acceptedBenefitIDs,
-            [PolarConfig.meetfactsBenefitID],
-            "Meetfacts accepts its own benefit, and nothing else")
+            [PolarConfig.meetfactsBenefitID, PolarConfig.bundleBenefitID],
+            "Meetfacts accepts its own benefit and the bundle, and nothing else")
     }
 
     // MARK: - The licence gate
@@ -1617,9 +1624,9 @@ struct SelfTest: ParsableCommand {
 
         print("\nWhich benefits count")
         c.expect(
-            Entitlement.resolve(record: grantedRecord(benefit: PolarConfig.meetfactsBenefitID),
+            Entitlement.resolve(record: grantedRecord(benefit: PolarConfig.bundleBenefitID),
                 trialStarted: nil, now: t0), .pro,
-            "this app's own benefit is Pro")
+            "the bundle benefit is Pro in this app too")
         c.expect(
             Entitlement.resolve(record: grantedRecord(benefit: "some-other-products-benefit"),
                 trialStarted: nil, now: t0), .free,
@@ -1659,7 +1666,7 @@ struct SelfTest: ParsableCommand {
         {
             c.expect(LicenceEnvelope.open(Data(text.utf8))?.key, good.key, "a sealed record opens")
             let edited = text.replacingOccurrences(
-                of: good.benefitID, with: PolarConfig.holdfnBenefitID)
+                of: good.benefitID, with: PolarConfig.bundleBenefitID)
             c.expect(
                 LicenceEnvelope.open(Data(edited.utf8)) == nil, true,
                 "and one edited by hand fails its checksum and is ignored — tamper-evident, "
@@ -1698,7 +1705,7 @@ struct SelfTest: ParsableCommand {
                 // hole a hand edit can walk through.
                 if let text = String(data: envelope, encoding: .utf8) {
                     let picked = text.replacingOccurrences(
-                        of: good.benefitID, with: PolarConfig.holdfnBenefitID)
+                        of: good.benefitID, with: PolarConfig.bundleBenefitID)
                     c.expect(
                         LicenceEnvelope.open(Data(picked.utf8)) == nil, true,
                         "and editing that one by hand still fails the checksum")

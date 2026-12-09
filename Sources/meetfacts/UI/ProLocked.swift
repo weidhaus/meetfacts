@@ -48,7 +48,7 @@ struct ProLocked: View {
                         .foregroundStyle(Studio.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                BuyPro()
+                BuyPro(bundle: false)
                     .padding(.top, Studio.Space.xs)
             }
         }
@@ -68,6 +68,7 @@ extension ProFeature {
 /// Where Pro is bought: Polar's hosted checkout, in the browser.
 enum Purchase {
     static let pro = "https://buy.polar.sh/polar_cl_w2YPPOxi0BtRwjFWA8bEOkjhY2l1d0EevTmWC1dWGT8"
+    static let bundle = "https://buy.polar.sh/polar_cl_RSwLYMVnvF0ECCj4mCmNPny3xAdC1yITpM36c2bi32y"
 
     /// The checkout in German when that is the language the person reads
     /// first; Polar's default otherwise. Only the first preference counts —
@@ -80,8 +81,12 @@ enum Purchase {
     }
 }
 
-/// "Buy Meetfacts Pro…", the way in for a key already bought.
+/// "Buy Meetfacts Pro…", the way in for a key already bought, and
+/// optionally the bundle with HoldFn.
 struct BuyPro: View {
+    /// The bundle offer is for the licence pane, where the buying decision
+    /// is made; repeating it under every lock is a sales page.
+    var bundle = true
     /// Off in the licence pane, where the key field is right there. Under a
     /// lock, someone who has already paid needs a way past it that is not
     /// paying again.
@@ -96,6 +101,14 @@ struct BuyPro: View {
                     SessionsWindowController.shared.show(settings: true, tab: .licence)
                 }
                 .help("Settings › Licence")
+            }
+            if bundle {
+                Button("Bundle with HoldFn…") { buy(Purchase.bundle) }
+                    .buttonStyle(.link)
+                    // The window's accent rather than the system link blue,
+                    // which reads as a different app's control.
+                    .foregroundStyle(Studio.accentInk)
+                    .help("Meetfacts Pro and HoldFn together, from Polar’s checkout in your browser")
             }
         }
     }
