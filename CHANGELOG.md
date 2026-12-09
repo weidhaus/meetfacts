@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.23 — 2026-12-09
+
+### Fixed
+
+- Summaries through oMLX work again. The model list only offered models named `llm`, but oMLX reports most local MLX conversions as vision models, so a server full of working chat models read as "serving no text model". Both spellings are offered now, loaded ones first.
+- Automatic no longer asks oMLX for an empty model name: with exactly one model served it uses that one, and with several it says to choose.
+
+### Added
+
+- Meetfacts follows HoldFn's oMLX address when it has none of its own — the two apps point at the same server, typed once.
+- Recorded audio cleanup, in Settings › General: delete a recording's audio right after its transcript exists, or after a number of days. A session whose transcript does not read keeps its audio, always.
+
 ## 1.2.22 — 2026-11-10
 
 ### Fixed
