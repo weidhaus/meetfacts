@@ -226,6 +226,11 @@ enum Config {
     /// laptop. Worth saying out loud: pointing this somewhere else sends the
     /// transcript to that machine. It stays off the internet, but "on this
     /// Mac" becomes "on that one".
+    ///
+    /// With no `omlx_host` of its own, Meetfacts follows the address HoldFn
+    /// is set to (`siblingHost()`): the two apps are siblings and point at
+    /// the same oMLX, and typing the address twice — keeping the two files
+    /// in step when the server moves — is friction for nothing.
     static func omlxHost() -> URL? { omlxTransport().host }
 
     /// The oMLX address the user deliberately allowed to be used over plain
@@ -253,11 +258,74 @@ enum Config {
         if let typed = object?["omlx_host"] as? String {
             host = OMLXEngine.address(typed)
         }
+        // No address of its own: follow the one HoldFn is set to. The plain-
+        // HTTP permission below stays Meetfacts' own to give — a sibling's
+        // yes does not carry over — so a remote http sibling is refused
+        // until this app is asked about it too (`OMLXEngine.mayTransmit`).
+        if host == nil, let typed = siblingHost() {
+            host = OMLXEngine.address(typed)
+        }
         var allowed: String?
         if let named = object?["omlx_insecure_ok"] as? String, !named.isEmpty {
             allowed = OMLXEngine.address(named)?.absoluteString
         }
         return (host, allowed)
+    }
+
+    /// HoldFn's `omlx_host`, when it has one.
+    ///
+    /// Read-only: HoldFn's file is another application's, and Meetfacts has
+    /// no business editing it — the same rule `OMLXKey` applies to oMLX's
+    /// own settings. A file that is not there, or does not parse, answers
+    /// nil and Meetfacts runs on its own config or the default port.
+    ///
+    /// Overridable through MEETFACTS_SIBLING_CONFIG so a check can point it
+    /// at a fixture, as `path` is by MEETFACTS_CONFIG.
+    static func siblingHost() -> String? {
+        let url: URL
+        if let override = ProcessInfo.processInfo.environment["MEETFACTS_SIBLING_CONFIG"],
+            !override.isEmpty
+        {
+            url = URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        } else {
+            url = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".config/holdfn/config.json")
+        }
+        guard let data = try? Data(contentsOf: url),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let host = object["omlx_host"] as? String, !host.isEmpty
+        else { return nil }
+        return host
+    }
+
+    // MARK: - Audio cleanup
+
+    /// The audio-cleanup section: what happens to a finished session's audio
+    /// once its transcript exists. See `AudioCleanup` for what the modes do.
+    private static func audioCleanup() -> [String: Any]? {
+        load()?["audio_cleanup"] as? [String: Any]
+    }
+
+    /// The mode, or `.off`: audio stays until the session is deleted.
+    static func audioCleanupMode() -> AudioCleanupMode {
+        guard let mode = audioCleanup()?["mode"] as? String,
+            let parsed = AudioCleanupMode(rawValue: mode)
+        else { return .off }
+        return parsed
+    }
+
+    /// The age `afterDays` deletes at. A hand-edited file outside the range
+    /// is clamped into it rather than refused.
+    static func audioCleanupDays() -> Int {
+        let days = audioCleanup()?["days"] as? Int ?? AudioCleanup.defaultDays
+        return min(max(days, AudioCleanup.daysRange.lowerBound), AudioCleanup.daysRange.upperBound)
+    }
+
+    /// Write one key inside "audio_cleanup", keeping the rest of it.
+    static func setAudioCleanup(_ key: String, to value: Any) throws {
+        var section = audioCleanup() ?? [:]
+        section[key] = value
+        try set("audio_cleanup", to: section)
     }
 
     /// Transcript characters per summary request, overriding the model's own

@@ -359,10 +359,14 @@ extension SelfTest {
             let shown = Offscreen(MeetingSettings().environment(model).padding().frame(width: 600, height: 1_000, alignment: .top)
                 .background(Studio.surface), size: NSSize(width: 600, height: 1_000))
             defer { shown.close() }
-            let box = shown.checkbox(beside: "Notify me when the transcript is ready")
-            let before = box.map { $0.state == .on }
-            if let box { shown.click(box) }
-            return (before, box.map { $0.state == .on }, Config.load()?["notify_transcript_ready"] as? Bool)
+            // macOS 27 draws the checkbox with no AppKit control in the tree,
+            // so its state is read off the drawing — the tick OCRs as a "V"
+            // ahead of the label — and the click aims inside the box itself.
+            let label = "Notify me when the transcript is ready"
+            let ticked = { shown.text.first { $0.contains(label) }.map { $0.contains("V") } }
+            let before = ticked()
+            shown.click(beside: label)
+            return (before, ticked(), Config.load()?["notify_transcript_ready"] as? Bool)
         }
         c.expect([before, after], [true, false], "settings: Notify me when the transcript is ready, on until turned off")
         c.expect(saved, false, "settings: and the switch is saved to the config")
@@ -370,10 +374,13 @@ extension SelfTest {
         let path = "/Volumes/Meetfacts/Meetfacts.app/Contents/MacOS/meetfacts"
         let (stale, ok): (String, String) = MainActor.assumeIsolated {
             @MainActor func drawn(_ status: LoginItem.Status) -> String {
-                // Laid out as its Settings section lays it out.
+                // Laid out as its Settings section lays it out, on the pane's
+                // surface: without it the dark-mode drawing lands transparent on
+                // the white the OCR reads, and its light text cannot be seen.
                 let shown = Offscreen(VStack(alignment: .leading, spacing: Studio.Space.s) {
                     StartupControls(login: .constant(status), failure: .constant(nil))
-                }.padding().frame(width: 560, height: 200, alignment: .topLeading), size: NSSize(width: 560, height: 200))
+                }.padding().frame(width: 560, height: 200, alignment: .topLeading).background(Studio.surface),
+                    size: NSSize(width: 560, height: 200))
                 defer { shown.close() }
                 return shown.text.joined(separator: " ")
             }
@@ -490,12 +497,15 @@ private final class Offscreen<V: View> {
     /// The lines drawn, top to bottom.
     var text: [String] { lines.map(\.text) }
 
-    /// The checkbox on the line that reads `label`.
-    func checkbox(beside label: String) -> NSButton? {
-        guard let line = lines.first(where: { $0.text.contains(label) }) else { return nil }
-        return Self.views(host).compactMap { $0 as? NSButton }
-            .filter { abs(top($0.convert($0.bounds, to: host)).midY - line.top) < 12 }
-            .first
+    /// A click on the checkbox of the line that reads `label`. macOS 27 draws
+    /// SwiftUI's checkboxes with no AppKit control in the tree, so the drawing's
+    /// own position is the only thing there is to aim at: the recognised line
+    /// starts at the tick inside the box, a few points right of it is the box's
+    /// middle, and further left is the card's padding.
+    func click(beside label: String) {
+        guard let line = lines.first(where: { $0.text.contains(label) }) else { return }
+        let y = host.isFlipped ? line.top : host.bounds.height - line.top
+        sendClick(host.convert(NSPoint(x: max(line.minX + 8, 6), y: y), to: nil))
     }
 
     /// Text typed into the search field named `label`, as AppKit sends it.
@@ -509,7 +519,11 @@ private final class Offscreen<V: View> {
 
     /// A click on `view`, as the window would get it from the mouse.
     func click(_ view: NSView) {
-        let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        sendClick(view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+    }
+
+    /// The press and release, at a point in window coordinates.
+    private func sendClick(_ point: NSPoint) {
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             if let event = NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -521,7 +535,7 @@ private final class Offscreen<V: View> {
     }
 
     /// Each line recognised, with its middle in points from the top.
-    private var lines: [(text: String, top: CGFloat)] {
+    private var lines: [(text: String, top: CGFloat, minX: CGFloat)] {
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return [] }
         host.cacheDisplay(in: host.bounds, to: rep)
         // On white: read with its transparent parts as black, dark text vanished.
@@ -538,9 +552,12 @@ private final class Offscreen<V: View> {
         request.usesLanguageCorrection = false
         try? VNImageRequestHandler(cgImage: image).perform([request])
         let height = host.bounds.height
-        return (request.results ?? [])
-            .compactMap { line in line.topCandidates(1).first.map { ($0.string, (1 - line.boundingBox.midY) * height) } }
-            .sorted { $0.1 < $1.1 }
+        let parsed: [(text: String, top: CGFloat, minX: CGFloat)] = (request.results ?? []).compactMap { line in
+            guard let candidate = line.topCandidates(1).first else { return nil }
+            let box = line.boundingBox
+            return (candidate.string, (1 - box.midY) * height, box.minX * host.bounds.width)
+        }
+        return parsed.sorted { $0.top < $1.top }
     }
 
     /// A rect in the host's coordinates, measured from the top.

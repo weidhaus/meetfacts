@@ -235,6 +235,8 @@ private struct GeneralSettings: View {
     @State private var folder = Config.resolveRoot(cliOverride: nil)
     /// A folder chosen here: the next recording goes there.
     @State private var folderChanged = false
+    @State private var cleanupMode = Config.audioCleanupMode()
+    @State private var cleanupDays = Config.audioCleanupDays()
     @State private var failure: SettingFailure?
     /// Uninstall Meetfacts…'s confirmation, while it is up.
     @State private var uninstall: Uninstall.Plan?
@@ -343,6 +345,38 @@ private struct GeneralSettings: View {
             }
 
             SettingsSection(
+                title: "Recorded audio",
+                note: "A session keeps its audio, its transcript and its summary. Once the transcript is written, the audio has become text — choose what happens to it.",
+                failure: failure
+            ) {
+                Picker(
+                    "Audio",
+                    selection: $cleanupMode.saving(in: "Recorded audio", $failure) { mode in
+                        try Config.setAudioCleanup("mode", to: mode.rawValue)
+                    }
+                ) {
+                    ForEach(AudioCleanupMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                if cleanupMode == .afterDays {
+                    Stepper(
+                        "Delete audio older than \(cleanupDays) \(cleanupDays == 1 ? "day" : "days")",
+                        value: $cleanupDays.saving(in: "Recorded audio", $failure) {
+                            try Config.setAudioCleanup("days", to: $0)
+                        },
+                        in: AudioCleanup.daysRange
+                    )
+                }
+                Text(cleanupNote)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            SettingsSection(
                 title: "Uninstall",
                 note: "Removes Meetfacts, its speech models, caches and logs from this Mac. Your recordings, settings, licence and trial stay."
             ) {
@@ -383,6 +417,24 @@ private struct GeneralSettings: View {
 
     static let folderNote = "The next recording goes to this folder. One already running finishes "
         + "where it started, and recordings already made stay where they are."
+
+    /// What the chosen mode means. The picker's labels are short; the cost
+    /// of each — what can no longer be done with the session — is what
+    /// people get wrong, so it is said here rather than left to the label.
+    private var cleanupNote: String {
+        switch cleanupMode {
+        case .off:
+            return "Recordings stay on disk until you delete the session."
+        case .afterTranscription:
+            return "The tracks go as soon as the transcript is written. Deletion is permanent, "
+                + "not the Trash: the session keeps its transcript, summary and name, but there "
+                + "is nothing left to play back, re-transcribe or re-diarize."
+        case .afterDays:
+            return "Audio of transcribed sessions older than the days above is deleted at "
+                + "launch and after each transcription. Permanent, not the Trash; transcripts "
+                + "and summaries stay."
+        }
+    }
 
     /// A folder for new recordings: an existing one, or one made here.
     private func chooseFolder() {

@@ -146,7 +146,19 @@ struct OMLXEngine: SummaryEngine {
     /// a list of its own.
     var model: String
 
-    var name: String { "oMLX (\(model))" }
+    /// The model types that can write a summary: text chat, which oMLX serves
+    /// through `/v1/chat/completions` under either spelling.
+    ///
+    /// `vlm` belongs here because most text models people run under oMLX
+    /// arrive as mlx-vlm conversions — the Qwen MLX builds included — and
+    /// oMLX reports those as `vlm` even when nothing about the checkpoint is
+    /// visual. Filtering on `llm` alone found nothing on such a server and
+    /// said "serving no text model" beside models that answer fine. Speech,
+    /// embedding, reranker and decision models are not chat models and stay
+    /// out: Meetfacts does its own transcription and never asks oMLX for it.
+    static let summarizingTypes: Set<String> = ["llm", "vlm"]
+
+    var name: String { model.isEmpty ? "oMLX" : "oMLX (\(model))" }
 
     /// The host that writes summaries when it is not this Mac, for the
     /// summary to say so (`MeetingSummary.ranOn`); nil on loopback.
@@ -240,8 +252,19 @@ struct OMLXEngine: SummaryEngine {
         guard !served.isEmpty else {
             return .unavailable("oMLX is serving no text model — add one in its dashboard")
         }
-        guard model.isEmpty || served.contains(model) else {
-            return .unavailable("\(model) is not one of oMLX's models")
+        if model.isEmpty {
+            // Nothing chosen works only when there is exactly one to mean.
+            // Several is a choice only the person can make, and an empty
+            // model name is a 404 from oMLX, not a summary (`effectiveModel`).
+            guard served.count == 1 else {
+                return .unavailable(
+                    "oMLX is serving \(served.count) models and none is chosen — choose the one "
+                        + "that should write summaries under Settings › Summaries")
+            }
+        } else {
+            guard served.contains(model) else {
+                return .unavailable("\(model) is not one of oMLX's models")
+            }
         }
         return .available
     }
@@ -253,16 +276,24 @@ struct OMLXEngine: SummaryEngine {
 
     /// The models oMLX is serving that can actually write a summary.
     ///
-    /// Filtered by the type oMLX reports. It serves speech-to-text models
-    /// from the same list, and offering one here is a choice that can only
-    /// fail — Meetfacts does its own transcription and never asks oMLX for it.
+    /// Filtered by the type oMLX reports, loaded ones first — an engine with
+    /// nothing chosen asks the first of these, and a model already in memory
+    /// starts a summary at once. It serves speech-to-text models from the
+    /// same list, and offering one here is a choice that can only fail —
+    /// Meetfacts does its own transcription and never asks oMLX for it.
     func models() async throws -> [String] {
         if let status = try await fetch("/v1/models/status"),
             let models = status["models"] as? [[String: Any]]
         {
-            return models.compactMap {
-                ($0["model_type"] as? String) == "llm" ? $0["id"] as? String : nil
+            let text = models.compactMap { entry -> (id: String, loaded: Bool)? in
+                guard let type = entry["model_type"] as? String,
+                    Self.summarizingTypes.contains(type),
+                    let id = entry["id"] as? String
+                else { return nil }
+                return (id, entry["loaded"] as? Bool ?? false)
             }
+            // Stable, so the server's own order decides within each group.
+            return text.sorted { $0.loaded && !$1.loaded }.map(\.id)
         }
         // An oMLX without /v1/models/status reports no types, so everything
         // it serves is offered rather than nothing.
@@ -271,6 +302,28 @@ struct OMLXEngine: SummaryEngine {
         }
         let entries = list["data"] as? [[String: Any]] ?? []
         return entries.compactMap { $0["id"] as? String }
+    }
+
+    /// The model name a request carries: the chosen one, or — when nothing
+    /// was chosen — the single text model oMLX serves.
+    ///
+    /// An empty name is not oMLX's "whatever is default": it answers 404
+    /// "Model '' not found", so Automatic's fall-through to oMLX has to
+    /// resolve a real name before the first request goes out. Several served
+    /// with none chosen is the person's choice to make, not a guess to make
+    /// (`availability()` says so before a run starts); this throws the same
+    /// sentence for a request that reaches it anyway.
+    func effectiveModel() async throws -> String {
+        if !model.isEmpty { return model }
+        let served = try await models()
+        guard served.count == 1 else {
+            throw SummaryError.unavailable(
+                served.isEmpty
+                    ? "oMLX is serving no text model — add one in its dashboard"
+                    : "oMLX is serving \(served.count) models and none is chosen — choose the one "
+                        + "that should write summaries under Settings › Summaries")
+        }
+        return served[0]
     }
 
     /// GET a JSON endpoint. nil means the server answered something other
@@ -334,6 +387,10 @@ struct OMLXEngine: SummaryEngine {
         // this request, and none of them may be assembled for a host that is
         // not allowed to receive them.
         guard mayTransmit() else { throw Trouble.insecureTransport }
+        // An empty choice resolves to the single served model here, at the
+        // first request, rather than going out as `"model": ""` — which
+        // oMLX answers 404, not a summary (`effectiveModel`).
+        let chosen = try await effectiveModel()
         var request = URLRequest(url: host.appending(path: "/v1/chat/completions"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -342,7 +399,7 @@ struct OMLXEngine: SummaryEngine {
         request.timeoutInterval = 900
         authorize(&request)
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": model,
+            "model": chosen,
             "messages": [["role": "user", "content": prompt]],
             "stream": false,
             "temperature": 0.2,
