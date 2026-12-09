@@ -190,8 +190,8 @@ extension SelfTest {
         c.expect(LicenceKey.extract(from: email), "MEETFACTS-\(uuid)",
                  "the key out of the email paragraph, not the order's UUID before it")
         c.expect(LicenceKey.extract(from: "  MEETFACTS-\(uuid)\n"), "MEETFACTS-\(uuid)", "on its own, trimmed")
-        c.expect(LicenceKey.extract(from: "(aviary-\(uuid.lowercased()))"), "aviary-\(uuid.lowercased())",
-                 "a bundle key in brackets, any case")
+        c.expect(LicenceKey.extract(from: "(meetfacts-\(uuid.lowercased()))"), "meetfacts-\(uuid.lowercased())",
+                 "a key in brackets, any case")
         c.expect(LicenceKey.extract(from: " \(uuid) "), uuid, "a bare UUID that is the whole paste")
         c.expect(LicenceKey.extract(from: "Order \(order) is paid"), nil, "but not one inside a sentence")
         c.expect(LicenceKey.extract(from: "Key: HOLDFN-\(uuid)"), nil, "the UUID inside a HoldFn key is not taken for a bare one")
@@ -271,7 +271,7 @@ extension SelfTest {
             ])
             let result = try? runBlocking {
                 await LicenceStore.activate(
-                    key: "AVIARY-\(SelfTest.r6uuid)", label: "Ada's MacBook", version: "0.0.0",
+                    key: "\(SelfTest.r6uuid)", label: "Ada's MacBook", version: "0.0.0",
                     transport: LicenceStub(answers: [
                         "activate": SelfTest.r6json(200, ["id": "ACT-7"]), "validate": validate,
                         "deactivate": .http(status: 204, contentType: nil, body: Data()),

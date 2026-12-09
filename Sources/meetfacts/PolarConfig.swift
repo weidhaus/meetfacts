@@ -27,24 +27,20 @@ enum PolarConfig {
     /// The benefit attached to the Meetfacts product, v1. Polar key prefix `MEETFACTS`.
     static let meetfactsBenefitID = "0c024f3a-c6ea-4e1d-a028-7a7c7b049591"
 
-    /// The benefit attached to the two-app bundle, v1. Polar key prefix `AVIARY`.
-    static let bundleBenefitID = "cb807c53-3b2d-445d-a5ca-7dd6ecf8dc7b"
-
     /// The benefits this build treats as Pro.
     ///
     /// This is where the old licence's `majorVersion` field went. A major
     /// version is a new set of Polar products with new benefits, and the build
     /// for that version ships a different set here — so a v1 key cannot
     /// silently unlock v2 and nobody has to compare version numbers at
-    /// runtime. The bundle is in every app's set: owning both has never meant
-    /// having to install both.
-    static let acceptedBenefitIDs: Set<String> = [meetfactsBenefitID, bundleBenefitID]
+    /// runtime.
+    static let acceptedBenefitIDs: Set<String> = [meetfactsBenefitID]
 
     /// Whether the ids above have been filled in. Activation refuses locally
     /// when they have not, rather than sending a request that can only fail
     /// and reporting Polar's answer as if the user had mistyped something.
     static var isConfigured: Bool {
-        ![organizationID, holdfnBenefitID, meetfactsBenefitID, bundleBenefitID]
+        ![organizationID, holdfnBenefitID, meetfactsBenefitID]
             .contains { $0.hasPrefix(placeholderPrefix) }
     }
 
@@ -56,7 +52,6 @@ enum PolarConfig {
             ("organizationID", organizationID),
             ("holdfnBenefitID", holdfnBenefitID),
             ("meetfactsBenefitID", meetfactsBenefitID),
-            ("bundleBenefitID", bundleBenefitID),
         ].filter { $0.1.hasPrefix(placeholderPrefix) }.map(\.0)
     }
 

@@ -487,9 +487,7 @@ extension SelfTest {
 
     private func purchaseLinks(_ c: Checks) {
         let pro = "https://buy.polar.sh/polar_cl_w2YPPOxi0BtRwjFWA8bEOkjhY2l1d0EevTmWC1dWGT8"
-        let bundle = "https://buy.polar.sh/polar_cl_RSwLYMVnvF0ECCj4mCmNPny3xAdC1yITpM36c2bi32y"
         c.expect(Purchase.pro, pro, "the Pro checkout is the one the owner gave")
-        c.expect(Purchase.bundle, bundle, "and so is the HoldFn bundle")
         let cases: [([String], Bool, String)] = [
             (["de-DE"], true, "German first"),
             (["de"], true, "German with no region"),
@@ -505,9 +503,6 @@ extension SelfTest {
                 german ? pro + "?locale=de" : pro,
                 "checkout locale: \(what) → \(german ? "?locale=de" : "Polar's default")")
         }
-        c.expect(
-            Purchase.url(Purchase.bundle, languages: ["de-DE"]).absoluteString, bundle + "?locale=de",
-            "the bundle link follows the same rule")
         c.expect(ProFeature.autoSummary.isPlural, true, "“Automatic summaries are a Pro feature”")
         c.expect(ProFeature.meetingAlerts.isPlural, true, "“Meeting alerts are a Pro feature”")
         c.expect(ProFeature.calendar.isPlural, false, "“Calendar is a Pro feature”")

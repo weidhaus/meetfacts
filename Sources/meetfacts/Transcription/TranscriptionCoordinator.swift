@@ -70,6 +70,9 @@ actor TranscriptionCoordinator {
     /// The job in `current` has its transcript and is being summarized.
     private var summarizing = false
     private var activityHandler: (@Sendable ([String: SessionActivity]) -> Void)?
+    /// The recordings roots the last `resumePending` saw, for the audio
+    /// cleanup sweep that follows a transcription (`AudioCleanup`).
+    private var lastRoots: [URL] = []
 
     func setStatusHandler(_ handler: @escaping @Sendable (Status) -> Void) {
         statusHandler = handler
@@ -154,6 +157,11 @@ actor TranscriptionCoordinator {
     /// never queued either way. `rescan`: a folder that looked live is looked
     /// at once more, `liveWindow` later.
     func resumePending(roots: [URL], recover: Bool = true, skipping: [URL] = [], rescan: Bool = true) {
+        lastRoots = roots
+        // Audio cleanup is the queue's neighbour, not its work: sessions
+        // older than the configured days lose their audio beside their
+        // transcripts, off the queue and throttled (`AudioCleanup`).
+        Task.detached(priority: .utility) { AudioCleanup.maybeSweep(roots: roots) }
         // Each meta.json read once for every pass below.
         let metas = MetaReads()
         // Once a launch: tracks a full disk left uncompressed, now there is room.
@@ -582,6 +590,13 @@ actor TranscriptionCoordinator {
                 try? FileManager.default.removeItem(at: gaveUp)
                 let segments = try await transcribeMarked(dir)
                 withdrawNotification(Self.failureNotice(dir))
+                // The transcript is written and the audio has become text:
+                // what happens to the tracks now is the person's setting,
+                // not the pipeline's opinion. Before the summary and the
+                // hook — a summary reads the transcript, and an on_stop hook
+                // that wants the audio can have it by switching cleanup off
+                // (`AudioCleanup`).
+                AudioCleanup.run(afterTranscriptionOf: dir, roots: lastRoots)
                 if Self.followsUp(segments: segments) {
                     // Now, not after the summary: that can take minutes, and the
                     // transcript is ready to read while it is written. One per

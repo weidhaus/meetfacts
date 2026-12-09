@@ -3443,7 +3443,7 @@ private struct SummaryPane: View {
             // Summaries, by hand or automatic, are Pro: the Summarizer
             // refuses either way. So this offers Pro, not a Generate button
             // that would fail.
-            BuyPro(bundle: false)
+            BuyPro()
         case .openSettings:
             Button { model.openSettings(on: .summaries) } label: {
                 Text("Open Settings › Summaries").onAccentLabel()
@@ -4010,7 +4010,7 @@ struct ActionItems: View {
                         + "people agreed to do collects here."
                     : "Action items come from meeting summaries, which are part of Meetfacts Pro."
             ) {
-                if !model.allowsPro { BuyPro(bundle: false) }
+                if !model.allowsPro { BuyPro() }
             }
         } else {
             Empty(
