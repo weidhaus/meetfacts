@@ -58,7 +58,7 @@ Pro is the work Meetfacts does without being asked. All four features run free
 for 30 days when you first open the app, with no account, email or card. After
 that, Pro is one payment, not a subscription.
 
-| | |
+| Feature | What it does |
 |---|---|
 | **Automatic summaries** | Every recording summarised when its transcript is ready. |
 | **Automatic naming** | Sessions named after what was discussed, not the date. |
@@ -80,6 +80,7 @@ Prices and the Meetfacts + HoldFn bundle are on [meetfacts.com](https://meetfact
 Meetfacts updates itself. **Requires macOS 26 or later on a Mac with Apple
 silicon**; there is no Intel build.
 
+> [!IMPORTANT]
 > **You are recording other people.** In many places everyone on the call has
 > to agree first. Switch on **Ask for consent before recording** in
 > Settings › Meetings and Meetfacts gives you a question to read out before
@@ -91,7 +92,7 @@ Recording, transcription, speaker separation and summaries run on your Mac.
 There's no account to make, and there is no Meetfacts server that receives your
 audio or your transcripts.
 
-| | When | What is sent |
+| Connection | When | What is sent |
 |---|---|---|
 | Model download | Only when you press Download | A request to Hugging Face for the models, checked against hashes built into the app |
 | Update check | Can be switched off | A request to updates.meetfacts.com |
