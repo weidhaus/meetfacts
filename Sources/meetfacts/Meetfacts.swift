@@ -61,7 +61,10 @@ struct Run: ParsableCommand {
     /// terminal-run binary neither counts nor is counted — which is what makes
     /// this safe to check on every start.
     static func otherRunningInstance() -> pid_t? {
-        guard let id = Bundle.main.bundleIdentifier else { return nil }
+        // A bare binary has a bundle identifier too — Info.plist is linked
+        // into it — so without this it counted the installed app as another
+        // copy of itself and quit (CI's smoke run on a Mac running Meetfacts).
+        guard Bundle.main.bundleURL.pathExtension == "app", let id = Bundle.main.bundleIdentifier else { return nil }
         return NSRunningApplication.runningApplications(withBundleIdentifier: id)
             .map(\.processIdentifier)
             .first { $0 != getpid() }
