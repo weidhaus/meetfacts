@@ -29,7 +29,7 @@ A meeting recorder for macOS that transcribes on your Mac, works out who said wh
 
 Meetfacts records both sides of a call, your microphone and everyone else's
 audio, as separate tracks. Then it transcribes the call on your Mac, works out
-who said what, and writes a summary. Audio is never sent anywhere.
+who said what, and writes a summary. It all stays on your Mac.
 
 ## Why Meetfacts
 
@@ -97,12 +97,11 @@ audio or your transcripts.
 | Model download | Only when you press Download | A request to Hugging Face for the models, checked against hashes built into the app |
 | Update check | Can be switched off | A request to updates.meetfacts.com |
 | Licence check | Only if you bought a licence | The key, this Mac's name and the app version, to Polar |
-| Your own summarisation server | Only if you set one up | The transcript text, with the meeting's title and attendee names |
+| Your own oMLX server | Only if you set one up | For summaries, the transcript text with the meeting's title and attendee names; the recording, if you transcribe through it |
 
 The last is the one exception, and it's yours to switch on: an
 [oMLX](https://github.com/jundot/omlx) server on another machine, such as a Mac
-Studio doing the work for a laptop. Nothing does that by default, and audio is
-never sent anywhere at all. The [transparency page](https://meetfacts.com/transparenz/)
+Studio doing the work for a laptop. Nothing does that by default. The [transparency page](https://meetfacts.com/transparenz/)
 lists everything in full.
 
 ## HoldFn, the sister app

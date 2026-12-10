@@ -165,9 +165,10 @@ everybody:
 | **Apple on-device model** | Nothing to install, no download, no network — but needs Apple Intelligence switched on |
 | **A model served by oMLX** | Reads more of a long meeting at once, at the price of installing [oMLX](https://github.com/jundot/omlx) and a model download in its dashboard |
 
-By default both run entirely on this Mac. Summaries are the only thing oMLX
-does here: it does not transcribe and it does not label speakers — those use
-the speech models you import (see Transcription), with or without oMLX.
+By default both run entirely on this Mac. oMLX can also transcribe, if you
+choose one of its speech models in Settings › Models; it never labels
+speakers — that uses the speech models you import (see Transcription), with
+or without oMLX.
 
 oMLX is normally on this Mac, but it does not have to be — `omlx_host` points
 meetfacts at a server on your own network, for the case where a Mac Studio does the
