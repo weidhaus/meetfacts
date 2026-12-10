@@ -203,7 +203,7 @@ enum Uninstall {
         ]
         let kept = [
             "Library/Application Support/Meetfacts/trial", "Library/Application Support/Meetfacts/speakers.json",
-            ".config/meetfacts/config.json", "Library/Preferences/\(id).plist",
+            "Library/Application Support/Meetfacts/speakers.json.lock", ".config/meetfacts/config.json", "Library/Preferences/\(id).plist",
             "Library/Application Support/FluidAudio", "Documents/huggingface", "Downloads", "Recordings", "Transcribe",
         ].map(at) + setAside("Library/Application Support/Meetfacts", "speakers.json", "corrupt")
             + setAside("Library/Application Support/Meetfacts", "speakers.json", "legacy")

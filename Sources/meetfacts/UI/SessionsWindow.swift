@@ -4330,8 +4330,10 @@ struct SpeakerManager: View {
     /// a meeting recorded while this sheet is open may have added a voice.
     private func act(_ change: (inout SpeakerRegistry) throws -> Void) {
         do {
-            var registry = SpeakerRegistry()
-            try change(&registry)
+            try SpeakerStoreLock.with {
+                var registry = SpeakerRegistry()
+                try change(&registry)
+            }
             failure = nil
             load()
             onChanged()

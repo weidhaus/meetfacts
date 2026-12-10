@@ -816,7 +816,9 @@ actor TranscriptionCoordinator {
     static func matchVoices(_ result: SpeakerDiarizer.Result) -> (labeler: SpeakerLabeler, noted: Result<Void, Error>?) {
         var registry = SpeakerRegistry()
         let labeler = SpeakerLabeler(result: result, registry: registry)
-        return (labeler, labeler.known.isEmpty ? nil : Result { try registry.heard(labeler.known) })
+        return (labeler, labeler.known.isEmpty ? nil : Result {
+            try SpeakerStoreLock.with { try registry.heard(labeler.known) }
+        })
     }
 
     /// Each track transcribed and shifted by its start offset, merged by

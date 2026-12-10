@@ -112,6 +112,46 @@ extension SelfTest {
                  "automatic checks are on in Info.plist, so Sparkle never asks at the second launch")
     }
 
+    /// The installer check, run for real: a process laid out as Sparkle 2
+    /// starts `Autoupdate` (`<path>/Autoupdate <host bundle id> <home> <user>`),
+    /// once for HoldFn and once for Meetfacts. Only Meetfacts' counts (meetfacts#74).
+    private func installerMatch(_ c: Checks) {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("meetfacts-autoupdate-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        // A script named Autoupdate, run with Sparkle's arguments, so argv
+        // reads "/bin/sh <dir>/Autoupdate <bundle id> <home> <user>".
+        let fake = dir.appendingPathComponent("Autoupdate")
+        guard (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+            (try? "#!/bin/sh\n/bin/sleep 20\nexit 0\n".write(to: fake, atomically: true, encoding: .utf8)) != nil,
+            (try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)) != nil
+        else { return c.expect(false, true, "a stand-in installer could be made") }
+        var started: [Process] = []
+        defer { started.forEach { $0.terminate() } }
+        func installer(for id: String) {
+            let task = Process()
+            task.executableURL = fake
+            task.arguments = [id, "/Users/x", "x"]
+            if (try? task.run()) != nil { started.append(task) }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        func found() -> Bool {
+            let check = Process()
+            check.executableURL = URL(fileURLWithPath: "/bin/sh")
+            check.arguments = ["-c", "\(Updater.installerRunning) >/dev/null"]
+            guard (try? check.run()) != nil else { return false }
+            check.waitUntilExit()
+            return check.terminationStatus == 0
+        }
+        var seen = [found()]
+        installer(for: "com.holdfn.HoldFn")
+        seen.append(found())
+        installer(for: "com.meetfacts.Meetfacts")
+        seen.append(found())
+        c.expect(seen, [false, false, true],
+                 "no installer: none; HoldFn's installer is not Meetfacts'; Meetfacts' own is found")
+    }
+
     private func comeback(_ c: Checks) {
         let handOff = Updater.comeback(agent: true, after: 2, waitForInstall: false, uid: 501, pid: 77,
                                        bundle: "/Applications/Meetfacts.app", build: "24")
@@ -123,8 +163,10 @@ extension SelfTest {
                                      bundle: "/Applications/Meetfacts.app", build: "24")
         c.expect(agent[2].hasPrefix("/bin/sleep 2; ") && agent[2].contains("/bin/launchctl kickstart gui/501/com.meetfacts.Meetfacts; }")
                  && !agent[2].contains("open -g"), true, "Sparkle's relaunch, with the agent: a kickstart, once the install is done")
-        c.expect(agent[2].contains("/usr/bin/pgrep -x Autoupdate >/dev/null") && agent[2].contains(#"[ "$gone" -ge 2 ] && break"#),
-                 true, "done means Sparkle's installer is gone (seen twice), so a refused install is back in seconds, not a minute")
+        c.expect(agent[2].contains(#"/usr/bin/pgrep -f '[A]utoupdate com\.meetfacts\.Meetfacts ' >/dev/null"#)
+                 && agent[2].contains(#"[ "$gone" -ge 2 ] && break"#),
+                 true, "done means Meetfacts' own Sparkle installer is gone (seen twice), so a refused install is back in seconds")
+        installerMatch(c)
         let odd = "/Users/x/My \"Apps\"; rm -rf ~/Meetfacts.app"
         let open = Updater.comeback(agent: false, after: 60, waitForInstall: true, uid: 501, pid: 77, bundle: odd,
                                     build: "24; reboot")

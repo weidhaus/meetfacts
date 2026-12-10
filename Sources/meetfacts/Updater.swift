@@ -312,11 +312,19 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     /// Nothing is started while the bundle is being swapped.
     nonisolated static let comebackInstallLimit = 60
 
+    /// True while Sparkle's installer for this app runs. Sparkle 2 starts it
+    /// as `Autoupdate <host bundle id> <home> <user>`, so the bundle id tells
+    /// Meetfacts' installer from HoldFn's (a bare `pgrep -x Autoupdate` saw
+    /// both). The bracket keeps the pattern from matching the comeback
+    /// job's own `sh -c`, whose arguments hold this very text.
+    nonisolated static let installerRunning =
+        "/usr/bin/pgrep -f '[A]utoupdate \(LoginItem.label.replacingOccurrences(of: ".", with: #"\."#)) '"
+
     /// What that job runs, `seconds` from now. Once process `pid` has exited
     /// — within `comebackPatience` seconds, or never, and then nothing is
     /// started — and, with `waitForInstall`, after three seconds more, the
-    /// bundle holds a build other than `build`, or no `Autoupdate` process is
-    /// left (seen twice, a second apart), or `comebackInstallLimit` is up: a
+    /// bundle holds a build other than `build`, or no `Autoupdate` process of
+    /// Meetfacts' is left (seen twice, a second apart), or `comebackInstallLimit` is up: a
     /// kickstart of the LaunchAgent when there is one, else `open -g` of
     /// `bundle` (Launch Services' own start, as Finder's would be, kept in
     /// the background). Then it removes itself. A blocked install used to
@@ -329,7 +337,7 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
         agent: Bool, after seconds: Int, waitForInstall: Bool, uid: uid_t, pid: Int32, bundle: String, build: String
     ) -> [String] {
         let start = agent ? "/bin/launchctl kickstart gui/\(uid)/\(LoginItem.label)" : #"/usr/bin/open -g "$2""#
-        let installer = "/usr/bin/pgrep -x Autoupdate >/dev/null"
+        let installer = "\(installerRunning) >/dev/null"
         let install = #"/bin/sleep 3; gone=0; while [ "$i" -lt \#(comebackInstallLimit) ]; do "#
             + #"v=$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$2/Contents/Info.plist" 2>/dev/null) || v=; "#
             + #"[ -n "$v" ] && [ "$v" != "$3" ] && break; "#
