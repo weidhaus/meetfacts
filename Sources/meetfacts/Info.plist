@@ -9,19 +9,19 @@
 	<key>CFBundleName</key>
 	<string>Meetfacts</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.2.25</string>
+	<string>1.2.26</string>
 	<key>CFBundleVersion</key>
-	<string>35</string>
+	<string>36</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Meetfacts records system audio (the other side of your meetings) so you can transcribe them later. Audio never leaves this Mac.</string>
+	<string>Meetfacts records system audio (the other side of your meetings) so you can transcribe them later. Audio stays on this Mac unless you choose to transcribe through an oMLX server on another machine.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Meetfacts reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar. If your summary server is another computer, the title and names go to it with the transcript.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Meetfacts reads your calendar to label recordings with the meeting title and who was invited. Nothing is written to your calendar. If your summary server is another computer, the title and names go to it with the transcript.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Meetfacts records your microphone during meetings so you can transcribe them later. Audio never leaves this Mac.</string>
+	<string>Meetfacts records your microphone during meetings so you can transcribe them later. Audio stays on this Mac unless you choose to transcribe through an oMLX server on another machine.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Meetfacts adds a meeting's action items to your Reminders, if you switch that on. It only writes the items it created and never reads the rest of your reminders.</string>
 	<key>SUEnableAutomaticChecks</key>
