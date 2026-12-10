@@ -763,7 +763,12 @@ actor TranscriptionCoordinator {
     /// the plain "them" label rather than failing the transcript.
     private func diarize(_ dir: URL, _ meta: SessionMeta) async -> SpeakerLabeler? {
         var labeler: SpeakerLabeler?
-        if Config.diarizationEnabled(),
+        // An oMLX transcript is one plain block per track — no timings for a
+        // voice to be placed in — so clustering it would spend minutes
+        // labelling nothing.
+        if Config.diarizationEnabled(), engine?.name == "omlx" {
+            log(dir, "diarization skipped: an oMLX transcript carries no timings")
+        } else if Config.diarizationEnabled(),
             let systemTrack = meta.tracks.first(where: { $0.speaker == "them" })
         {
             let audio = dir.appendingPathComponent(systemTrack.file)
@@ -907,8 +912,15 @@ actor TranscriptionCoordinator {
     private func preparedEngine() async throws -> TranscriptionEngine {
         if let engine { return engine }
         let configured = Config.transcriptionEngine()
-        let version = ParakeetEngine.version(forConfigured: configured)
         publish(.preparingModel)
+        if configured == "omlx" {
+            // The server transcribes; nothing is downloaded or held here.
+            let engine = OMLXSpeechEngine(requested: Config.transcriptionModel() ?? "")
+            try await engine.prepare()
+            self.engine = engine
+            return engine
+        }
+        let version = ParakeetEngine.version(forConfigured: configured)
         if version == nil {
             logError(Data(
                 "warning: unknown transcription engine \"\(configured)\" — using parakeet\n".utf8
