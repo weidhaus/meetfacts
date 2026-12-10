@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.24 — 2026-12-10
+
+### Fixed
+
+- Meetfacts follows HoldFn's oMLX address only when that server runs on this Mac. An address on another machine no longer receives your transcripts and calendar names without Meetfacts asking, and "Use This Mac" stays chosen instead of snapping back.
+- Recorded audio cleanup keeps a recording's audio when its transcript came out empty, so Retry still has something to transcribe.
+
 ## 1.2.23 — 2026-12-09
 
 ### Fixed
