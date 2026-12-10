@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.26 — 2026-12-10
+
+### Added
+
+- Transcription through oMLX, in Settings › Models › Speech beside the local Parakeet models: Automatic or a named `audio_stt` model. oMLX sends no timings, so a track transcribed this way is one segment and speakers are not told apart.
+
+### Changed
+
+- The microphone and system-audio permission prompts no longer say audio never leaves this Mac: with oMLX transcription on a server elsewhere, it goes there.
+
 ## 1.2.25 — 2026-12-10
 
 ### Fixed
