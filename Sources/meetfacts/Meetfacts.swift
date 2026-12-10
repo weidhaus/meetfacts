@@ -1343,7 +1343,12 @@ final class AppController {
     /// starts a recording. With the consent step off it starts straight away
     /// and the session carries no consent record.
     private func askThenStart() {
-        guard Consent.isEnabled else { return startSession(consent: nil) }
+        guard Consent.isEnabled else {
+            // A panel still up from when consent was on must not start a
+            // second recording later.
+            consent.close()
+            return startSession(consent: nil)
+        }
         consent.ask { [weak self] record in self?.startSession(consent: record) }
     }
 
@@ -1355,6 +1360,9 @@ final class AppController {
     /// here shows the prompt (once) before anything records, and answers
     /// straight away when the choice is already made.
     private func startSession(consent record: Consent.Record?) {
+        // One recording at a time, whoever asks: a consent panel answered
+        // late must not open a second session over the first.
+        guard session == nil, !starting else { return }
         starting = true
         menuBar.updateStarting(true)
         Task { @MainActor [weak self] in

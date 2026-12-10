@@ -55,6 +55,11 @@ enum AudioCleanup {
         {
             names = files.values.sorted()
         }
+        // The rule `SessionMeta` reads tracks by: a name that leaves the
+        // folder is refused, and with it the whole session — this deletes.
+        guard names.allSatisfy({ !$0.isEmpty && !$0.contains("/") && $0 != "." && $0 != ".." }) else {
+            return []
+        }
         return names.map { dir.appendingPathComponent($0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
@@ -76,6 +81,10 @@ enum AudioCleanup {
             guard let age = sessionAge(dir, now: now), age >= Double(days) * 86_400 else { return false }
         }
         guard hasWords(dir) else { return false }
+        // A track that failed is still only audio.
+        guard !FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent(TranscriptionCoordinator.trackFailedMarker).path)
+        else { return false }
         return !TranscriptionCoordinator.held(dir.appendingPathComponent(RecordingSession.liveMarker))
             && !TranscriptionCoordinator.held(
                 dir.appendingPathComponent(TranscriptionCoordinator.transcribingMarker))
