@@ -119,19 +119,18 @@ extension SelfTest {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("meetfacts-autoupdate-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: dir) }
-        // A copy of bash named Autoupdate, its first argument a script named
-        // after the bundle id, so argv reads exactly like Sparkle's.
+        // A script named Autoupdate, run with Sparkle's arguments, so argv
+        // reads "/bin/sh <dir>/Autoupdate <bundle id> <home> <user>".
         let fake = dir.appendingPathComponent("Autoupdate")
         guard (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-            (try? fm.copyItem(atPath: "/bin/bash", toPath: fake.path)) != nil
+            (try? "#!/bin/sh\n/bin/sleep 20\nexit 0\n".write(to: fake, atomically: true, encoding: .utf8)) != nil,
+            (try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)) != nil
         else { return c.expect(false, true, "a stand-in installer could be made") }
         var started: [Process] = []
         defer { started.forEach { $0.terminate() } }
         func installer(for id: String) {
-            try? "/bin/sleep 20\nexit 0\n".write(to: dir.appendingPathComponent(id), atomically: true, encoding: .utf8)
             let task = Process()
             task.executableURL = fake
-            task.currentDirectoryURL = dir
             task.arguments = [id, "/Users/x", "x"]
             if (try? task.run()) != nil { started.append(task) }
             Thread.sleep(forTimeInterval: 0.3)
