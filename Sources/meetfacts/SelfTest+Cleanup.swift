@@ -121,7 +121,7 @@ extension SelfTest {
         /// piece optional, so the gates can be missed one at a time.
         func session(
             _ name: String, started: Date = Date(), meta: Bool = true,
-            transcript: Bool = true, tracks: Bool = true
+            transcript: Bool = true, words: Bool = true, tracks: Bool = true
         ) -> URL {
             let dir = root.appendingPathComponent(name, isDirectory: true)
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -136,7 +136,11 @@ extension SelfTest {
                 }
             }
             if transcript {
-                let body = #"{"engine":"selftest","model":"test","created_at":"2026-12-09T00:00:00Z","segments":[]}"#
+                let segments = words
+                    ? #"[{"speaker":"you","start_ms":0,"end_ms":1000,"text":"Hello."}]"#
+                    : "[]"
+                let body = #"{"engine":"selftest","model":"test","created_at":"2026-12-09T00:00:00Z","segments":"#
+                    + segments + "}"
                 try? body.data(using: .utf8)?.write(to: dir.appendingPathComponent("transcript.json"))
             }
             if tracks {
@@ -174,6 +178,16 @@ extension SelfTest {
         c.expect(gone(untranscribed, "mic.caf"), false,
                  "no transcript, no deletion — whatever the mode")
 
+        // An empty transcript is not the audio become text: a silent mic or
+        // a failed engine writes one, and the audio is what a Retry needs.
+        let empty = session("2026.12.04-0900", started: now.addingTimeInterval(-100 * 86_400), words: false)
+        AudioCleanup.run(afterTranscriptionOf: empty)
+        c.expect(gone(empty, "mic.caf"), false,
+                 "a transcript with no words keeps its audio right after transcription")
+        c.expect(
+            AudioCleanup.eligible(dir: empty, mode: .afterDays, days: 14, now: now), false,
+            "and however old it gets")
+
         // A transcription holding the folder: not eligible while it holds.
         let held = session("2026.09.01-0900", started: now.addingTimeInterval(-100 * 86_400))
         let fd = RecordingSession.lockLive(held, TranscriptionCoordinator.transcribingMarker)
@@ -205,6 +219,7 @@ extension SelfTest {
                  "a session without meta.json is aged by its folder name and its tracks found by name")
         c.expect(gone(young, "mic.caf"), false, "young audio stayed")
         c.expect(gone(untranscribed, "mic.caf"), false, "and audio without a transcript stayed")
+        c.expect(gone(empty, "mic.caf"), false, "and audio beside an empty transcript stayed")
         // kept is one day old — the sweep must not have touched it.
         c.expect(gone(kept, "mic.caf"), false, "a session younger than its days stayed")
 
@@ -219,7 +234,7 @@ extension SelfTest {
         c.expect(Config.audioCleanupMode(), .off, "removed, it is back to keeping audio")
     }
 
-    /// Meetfacts' oMLX address: its own `omlx_host`, else HoldFn's.
+    /// Meetfacts' oMLX address: its own `omlx_host`, else HoldFn's loopback one.
     func siblingHost(_ c: Checks) {
         print("\nConfig.siblingHost — Meetfacts' own, else HoldFn's")
         let dir = FileManager.default.temporaryDirectory
@@ -257,6 +272,23 @@ extension SelfTest {
         c.expect(
             Config.omlxHost()?.absoluteString, "http://127.0.0.1:8123",
             "and its own host wins when it has one")
+        write(own, [:])
+        write(sibling, ["omlx_host": "studio.example:8000"])
+        c.expect(
+            Config.omlxHost(), nil,
+            "a sibling host on another machine is not followed: transcripts go there only on Meetfacts' own say")
+        write(sibling, ["omlx_host": "http://192.168.1.5:8000"])
+        c.expect(Config.omlxHost(), nil, "nor a plain-HTTP one on the network")
+        write(sibling, ["omlx_host": "localhost:9124"])
+        c.expect(
+            Config.omlxHost()?.absoluteString, "http://localhost:9124",
+            "a typed loopback address without a scheme is still followed")
+        write(sibling, ["omlx_host": "studio.example:8000"])
+        write(own, ["omlx_host": "studio.example:8000"])
+        try? Config.remove("omlx_host")
+        c.expect(
+            Config.omlxHost(), nil,
+            "Use This Mac clears Meetfacts' own host and lands on this Mac, not on HoldFn's remote one")
         try? FileManager.default.removeItem(at: own)
         try? FileManager.default.removeItem(at: sibling)
         c.expect(Config.omlxHost(), nil, "neither file has a host: nil, and the default port takes over")

@@ -228,9 +228,10 @@ enum Config {
     /// Mac" becomes "on that one".
     ///
     /// With no `omlx_host` of its own, Meetfacts follows the address HoldFn
-    /// is set to (`siblingHost()`): the two apps are siblings and point at
-    /// the same oMLX, and typing the address twice — keeping the two files
-    /// in step when the server moves — is friction for nothing.
+    /// is set to (`siblingHost()`), but only a loopback one: a port moved on
+    /// this Mac is the friction worth saving. A server on another machine is
+    /// where transcripts would go, and that is Meetfacts' own setting to
+    /// make — never something an update or the other app's file decides.
     static func omlxHost() -> URL? { omlxTransport().host }
 
     /// The oMLX address the user deliberately allowed to be used over plain
@@ -258,10 +259,8 @@ enum Config {
         if let typed = object?["omlx_host"] as? String {
             host = OMLXEngine.address(typed)
         }
-        // No address of its own: follow the one HoldFn is set to. The plain-
-        // HTTP permission below stays Meetfacts' own to give — a sibling's
-        // yes does not carry over — so a remote http sibling is refused
-        // until this app is asked about it too (`OMLXEngine.mayTransmit`).
+        // No address of its own: follow the one HoldFn is set to, when it is
+        // on this Mac (`siblingHost` answers nil for any other).
         if host == nil, let typed = siblingHost() {
             host = OMLXEngine.address(typed)
         }
@@ -272,7 +271,12 @@ enum Config {
         return (host, allowed)
     }
 
-    /// HoldFn's `omlx_host`, when it has one.
+    /// HoldFn's `omlx_host`, when it has one and it is on this Mac.
+    ///
+    /// Loopback only. Following a remote one would send transcripts, with
+    /// calendar titles and names, to another machine with nobody asking
+    /// Meetfacts, and would leave "Use This Mac" — which clears Meetfacts'
+    /// own address — snapping back to it.
     ///
     /// Read-only: HoldFn's file is another application's, and Meetfacts has
     /// no business editing it — the same rule `OMLXKey` applies to oMLX's
@@ -293,7 +297,8 @@ enum Config {
         }
         guard let data = try? Data(contentsOf: url),
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let host = object["omlx_host"] as? String, !host.isEmpty
+            let host = object["omlx_host"] as? String, !host.isEmpty,
+            OMLXEngine.isLoopback(OMLXEngine.address(host)?.host())
         else { return nil }
         return host
     }
