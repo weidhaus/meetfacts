@@ -188,29 +188,35 @@ struct VoiceNoteInboxTracker {
     struct Seen: Equatable {
         let size: Int
         let modified: Date
+        /// The file itself (its file number): a new copy under a name just
+        /// freed is another file, even with the same size and date.
+        var file: UInt64 = 0
     }
 
     private var previous: [String: Seen] = [:]
-    private var handedOff: Set<String> = []
+    private var handedOff: [String: Seen] = [:]
 
-    /// Given what the Inbox holds now, the names that just settled. A name is
-    /// handed on once; it can be handed on again only after it has left.
+    /// Given what the Inbox holds now, the names that just settled. A file is
+    /// handed on once. A name is handed on again once it has left, or once
+    /// another file holds it: a note done and moved out, and the next one by
+    /// the same name dropped before the following look, never seemed to
+    /// leave, and was never picked up.
     mutating func settled(_ current: [String: Seen]) -> [String] {
-        handedOff.formIntersection(current.keys)
+        handedOff = handedOff.filter { name, seen in current[name] == seen }
         let ready = current
             .filter { name, seen in
-                seen.size > 0 && previous[name] == seen && !handedOff.contains(name)
+                seen.size > 0 && previous[name] == seen && handedOff[name] == nil
             }
             .map(\.key)
             .sorted()
-        handedOff.formUnion(ready)
+        for name in ready { handedOff[name] = current[name] }
         previous = current
         return ready
     }
 
     /// The files in `inbox` worth tracking: visible, regular files.
     static func look(at inbox: URL) -> [String: Seen] {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .fileIdentifierKey]
         guard
             let entries = try? FileManager.default.contentsOfDirectory(
                 at: inbox, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
@@ -222,7 +228,8 @@ struct VoiceNoteInboxTracker {
                 values.isRegularFile == true
             else { continue }
             seen[url.lastPathComponent] = Seen(
-                size: values.fileSize ?? 0, modified: values.contentModificationDate ?? .distantPast)
+                size: values.fileSize ?? 0, modified: values.contentModificationDate ?? .distantPast,
+                file: values.fileIdentifier ?? 0)
         }
         return seen
     }

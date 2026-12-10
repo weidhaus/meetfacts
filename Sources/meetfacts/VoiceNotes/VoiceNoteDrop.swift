@@ -83,6 +83,18 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
         let items = sender.draggingPasteboard.readObjects(
             forClasses: [NSFilePromiseReceiver.self, NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) ?? []
+        // The Inbox may not be there yet (a first drop) or any more (moved or
+        // deleted): made now, so a copy has somewhere to go. If it cannot be,
+        // nothing is taken and the drop says so, rather than "Added".
+        do {
+            try folders.create()
+        } catch {
+            Self.log("Inbox not created: \(error)")
+            overlay.hide()
+            Self.notFiled(
+                "The voice-notes Inbox, \((folders.inbox.path as NSString).abbreviatingWithTildeInPath), couldn’t be created.")
+            return false
+        }
         var taken = 0
         for item in items {
             if let promise = item as? NSFilePromiseReceiver {
@@ -91,7 +103,10 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
                 promise.receivePromisedFiles(
                     atDestination: folders.inbox, options: [:], operationQueue: Self.copying
                 ) { url, error in
-                    if let error { Self.log("\(url.lastPathComponent) not received: \(error)") }
+                    if let error {
+                        Self.log("\(url.lastPathComponent) not received: \(error)")
+                        Self.notFiled("\(url.lastPathComponent) couldn’t be received into the Inbox.")
+                    }
                 }
                 taken += 1
             } else if let url = item as? URL, Self.isAudio(url) {
@@ -145,12 +160,21 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
                 try FileManager.default.copyItem(at: url, to: target)
             } catch {
                 VoiceNoteDropTarget.log("\(url.lastPathComponent) not copied into the Inbox: \(error)")
+                VoiceNoteDropTarget.notFiled("\(url.lastPathComponent) couldn’t be copied into the Inbox.")
             }
         }
     }
 
     private nonisolated static func isAudio(_ url: URL) -> Bool {
         VoiceNotes.accepted.contains(url.pathExtension.lowercased())
+    }
+
+    /// A drop shows "Added" as it lands; a copy that fails after that says
+    /// so in a notification, or the note would just never turn up.
+    nonisolated static func notFiled(_ body: String) {
+        Task { @MainActor in
+            notifyUser(title: "Meetfacts — Voice note not added", body: body, id: "meetfacts.voicenote.notadded")
+        }
     }
 
     nonisolated static func log(_ message: String) {
