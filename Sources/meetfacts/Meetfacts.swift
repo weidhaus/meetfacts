@@ -605,6 +605,11 @@ final class AppController {
     /// the devices are open, and dropped if a start fails, there being
     /// nothing then to stop.
     private var stopOnceStarted = false
+    /// A quit came during a start: AppKit was told to wait (`.terminateLater`)
+    /// and is answered once the start has ended and its recording is stopped
+    /// and saved, or after `quitWait` if the devices never open.
+    private var quitOnceStarted = false
+    nonisolated static let quitWait: Duration = .seconds(10)
     /// The menu's Sound Check while nothing records.
     private let soundCheck = SoundCheck()
     /// The meter opened its own devices, so closing it must close them.
@@ -658,7 +663,24 @@ final class AppController {
         // Every quit — the menu, ⌘Q, ^C, SIGTERM, logout, Sparkle — asks here
         // first, so each one stops and saves a recording in progress.
         appDelegate.shouldTerminate = { [weak self] in
-            self?.stopSession(quitting: true)
+            guard let self else { return .terminateNow }
+            // Quit while the devices open: there is no session to stop yet,
+            // and going now left a folder with a header and no audio. The
+            // quit waits for the start, as a Stop pressed then does.
+            if self.starting {
+                self.stopOnceStarted = true
+                if !self.quitOnceStarted {
+                    self.quitOnceStarted = true
+                    self.menuBar.updateStopping()
+                    // A wedged HAL never returns: the quit is not held hostage.
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: Self.quitWait)
+                        self?.replyToQuit()
+                    }
+                }
+                return .terminateLater
+            }
+            self.stopSession(quitting: true)
             return .terminateNow
         }
         NSApp.delegate = appDelegate
@@ -1275,6 +1297,13 @@ final class AppController {
     /// AppKit refuses a quit while a sheet is up. `force`, for a signal:
     /// exit even then, rather than linger until launchd's SIGKILL — the
     /// recording is saved by this point.
+    /// Lets a quit held for a start go through (`appDelegate.shouldTerminate`).
+    private func replyToQuit() {
+        guard quitOnceStarted else { return }
+        quitOnceStarted = false
+        NSApp.reply(toApplicationShouldTerminate: true)
+    }
+
     func shutdown(force: Bool = false) {
         stopSession(quitting: true)
         NSApp.terminate(nil)
@@ -1490,6 +1519,8 @@ final class AppController {
                 // would let it go until some later recording stopped.
                 self.releaseHeldUpdate()
             }
+            // A quit that waited for this start: its recording is saved now.
+            self.replyToQuit()
         }
     }
 

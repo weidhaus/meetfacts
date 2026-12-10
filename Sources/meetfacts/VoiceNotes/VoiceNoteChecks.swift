@@ -71,6 +71,16 @@ enum VoiceNoteChecks {
         c.expect(tracker.settled(["a.opus": Seen(size: 200, modified: t1)]), [], "same name back: first sighting again")
         c.expect(tracker.settled(["a.opus": Seen(size: 200, modified: t1)]), ["a.opus"], "…and ready after it settles")
 
+        // Done and moved out, and another file by the same name dropped
+        // before the next look: it never seemed to leave.
+        var reused = VoiceNoteInboxTracker()
+        let first = Seen(size: 200, modified: t1, file: 1)
+        let second = Seen(size: 200, modified: t1, file: 2)
+        _ = reused.settled(["a.opus": first])
+        c.expect(reused.settled(["a.opus": first]), ["a.opus"], "the first file, handed on")
+        c.expect(reused.settled(["a.opus": second]), [], "another file under the name: first sighting")
+        c.expect(reused.settled(["a.opus": second]), ["a.opus"], "…and handed on once it settles")
+
         var several = VoiceNoteInboxTracker()
         let drop = [
             "Voice note 2.m4a": Seen(size: 5, modified: t0),
