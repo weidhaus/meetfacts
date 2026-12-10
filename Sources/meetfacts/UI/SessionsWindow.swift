@@ -4108,6 +4108,9 @@ struct ActionItems: View {
             try SessionStore.setActionItem(
                 at: tracked.index, task: tracked.item.task, done: !tracked.item.done, in: tracked.session.dir)
             failure = nil
+            // The session's Summary pane stays alive behind this sheet and
+            // reads summary.json again only when `reloads` moves.
+            model.reload(tracked.session.id)
             // A read still running (Show completed) began before this tick
             // and would put the item back as it was: read again instead.
             if loading { Task { await load() } }

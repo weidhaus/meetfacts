@@ -188,6 +188,32 @@ extension SelfTest {
             AudioCleanup.eligible(dir: empty, mode: .afterDays, days: 14, now: now), false,
             "and however old it gets")
 
+        // A track that failed beside one that worked: the transcript reads,
+        // but that side of the meeting is only audio.
+        let partial = session("2026.12.05-0900", started: now.addingTimeInterval(-100 * 86_400))
+        try? Data().write(to: partial.appendingPathComponent(TranscriptionCoordinator.trackFailedMarker))
+        AudioCleanup.run(afterTranscriptionOf: partial)
+        c.expect(gone(partial, "system.caf"), false,
+                 "a session with a track that failed keeps its audio right after transcription")
+        c.expect(
+            AudioCleanup.eligible(dir: partial, mode: .afterDays, days: 14, now: now), false,
+            "and however old it gets")
+
+        // A meta.json naming a track outside its folder deletes nothing.
+        let escape = session("2026.12.06-0900", started: now.addingTimeInterval(-100 * 86_400))
+        let outside = root.appendingPathComponent("outside.caf")
+        try? Data(repeating: 0x41, count: 16).write(to: outside)
+        let hostile: [String: Any] = [
+            "started": iso.string(from: now.addingTimeInterval(-100 * 86_400)),
+            "files": ["mic": "../outside.caf", "system": "system.caf"],
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: hostile) {
+            try? data.write(to: escape.appendingPathComponent("meta.json"))
+        }
+        c.expect(AudioCleanup.audioFiles(in: escape), [], "a track name that leaves the folder refuses the session")
+        AudioCleanup.run(afterTranscriptionOf: escape)
+        c.expect(fm.fileExists(atPath: outside.path), true, "and nothing outside it is deleted")
+
         // A transcription holding the folder: not eligible while it holds.
         let held = session("2026.09.01-0900", started: now.addingTimeInterval(-100 * 86_400))
         let fd = RecordingSession.lockLive(held, TranscriptionCoordinator.transcribingMarker)
@@ -220,6 +246,8 @@ extension SelfTest {
         c.expect(gone(young, "mic.caf"), false, "young audio stayed")
         c.expect(gone(untranscribed, "mic.caf"), false, "and audio without a transcript stayed")
         c.expect(gone(empty, "mic.caf"), false, "and audio beside an empty transcript stayed")
+        c.expect(gone(partial, "mic.caf"), false, "and audio beside a failed track stayed")
+        c.expect(fm.fileExists(atPath: outside.path), true, "and the file outside a session's folder stayed")
         // kept is one day old — the sweep must not have touched it.
         c.expect(gone(kept, "mic.caf"), false, "a session younger than its days stayed")
 
