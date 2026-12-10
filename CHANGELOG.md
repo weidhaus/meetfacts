@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.25 — 2026-12-10
+
+### Fixed
+
+- Recorded audio cleanup keeps both tracks when one of them failed to transcribe, since that side of the meeting exists only as audio.
+- Audio cleanup only deletes the recording's own tracks inside the session folder.
+- A consent panel left open after consent was switched off can no longer start a second recording over a running one.
+- Quitting while the audio devices are still opening waits for the recording to start, then stops it cleanly, instead of leaving a session with only a header.
+- Voice-note drops tell you when the file could not be added, and a new file under a name that was just freed is picked up.
+- Ticking an action item updates the Summary pane straight away.
+
+## 1.2.24 — 2026-12-10
+
+### Fixed
+
+- Meetfacts follows HoldFn's oMLX address only when that server runs on this Mac. An address on another machine no longer receives your transcripts and calendar names without Meetfacts asking, and "Use This Mac" stays chosen instead of snapping back.
+- Recorded audio cleanup keeps a recording's audio when its transcript came out empty, so Retry still has something to transcribe.
+
 ## 1.2.23 — 2026-12-09
 
 ### Fixed

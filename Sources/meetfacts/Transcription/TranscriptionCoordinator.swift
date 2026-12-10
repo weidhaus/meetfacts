@@ -732,6 +732,11 @@ actor TranscriptionCoordinator {
     /// it, and the next attempt removes the mark.
     static let untranscribable = ".untranscribable"
 
+    /// A transcript was written, but at least one track failed to transcribe
+    /// (`segments`): that track's words exist only as audio. Removed by a
+    /// later transcription where every track worked.
+    static let trackFailedMarker = ".track-failed"
+
     /// Every track failed, or none was there, or one failed and the rest held
     /// no speech: nothing was transcribed, which is not the same as nobody
     /// speaking. Thrown, so the session shows as failed and can be retried,
@@ -877,6 +882,15 @@ actor TranscriptionCoordinator {
         guard transcribed > 0 else { throw NothingTranscribed(forGood: unreadable == meta.tracks.count) }
         guard failed == 0 || !merged.isEmpty else {
             throw NothingTranscribed(description: "a track could not be transcribed, and the rest held no speech")
+        }
+        // A transcript can be written while a track failed: the other side
+        // of the meeting is then only in its audio, which audio cleanup must
+        // never take (`AudioCleanup.eligible`).
+        let marker = dir.appendingPathComponent(trackFailedMarker)
+        if failed > 0 {
+            try? Data("\(failed) track(s) not transcribed\n".utf8).write(to: marker)
+        } else {
+            try? FileManager.default.removeItem(at: marker)
         }
         return merged.sorted { $0.start_ms < $1.start_ms }
     }

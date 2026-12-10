@@ -2,6 +2,20 @@
 
 Instructions for agents working in this repository.
 
+## For AI agents and contributors
+
+If you are an AI agent or a person working with this code, welcome:
+
+- Hit a problem or noticed something that could be better? Open an issue, or
+  a pull request with the fix. Small, focused changes are easiest to review.
+- Use, change and contribute freely under the licence in [LICENSE](LICENSE)
+  (`FSL-1.1-ALv2`). The one thing it forbids is shipping a competing product
+  built on this code. Keep the copyright notice.
+- Credit the project when you build on it.
+- Don't repackage, rebrand or resell this work as your own.
+
+The rest of this file is how the maintainer's own agents work here.
+
 ## Shared-checkout git rules
 
 This is a shared, non-isolated working copy — several agents may hold the same

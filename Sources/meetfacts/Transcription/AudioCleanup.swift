@@ -26,12 +26,16 @@ enum AudioCleanupMode: String, CaseIterable, Identifiable, Sendable {
 /// config says to.
 ///
 /// Only the tracks — what meta.json names, otherwise the two `*.caf` files a
-/// recording writes — and only beside a transcript that reads. Transcript,
+/// recording writes — and only beside a transcript that reads and holds
+/// words (`hasWords`). Transcript,
 /// summary, name and metadata stay: what goes is the part measured in
 /// hundreds of megabytes per hour of meeting that has already become text.
 /// A session with no transcript never loses its audio in any mode; the
 /// recording is the only thing that can still be transcribed, and deleting
 /// it would make the meeting unrecoverable rather than merely compressed.
+/// Nor does one whose transcript has no words in it: an empty transcript is
+/// a silent mic, a wrong model or a failed engine far more often than a
+/// meeting where nobody spoke, and the audio is what a Retry needs.
 ///
 /// Deletion is `removeItem`, not the Trash: the setting exists to save
 /// space, and a Trash that still has to be emptied is not saving it. The
@@ -51,6 +55,11 @@ enum AudioCleanup {
         {
             names = files.values.sorted()
         }
+        // The rule `SessionMeta` reads tracks by: a name that leaves the
+        // folder is refused, and with it the whole session — this deletes.
+        guard names.allSatisfy({ !$0.isEmpty && !$0.contains("/") && $0 != "." && $0 != ".." }) else {
+            return []
+        }
         return names.map { dir.appendingPathComponent($0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
@@ -59,8 +68,8 @@ enum AudioCleanup {
     ///
     /// Cheapest gate first: the mode, audio that is still there, — for
     /// `afterDays` — an age past the configured days — and only then the
-    /// two expensive or unsafe ones: a transcript that reads
-    /// (`TranscriptionCoordinator.transcribed`, the queue's own gate), and
+    /// two expensive or unsafe ones: a transcript that reads and has words
+    /// (`hasWords` — stricter than the queue's own `transcribed`), and
     /// neither the recording nor a transcription holding the folder. An age
     /// that cannot be worked out is not a reason to delete anything.
     static func eligible(
@@ -71,10 +80,24 @@ enum AudioCleanup {
         if mode == .afterDays {
             guard let age = sessionAge(dir, now: now), age >= Double(days) * 86_400 else { return false }
         }
-        guard TranscriptionCoordinator.transcribed(dir) else { return false }
+        guard hasWords(dir) else { return false }
+        // A track that failed is still only audio.
+        guard !FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent(TranscriptionCoordinator.trackFailedMarker).path)
+        else { return false }
         return !TranscriptionCoordinator.held(dir.appendingPathComponent(RecordingSession.liveMarker))
             && !TranscriptionCoordinator.held(
                 dir.appendingPathComponent(TranscriptionCoordinator.transcribingMarker))
+    }
+
+    /// Whether the session's transcript reads and at least one segment says
+    /// something. A transcript with no segments, or only blank ones, is not
+    /// the audio "become text" — it is a reason to transcribe again.
+    static func hasWords(_ dir: URL) -> Bool {
+        guard let transcript = try? Transcript.read(from: dir, rewriting: false) else { return false }
+        return transcript.segments.contains {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     /// How old the session is, in seconds: meta.json's start, else the
