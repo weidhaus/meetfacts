@@ -238,10 +238,14 @@ struct ModelsPane: View {
     @State private var diarization = Config.diarizationEnabled()
     @State private var removing: LocalModel?
     @State private var failure: SettingFailure?
+    @State private var speechModels: [String] = []
+    @State private var speechModel = Config.transcriptionModel() ?? ""
+    @State private var speechStatus: String?
+    @State private var speechLoading = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
-            Text("Meetfacts transcribes on this Mac with these models. They are not included with it, and nothing is downloaded until you press Download. Download fetches from Hugging Face the exact files this version of Meetfacts checks against; after that, transcribing needs no network at all.")
+            Text("Meetfacts transcribes with the model chosen here. Parakeet runs on this Mac: it is not included with Meetfacts, and nothing is downloaded until you press Download — after that, transcribing needs no network at all. An oMLX model runs on your oMLX server instead: recordings travel there, and nothing is downloaded.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -255,10 +259,45 @@ struct ModelsPane: View {
                 ) {
                     Text("Parakeet v3 — 25 European languages").tag("parakeet")
                     Text("Parakeet v2 — English only").tag("parakeet-v2")
+                    Text("oMLX server — speech runs on your oMLX").tag("omlx")
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
                 note("Only the one chosen here is needed.")
+                if engine == "omlx" {
+                    Rule()
+                    if speechLoading {
+                        HStack(spacing: Studio.Space.s) {
+                            ProgressView().controlSize(.small)
+                            Text("Asking oMLX which speech models it serves…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Studio.textSecondary)
+                        }
+                    } else if let speechStatus {
+                        Text(speechStatus)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Studio.errorInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Try Again") { Task { await refreshSpeechModels() } }
+                    } else if speechModels.isEmpty {
+                        Text("oMLX is serving no speech model — add one in its dashboard, then try again.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Studio.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Try Again") { Task { await refreshSpeechModels() } }
+                    } else {
+                        Picker(
+                            "Speech model on oMLX",
+                            selection: Binding(get: { speechModel }, set: { saveSpeechModel($0) })
+                        ) {
+                            Text("Automatic — the one oMLX serves").tag("")
+                            ForEach(speechModels, id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.radioGroup)
+                        .labelsHidden()
+                    }
+                    note("An oMLX transcript is one block of text per track: no timestamps, and the voices are not told apart. Recordings go to the oMLX server connected under Settings › Summaries.")
+                }
                 Rule()
                 row(.parakeetV3)
                 Rule()
@@ -300,6 +339,7 @@ struct ModelsPane: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: engine) { if engine == "omlx" { await refreshSpeechModels() } }
         .confirmationDialog(
             "Remove the \(removing?.title ?? "models")?",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
@@ -309,6 +349,27 @@ struct ModelsPane: View {
             }
         } message: {
             Text("Transcription needs them; you can download them again.")
+        }
+    }
+
+    private func refreshSpeechModels() async {
+        speechLoading = true
+        defer { speechLoading = false }
+        do {
+            speechModels = try await OMLXSpeech().speechModels()
+            speechStatus = nil
+        } catch {
+            speechModels = []
+            speechStatus = "\(error)"
+        }
+    }
+
+    private func saveSpeechModel(_ model: String) {
+        do {
+            try Config.setTranscription("model", to: model)
+            speechModel = model
+        } catch {
+            speechStatus = "Meetfacts could not save the model choice, so oMLX still transcribes with the one marked Automatic. Try again."
         }
     }
 

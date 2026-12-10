@@ -51,10 +51,18 @@ enum Config {
         transcription()?["enabled"] as? Bool ?? true
     }
 
-    /// Configured engine name. Only "parakeet" ships today; the coordinator
-    /// warns and falls back for anything else.
+    /// Configured engine name: "parakeet", "parakeet-v2" or "omlx" — the
+    /// server's speech models. The coordinator warns and falls back to
+    /// parakeet for anything else.
     static func transcriptionEngine() -> String {
         transcription()?["engine"] as? String ?? "parakeet"
+    }
+
+    /// The oMLX speech model named for transcription, or nil: `prepare()` then
+    /// resolves to the single speech model served, or says to choose one.
+    static func transcriptionModel() -> String? {
+        guard let model = transcription()?["model"] as? String, !model.isEmpty else { return nil }
+        return model
     }
 
     /// Whether the system track is speaker-diarized after transcription so
