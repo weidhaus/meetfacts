@@ -18,6 +18,36 @@ extension SelfTest {
         isolated(c)
         try failingWrites(c)
         settingsStayOnScreen(c)
+        speakerStoreLock(c)
+    }
+
+    /// meetfacts#75: the CLI and the app take turns at the voice file.
+    private func speakerStoreLock(_ c: Checks) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-lock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("speakers.json.lock")
+        c.expect((try? SpeakerStoreLock.with(at: url) { "ran" }) ?? "failed", "ran", "speakers lock: free, the change runs")
+        // The other process stood in for by a second open of the file: flock
+        // locks belong to the open, so the two exclude each other as two
+        // processes do.
+        let other = open(url.path, O_RDWR)
+        guard other >= 0, flock(other, LOCK_EX | LOCK_NB) == 0 else { return c.expect(false, true, "speakers lock: held by another") }
+        var ran = false
+        let began = Date()
+        let busy: Bool
+        do {
+            try SpeakerStoreLock.with(at: url, wait: 0.3) { ran = true }
+            busy = false
+        } catch is SpeakerStoreLock.Busy {
+            busy = true
+        } catch {
+            busy = false
+        }
+        c.expect([busy, ran, Date().timeIntervalSince(began) >= 0.3], [true, false, true],
+                 "speakers lock: held by the other side, the change waits, then says so and changes nothing")
+        flock(other, LOCK_UN)
+        close(other)
+        c.expect((try? SpeakerStoreLock.with(at: url, wait: 0.3) { "ran" }) ?? "failed", "ran", "speakers lock: let go, it runs")
     }
 
     /// A tall pane in a Settings window that sat low stays above the Dock.

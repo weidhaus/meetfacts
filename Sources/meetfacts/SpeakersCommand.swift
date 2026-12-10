@@ -119,6 +119,14 @@ struct Speakers: ParsableCommand {
                 try await SpeakerDiarizer(numSpeakers: count).diarize(audio)
             }
 
+            // Locked from the read to the writes: the app naming a speaker
+            // here meanwhile is not written over (meetfacts#75).
+            let labeler = try SpeakerStoreLock.with { try relabel(dir, result: result, offset: offset) }
+            print("✓ relabeled \(dir.lastPathComponent) — \(labeler.labelSummary)")
+            print("  name them with: meetfacts speakers name \"<label>\" \"<Real Name>\"")
+        }
+
+        private func relabel(_ dir: URL, result: SpeakerDiarizer.Result, offset: TimeInterval) throws -> SpeakerLabeler {
             let labeler = SpeakerLabeler(result: result, registry: SpeakerRegistry())
             var transcript = try Transcript.read(from: dir)
             let mic = transcript.mic ?? "me"
@@ -130,9 +138,7 @@ struct Speakers: ParsableCommand {
             }
             try transcript.write(to: dir)
             try labeler.writeSidecar(to: dir)
-
-            print("✓ relabeled \(dir.lastPathComponent) — \(labeler.labelSummary)")
-            print("  name them with: meetfacts speakers name \"<label>\" \"<Real Name>\"")
+            return labeler
         }
     }
 

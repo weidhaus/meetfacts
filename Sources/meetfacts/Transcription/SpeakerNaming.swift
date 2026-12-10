@@ -46,6 +46,10 @@ enum SpeakerNaming {
 
     @discardableResult
     static func rename(_ label: String, to name: String, in dir: URL) throws -> Renamed {
+        try SpeakerStoreLock.with { try renameLocked(label, to: name, in: dir) }
+    }
+
+    private static func renameLocked(_ label: String, to name: String, in dir: URL) throws -> Renamed {
         let wanted = canonical(label)
         var transcript = try Transcript.read(from: dir)
         guard
@@ -93,6 +97,10 @@ enum SpeakerNaming {
     /// and until now the only remedy was re-diarizing the whole session with a
     /// speaker count you had to guess.
     static func merge(_ label: String, into target: String, in dir: URL) throws {
+        try SpeakerStoreLock.with { try mergeLocked(label, into: target, in: dir) }
+    }
+
+    private static func mergeLocked(_ label: String, into target: String, in dir: URL) throws {
         let source = canonical(label)
         guard source.lowercased() != target.lowercased() else { return }
 
