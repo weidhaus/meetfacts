@@ -9,9 +9,9 @@
 	<key>CFBundleName</key>
 	<string>Meetfacts</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.2.26</string>
+	<string>1.2.27</string>
 	<key>CFBundleVersion</key>
-	<string>36</string>
+	<string>37</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>NSAudioCaptureUsageDescription</key>

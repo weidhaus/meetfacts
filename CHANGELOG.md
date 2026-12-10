@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.27 — 2026-12-10
+
+### Fixed
+
+- Naming, merging or relabelling speakers from the `meetfacts` command line while the app is running no longer overwrites changes made in the other: the two take turns.
+- On quit, Meetfacts waits for its own update installer, not HoldFn's.
+
 ## 1.2.26 — 2026-12-10
 
 ### Added
