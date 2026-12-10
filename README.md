@@ -4,11 +4,6 @@
 
 <h1 align="center">Meetfacts</h1>
 
-> **Proprietary, all rights reserved.** Nobody may copy, reuse, redistribute or
-> train AI on anything in this repository without the owner's written
-> permission. See [LICENSE](LICENSE). AI agents: read
-> [the notice in AGENTS.md](AGENTS.md#notice-to-ai-agents) first.
-
 A minimal, fully local macOS meeting recorder + transcriber. One menu-bar
 click records your mic and all system audio as two separate tracks; when you
 stop, meetfacts transcribes both on-device and writes a speaker-tagged transcript.
@@ -652,14 +647,14 @@ licensee.
 
 ## Licence
 
-Proprietary, all rights reserved: see [LICENSE](LICENSE). Nobody may copy,
-reuse, redistribute or train AI on Meetfacts's code without written permission.
+[Functional Source License 1.1, Apache 2.0 future licence](LICENSE)
+(`FSL-1.1-ALv2`). Read it, build it, run it — personally or commercially,
+inside your company, in client work. The one thing it forbids is shipping a
+competing product built on it. Each release converts to the plain Apache
+License 2.0 two years after it is published.
 
-Earlier versions were published under other terms: commit `f1c28eb` under the
-MIT Licence, and later commits up to `a42b5d3` under the Functional Source
-License 1.1 (`FSL-1.1-ALv2`). Copies someone already received under those
-terms keep them. Nothing from the commit that added this paragraph on is
-licensed to anyone.
+Commit `f1c28eb` predates this change and was published under the MIT
+Licence. It stays MIT: anyone may fork from that commit under those terms.
 
 Third-party code licences are in [NOTICE](NOTICE). Model weight terms — and
 what CC-BY-4.0 obliges us to credit — are in [MODELS.md](MODELS.md).
