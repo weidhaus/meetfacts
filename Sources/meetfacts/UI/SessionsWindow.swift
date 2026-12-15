@@ -568,18 +568,26 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
         case #selector(actualSize): return inLibrary && model.readingSize != ReadingSize.standard
         case #selector(bigger): return inLibrary && model.readingSize < ReadingSize.sizes.last!
         case #selector(smaller): return inLibrary && model.readingSize > ReadingSize.sizes.first!
+        case #selector(playPause), #selector(skipBack), #selector(skipForward), #selector(muteMe), #selector(muteThem):
+            return validatePlayerItem(item, player: player, audio: audio)
+        case #selector(checkForUpdates): return Updater.shared.canCheck
+        default: return validateSessionItem(item, session: session, inLibrary: inLibrary)
+        }
+    }
+
+    /// The player's items: on while a session with audio is in front.
+    private func validatePlayerItem(_ item: NSMenuItem, player: SessionPlayer, audio: Bool) -> Bool {
+        switch item.action {
         case #selector(playPause):
             item.title = player.playing ? "Pause" : "Play"
             return audio
-        case #selector(skipBack), #selector(skipForward): return audio
         case #selector(muteMe):
             item.state = player.youOn ? .off : .on
             return audio && player.hasYou
         case #selector(muteThem):
             item.state = player.themOn ? .off : .on
             return audio && player.hasThem
-        case #selector(checkForUpdates): return Updater.shared.canCheck
-        default: return validateSessionItem(item, session: session, inLibrary: inLibrary)
+        default: return audio
         }
     }
 

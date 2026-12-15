@@ -317,8 +317,12 @@ final class Updater: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUs
     /// Meetfacts' installer from HoldFn's (a bare `pgrep -x Autoupdate` saw
     /// both). The bracket keeps the pattern from matching the comeback
     /// job's own `sh -c`, whose arguments hold this very text.
-    nonisolated static let installerRunning =
-        "/usr/bin/pgrep -f '[A]utoupdate \(LoginItem.label.replacingOccurrences(of: ".", with: #"\."#)) '"
+    nonisolated static let installerRunning = installerRunning(for: LoginItem.label)
+
+    /// `installerRunning` for the app with bundle id `id`. Pure.
+    nonisolated static func installerRunning(for id: String) -> String {
+        "/usr/bin/pgrep -f '[A]utoupdate \(id.replacingOccurrences(of: ".", with: #"\."#)) '"
+    }
 
     /// What that job runs, `seconds` from now. Once process `pid` has exited
     /// — within `comebackPatience` seconds, or never, and then nothing is

@@ -147,7 +147,9 @@ struct KeychainVault: LicenceVault {
     /// guard at all. Unlike `service` this is not reachable from the
     /// environment — only code that builds the vault can replace it — so it
     /// does not need to be DEBUG only.
-    var deleteItem: @Sendable (CFDictionary) -> OSStatus = { SecItemDelete($0) }
+    /// Given the item unscoped: `Keychain.delete` clears it from both
+    /// keychains (holdfn#82).
+    var deleteItem: @Sendable (CFDictionary) -> OSStatus = { Keychain.delete(($0 as NSDictionary) as? [String: Any] ?? [:]) }
 
     /// The read itself, as a value, for the same reason as `deleteItem`.
     var copyItem: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>) -> OSStatus = { SecItemCopyMatching($0, $1) }
@@ -192,8 +194,9 @@ struct KeychainVault: LicenceVault {
         // honours it for data-protection keychain items — without
         // `kSecUseDataProtectionKeychain` (which needs the keychain-access-group
         // entitlement and hides existing items) this lands in the legacy
-        // keychain and the attribute is inert. Not worth the entitlement work
-        // for a licence key, so this promises nothing about lock state.
+        // keychain and the attribute is inert. A release signed with the
+        // provisioning profile does use the data-protection keychain
+        // (`Keychain`, holdfn#82), and there it holds.
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
@@ -212,14 +215,16 @@ struct KeychainVault: LicenceVault {
     /// was asked for. Removing a licence twice is not an error.
     func clear() -> LicenceRemoval {
         defer { LicenceCache.shared.invalidate() }
-        let status = deleteItem(query as CFDictionary)
+        let status = deleteItem(item as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             return .failed(status: status)
         }
         return .removed
     }
 
-    private var query: [String: Any] {
+    private var query: [String: Any] { Keychain.scoped(item) }
+
+    private var item: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

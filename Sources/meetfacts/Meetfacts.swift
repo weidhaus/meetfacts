@@ -50,6 +50,10 @@ struct Run: ParsableCommand {
         // The trial begins because the app opened — no account, no email, no
         // sign-up. Idempotent, so this is also what puts the keychain record
         // back after a delete-and-reinstall.
+        // A build signed with the profile keeps its items in the
+        // data-protection keychain (holdfn#82): copied over before anything
+        // reads them. Nothing without the profile.
+        Keychain.migrate(services: [Trial.keychainService, KeychainVault().service, OMLXKey.service, ExportSecrets.service])
         Trial.keepSeen()
         Trial.startIfNeeded()
         try MainActor.assumeIsolated { try runMain() }

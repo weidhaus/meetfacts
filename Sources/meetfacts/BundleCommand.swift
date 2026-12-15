@@ -25,6 +25,11 @@ struct BundleCommand: ParsableCommand {
             """)
     var identity: String?
 
+    @Option(
+        name: .customLong("provisioning-profile"),
+        help: "Developer ID provisioning profile for com.meetfacts.Meetfacts: the keychain items move to the data-protection keychain.")
+    var provisioningProfile: String?
+
     /// Why this build must not be bundled for release, or `nil` if it may be.
     ///
     /// Both refusals used to sit inline in `run()`'s `#if !DEBUG` block, where
@@ -104,7 +109,8 @@ struct BundleCommand: ParsableCommand {
         let destination = directory.appendingPathComponent("meetfacts.app", isDirectory: true)
 
         _ = try installer.makeAppBundle(
-            binary: binary, destination: destination, identity: identity.id)
+            binary: binary, destination: destination, identity: identity.id,
+            profile: provisioningProfile.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) })
         let info = NSDictionary(contentsOf: destination.appendingPathComponent("Contents/Info.plist"))
 
         // Without Assets.car the .app carries meetfacts.icns alone, which
@@ -128,6 +134,9 @@ struct BundleCommand: ParsableCommand {
         print(info?["CFBundleIconName"] == nil
             ? "  ! icon: meetfacts.icns only, no Assets.car (see above)"
             : "  icon: Assets.car (\(info?["CFBundleIconName"] ?? "")) + \(info?["CFBundleIconFile"] ?? "")")
+        print(provisioningProfile == nil
+            ? "  keychain: login keychain (no --provisioning-profile)"
+            : "  keychain: data-protection keychain, profile embedded")
         if !Install.usesTimestamp(identity: identity.id) {
             print("  ! not timestamped — notarization needs a Developer ID identity")
         }
