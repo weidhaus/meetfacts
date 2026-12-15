@@ -1529,11 +1529,10 @@ private struct SessionToolbar: ToolbarContent {
         ToolbarItem(placement: .principal) {
             Picker("View", selection: $pane) {
                 ForEach(Pane.allCases) { pane in
-                    Label(pane.rawValue, systemImage: pane.symbol).tag(pane)
+                    Text(pane.rawValue).tag(pane)
                 }
             }
             .pickerStyle(.segmented)
-            .labelStyle(.titleAndIcon)
             // Segmented controls size to their content; stretched edge to
             // edge they read as a tab bar, which this is not.
             .fixedSize()
@@ -1541,46 +1540,28 @@ private struct SessionToolbar: ToolbarContent {
             .help("Transcript (⌘1) or Summary (⌘2)")
             .accessibilityLabel("View")
         }
-        // Icon and word, as the concept draws them: four bare glyphs left
-        // people guessing which one was Speakers. One short word each, so
-        // all four fit the default window; a narrower one moves them into
-        // the toolbar's own overflow. The menus carry the full names.
-        ToolbarItem {
-            Button { model.showingActions = true } label: {
-                Label("Action Items", systemImage: "checklist")
-                    .labelStyle(.titleAndIcon)
-            }
-            .help("Everything still open, across every recording")
-        }
-        ToolbarItem {
-            Button { model.showingSpeakers = true } label: {
-                Label("Speakers", systemImage: "person.2")
-                    .labelStyle(.titleAndIcon)
-            }
-            .help("Every voice Meetfacts recognises")
-        }
-        ToolbarItem {
-            Button(action: copyTranscript) {
-                Label(
-                    showsCopied ? "Copied" : "Copy",
-                    systemImage: showsCopied ? "checkmark" : "doc.on.doc")
-                    .labelStyle(.titleAndIcon)
-            }
-            .disabled(!(session.map { $0.hasTranscript && !$0.nothingSaid } ?? false))
-            .help(showsCopied ? "Copied to the clipboard" : "Copy the transcript as Markdown (⌥⌘C)")
-        }
-        ToolbarItem {
+        // Three things, so the bar stays calm and fits a narrow window: the
+        // switch, Send as the one action, and the rest behind •••. The
+        // menus carry every item with its key as well.
+        ToolbarItem(placement: .primaryAction) {
             SendMenu(session: session)
         }
-        ToolbarItem {
-            Button {
-                if let session { NSWorkspace.shared.activateFileViewerSelecting([session.dir]) }
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                Button(showsCopied ? "Copied" : "Copy Transcript", action: copyTranscript)
+                    .disabled(!(session.map { $0.hasTranscript && !$0.nothingSaid } ?? false))
+                Button("Show in Finder") {
+                    if let session { NSWorkspace.shared.activateFileViewerSelecting([session.dir]) }
+                }
+                .disabled(session == nil)
+                Divider()
+                Button("Action Items…") { model.showingActions = true }
+                Button("Speakers…") { model.showingSpeakers = true }
             } label: {
-                Label("Finder", systemImage: "folder")
-                    .labelStyle(.titleAndIcon)
+                Label("More", systemImage: showsCopied ? "checkmark" : "ellipsis")
             }
-            .disabled(session == nil)
-            .help("Show this recording in Finder (⇧⌘R)")
+            .menuIndicator(.hidden)
+            .help("Copy, Finder, Action Items and Speakers")
         }
     }
 
@@ -3885,7 +3866,7 @@ private struct SummaryPane: View {
                         }
                     }
                     Divider()
-                    Button("Edit Templates…") { model.openSettings(on: .summaries) }
+                    Button("Edit Templates…") { model.openSettings(on: .templates) }
                 } label: {
                     Label("Template: \(over ? (summary?.templateName ?? current.name) : current.name)", systemImage: "doc.text.below.ecg")
                         .font(.system(size: 12))

@@ -90,16 +90,15 @@ extension SelfTest {
         c.expect((try? SpeakerStoreLock.with(at: url, wait: 0.3) { "ran" }) ?? "failed", "ran", "speakers lock: let go, it runs")
     }
 
-    /// A tall pane in a Settings window that sat low stays above the Dock.
+    /// The Settings window: every page in the sidebar once, Home above the
+    /// groups, and a size that fits a 13-inch MacBook Air.
     private func settingsStayOnScreen(_ c: Checks) {
-        let visible = NSRect(x: 0, y: 80, width: 1440, height: 820)
-        let low = NSRect(x: 400, y: 40, width: 640, height: 700)
-        c.expect(SettingsTabs.kept(low, within: visible).minY, 80, "settings: a window grown below the Dock is lifted to its edge")
-        let tall = NSRect(x: 400, y: 0, width: 640, height: 900)
-        c.expect(SettingsTabs.kept(tall, within: visible).maxY, 900, "settings: one taller than the screen keeps its top edge on screen")
-        let fine = NSRect(x: 400, y: 200, width: 640, height: 500)
-        c.expect(SettingsTabs.kept(fine, within: visible), fine, "settings: a window already on screen is left where it is")
-        c.expect(SettingsTabs.kept(low, within: nil), low, "settings: no screen, no change")
+        let grouped = SettingsSheet.Tab.allCases.filter { $0.group != nil }
+        c.expect(grouped.count, SettingsSheet.Tab.allCases.count - 1, "settings: every page but Home sits in a sidebar group")
+        c.expect(SettingsSheet.Tab.home.group == nil, true, "settings: Home stands above the groups")
+        let size = MainActor.assumeIsolated { SettingsWindowController.defaultSize }
+        let minimum = MainActor.assumeIsolated { SettingsWindowController.minimumSize }
+        c.expect(size.width >= minimum.width && size.height <= 800, true, "settings: wide, and short enough for a laptop")
     }
 
     /// A folder of the check's own, gone when it ends.

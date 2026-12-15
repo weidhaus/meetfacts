@@ -2,33 +2,28 @@ import AppKit
 import EventKit
 import SwiftUI
 
-/// Everything that is a preference rather than a thing you do: one pane of
-/// the Settings window (`SettingsWindowController`), which puts the panes in
-/// its toolbar and the pane's name in its title.
+/// Everything that is a preference rather than a thing you do: one page of
+/// the Settings window (`SettingsWindowController`), which lists the pages in
+/// its sidebar.
 ///
 /// The menu bar used to carry all of this — models, acknowledgements, login
 /// item, updates — alongside the two controls anyone actually reaches for
 /// mid-call. A dropdown that long is slow to read while a meeting is
 /// starting, which is the one moment it has to be fast. So the menu keeps
 /// recording and devices, and everything you set once lives here.
-/// The visible height of the screen the Settings window is on. Not
-/// `NSScreen.main`, the screen with the keyboard focus: with two displays
-/// that capped a pane by the other one, and a window on a laptop under a
-/// tall display ran off its screen.
-@MainActor
-@Observable
-final class SettingsScreen {
-    var height: CGFloat?
-}
-
+///
+/// Short labels and at most a line under a control: the longer story is
+/// behind an ⓘ (`SettingsHelp`).
 struct SettingsSheet: View {
     enum Tab: String, CaseIterable, Identifiable {
-        case general = "General"
+        case home = "Home"
         case meetings = "Meetings"
         case models = "Models"
         case summaries = "Summaries"
+        case templates = "Templates"
         case export = "Export"
         case agents = "Agents"
+        case general = "General"
         case licence = "Licence"
         case about = "About"
 
@@ -36,39 +31,87 @@ struct SettingsSheet: View {
 
         var symbol: String {
             switch self {
+            case .home: return "house"
             case .general: return "gearshape"
             case .meetings: return "calendar"
             case .models: return "waveform"
             case .summaries: return "sparkles"
+            case .templates: return "list.bullet.rectangle"
             case .export: return "square.and.arrow.up"
             case .agents: return "point.3.connected.trianglepath.dotted"
             case .licence: return "key"
             case .about: return "info.circle"
             }
         }
+
+        /// The sidebar's groups, in order; Home stands above them.
+        enum Group: String, CaseIterable {
+            case recording = "Recording"
+            case after = "After the Meeting"
+            case app = "Meetfacts"
+        }
+
+        var group: Group? {
+            switch self {
+            case .home: return nil
+            case .meetings, .models: return .recording
+            case .summaries, .templates, .export, .agents: return .after
+            case .general, .licence, .about: return .app
+            }
+        }
+
+        /// One line under the page's title and on its Home tile.
+        var summary: String {
+            switch self {
+            case .home: return "Meetfacts at a glance."
+            case .meetings: return "Calendar, consent, stopping and alerts."
+            case .models: return "The speech models that write transcripts."
+            case .summaries: return "Which model summarizes, and what happens after."
+            case .templates: return "The shape of a summary for each kind of meeting."
+            case .export: return "Send finished meetings to a folder, Slack or Notion."
+            case .agents: return "Let AI apps search your meetings."
+            case .general: return "Login, theme, recordings folder, audio."
+            case .licence: return "Your plan, your key, and what Pro adds."
+            case .about: return "Version, updates and acknowledgements."
+            }
+        }
+
+        /// How wide the page's column may grow. Two-column pages and Home use
+        /// a wide window's width; a list reads best narrower.
+        var measure: CGFloat {
+            switch self {
+            case .home, .general, .meetings, .models, .summaries, .agents, .licence, .export: return 1040
+            default: return SettingsSheet.width
+            }
+        }
     }
 
     let tab: Tab
-    /// The visible height of the screen the window is on, which caps the
-    /// pane's (`SettingsWindowController`).
-    let screen: SettingsScreen
+    /// Opens another page: Home's tiles.
+    var choose: (Tab) -> Void = { _ in }
+    /// The page's content in place of the real one, for a snapshot that must
+    /// not show the person's own licence or settings.
+    var page: AnyView?
     @Environment(SessionsModel.self) private var model
-    /// The pane's own height, measured: the window is as tall as the pane
-    /// in front (`SettingsTabs.fit`), rather than every pane being as tall
-    /// as the longest one.
-    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         ScrollView {
-            pane
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Studio.Space.xl)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            VStack(alignment: .leading, spacing: Studio.Space.xl) {
+                if tab != .home { title }
+                if let page { page } else { pane }
+            }
+            .frame(maxWidth: tab.measure, alignment: .leading)
+            .padding(.horizontal, Studio.Space.xxl)
+            .padding(.top, 28)
+            .padding(.bottom, Studio.Space.xxl)
+            // The column centred in a wide window, rather than a strip down
+            // its left with the rest empty.
+            .frame(maxWidth: .infinity)
         }
-        // A pane cut off by the screen shows its scroller as it opens, so
+        // A page cut off by the window shows its scroller as it opens, so
         // what is below the edge is seen to be there.
         .scrollIndicatorsFlash(onAppear: true)
-        .frame(width: Self.width, height: Self.height(for: contentHeight, screen: screen.height))
+        .frame(minWidth: Self.minWidth, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
         .background(Studio.surface)
         // Its own window, so nothing is inherited from the library: the
         // accent, the theme and light or dark are all set here.
@@ -77,28 +120,107 @@ struct SettingsSheet: View {
         .preferredColorScheme(model.appearance.colorScheme)
     }
 
-    static let width: CGFloat = 600
+    /// The column of a one-column page.
+    static let width: CGFloat = 680
+    /// The narrowest the page gets as the window shrinks.
+    static let minWidth: CGFloat = 560
 
-    /// The pane's height, up to what fits on the window's screen (`screen`,
-    /// its visible height) under the title and toolbar; a taller pane
-    /// scrolls. Not measured yet, the old fixed height, so the window never
-    /// opens as a sliver.
-    static func height(for content: CGFloat, screen: CGFloat?) -> CGFloat {
-        guard content > 0 else { return 560 }
-        return min(content, max(400, (screen ?? 900) - 140)).rounded(.up)
+    /// The page's name and what it is for.
+    private var title: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xs) {
+            Text(tab.rawValue)
+                .font(.system(size: 26, weight: .bold))
+                .kerning(-0.4)
+                .foregroundStyle(Studio.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            Text(tab.summary)
+                .font(.system(size: 13))
+                .foregroundStyle(Studio.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder
     private var pane: some View {
         switch tab {
+        case .home: HomePane(choose: choose)
         case .general: GeneralSettings()
         case .meetings: MeetingSettings()
         case .models: ModelsPane()
         case .summaries: SummarySettings()
+        case .templates: TemplatesSection()
         case .export: ExportSettings()
         case .agents: AgentsPane()
         case .licence: LicencePane()
         case .about: AboutPane()
+        }
+    }
+}
+
+/// Two columns of sections side by side in a wide window, one under the
+/// other in a narrow one. Each column keeps its own order, so what belongs
+/// together stays together whichever way it is laid out.
+struct SettingsColumns<Leading: View, Trailing: View>: View {
+    @ViewBuilder var leading: Leading
+    @ViewBuilder var trailing: Trailing
+    @State private var wide = true
+
+    /// Two cards of at least this width, and the gap between them.
+    static var twoColumns: CGFloat { 2 * 360 + Studio.Space.xl }
+
+    var body: some View {
+        Group {
+            if wide {
+                HStack(alignment: .top, spacing: Studio.Space.xl) {
+                    VStack(alignment: .leading, spacing: Studio.Space.xl) { leading }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: Studio.Space.xl) { trailing }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: Studio.Space.xl) {
+                    leading
+                    trailing
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= Self.twoColumns } action: { wide = $0 }
+    }
+}
+
+/// An ⓘ that shows the longer story in a popover, so a page shows only its
+/// controls. Hovering shows the same text as a tooltip.
+struct SettingsHelp: View {
+    let text: String
+    @State private var shown = false
+
+    var body: some View {
+        Button { shown.toggle() } label: {
+            Image(systemName: "info.circle")
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+        }
+        .buttonStyle(.borderless)
+        .help(text)
+        .accessibilityLabel("More information")
+        .accessibilityHint(text)
+        .popover(isPresented: $shown, arrowEdge: .bottom) {
+            Text(text)
+                .font(.system(size: 12))
+                .frame(width: 300, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(Studio.Space.m)
+        }
+    }
+}
+
+extension View {
+    /// This view with an ⓘ after it that explains it.
+    func settingsHelp(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            self
+            SettingsHelp(text: text)
         }
     }
 }
@@ -197,6 +319,8 @@ func problemLine(_ text: String) -> some View {
 struct SettingsSection<Content: View>: View {
     let title: String
     var note: String?
+    /// The longer story, behind an ⓘ by the title.
+    var help: String?
     /// A save that failed, shown here when it belongs to this section.
     var failure: SettingFailure?
     @ViewBuilder var content: Content
@@ -207,10 +331,13 @@ struct SettingsSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.s) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Studio.textSecondary)
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Studio.textSecondary)
+                    .accessibilityAddTraits(.isHeader)
+                if let help { SettingsHelp(text: help) }
+            }
             VStack(alignment: .leading, spacing: Studio.Space.s) {
                 content
                     // Rebuilt after a refused write: a switch the click had
@@ -269,12 +396,11 @@ private struct GeneralSettings: View {
 
     var body: some View {
         @Bindable var model = model
-        VStack(alignment: .leading, spacing: Studio.Space.xl) {
+        SettingsColumns {
             SettingsSection(
                 title: "Startup",
-                note: AppLocation.isTemporary
-                    ? "Meetfacts is running from its disk image. Move it to Applications first, then turn this on."
-                    : "Meetfacts lives in the menu bar. Without this it only runs when you open it.",
+                note: AppLocation.isTemporary ? "Move Meetfacts to Applications first." : nil,
+                help: "Meetfacts lives in the menu bar. Without this it only runs when you open it.",
                 failure: failure
             ) {
                 StartupControls(login: $login, failure: $failure)
@@ -282,7 +408,7 @@ private struct GeneralSettings: View {
 
             SettingsSection(
                 title: "Theme",
-                note: "The colour of buttons, links and highlights. Backgrounds and text stay as they are, so everything reads the same in every theme.",
+                help: "The colour of buttons, links and highlights. Backgrounds and text stay as they are.",
                 failure: failure
             ) {
                 Picker(
@@ -325,7 +451,7 @@ private struct GeneralSettings: View {
             }
 
             SettingsSection(
-                title: "Closing", note: "Quitting stops the recorder too. ⌘W always just closes the window.",
+                title: "⌘Q", help: "Quitting stops the recorder too. ⌘W always just closes the window.",
                 failure: failure
             ) {
                 Picker(
@@ -334,16 +460,16 @@ private struct GeneralSettings: View {
                         try Config.set("cmd_q_quits", to: $0)
                     }
                 ) {
-                    Text("Closes the window, Meetfacts keeps running").tag(false)
+                    Text("Closes the window").tag(false)
                     Text("Quits Meetfacts").tag(true)
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
             }
-
+        } trailing: {
             SettingsSection(
-                title: "Recordings",
-                note: "Audio, transcripts and summaries, one folder per session, on this Mac.",
+                title: "Recordings folder",
+                help: "Audio, transcripts and summaries, one folder per session, on this Mac.",
                 failure: failure
             ) {
                 HStack(spacing: Studio.Space.s) {
@@ -369,7 +495,7 @@ private struct GeneralSettings: View {
 
             SettingsSection(
                 title: "Recorded audio",
-                note: "A session keeps its audio, its transcript and its summary. Once the transcript is written, the audio has become text — choose what happens to it.",
+                help: "A session keeps its audio, transcript and summary. Once the transcript is written, choose what happens to the audio. Deleting is permanent, not the Trash: there is nothing left to play back, re-transcribe or re-diarize. Transcripts and summaries stay.",
                 failure: failure
             ) {
                 Picker(
@@ -393,15 +519,17 @@ private struct GeneralSettings: View {
                         in: AudioCleanup.daysRange
                     )
                 }
-                Text(cleanupNote)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Studio.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let cleanupNote {
+                    Text(cleanupNote)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Studio.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             SettingsSection(
                 title: "Uninstall",
-                note: "Removes Meetfacts, its speech models, caches and logs from this Mac. Your recordings, settings, licence and trial stay."
+                help: "Removes Meetfacts, its speech models, caches and logs from this Mac. Your recordings, settings, licence and trial stay."
             ) {
                 Button("Uninstall Meetfacts…") {
                     let plan = Uninstall.live()
@@ -438,24 +566,14 @@ private struct GeneralSettings: View {
         }
     }
 
-    static let folderNote = "The next recording goes to this folder. One already running finishes "
-        + "where it started, and recordings already made stay where they are."
+    static let folderNote = "New recordings go here. Earlier ones stay where they are."
 
-    /// What the chosen mode means. The picker's labels are short; the cost
-    /// of each — what can no longer be done with the session — is what
-    /// people get wrong, so it is said here rather than left to the label.
-    private var cleanupNote: String {
+    /// The cost of a deleting mode, in one line: what people get wrong is
+    /// that it is permanent. The rest is behind the section's ⓘ.
+    private var cleanupNote: String? {
         switch cleanupMode {
-        case .off:
-            return "Recordings stay on disk until you delete the session."
-        case .afterTranscription:
-            return "The tracks go as soon as the transcript is written. Deletion is permanent, "
-                + "not the Trash: the session keeps its transcript, summary and name, but there "
-                + "is nothing left to play back, re-transcribe or re-diarize."
-        case .afterDays:
-            return "Audio of transcribed sessions older than the days above is deleted at "
-                + "launch and after each transcription. Permanent, not the Trash; transcripts "
-                + "and summaries stay."
+        case .off: return nil
+        case .afterTranscription, .afterDays: return "Permanent, not the Trash. Transcripts and summaries stay."
         }
     }
 
@@ -567,56 +685,63 @@ struct MeetingSettings: View {
     @State private var failure: SettingFailure?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.xl) {
-            SettingsSection(title: "Calendar") {
+        SettingsColumns {
+            SettingsSection(
+                title: "Calendar",
+                help: "Checked when a recording starts, and at no other time. Attendee names come only from here, so this is what lets Meetfacts suggest who a voice belongs to."
+            ) {
                 if model.allowsPro {
                     calendarControls
                 } else {
-                    ProLocked(
-                        feature: .calendar,
-                        note: "Sessions are still named after their date, and you can name any of them yourself.")
+                    ProLocked(feature: .calendar)
                 }
             }
 
-            SettingsSection(title: "Consent", failure: failure) {
+            SettingsSection(
+                title: "Consent",
+                help: "Before each recording, Meetfacts asks whether everyone agreed to be recorded, and saves your answer with the recording.",
+                failure: failure
+            ) {
                 Toggle(
                     "Ask for consent before recording",
                     isOn: $consent.saving(in: "Consent", $failure) {
                         try Config.set("consent_enabled", to: $0)
                     })
-                note("Before each recording, Meetfacts asks whether everyone agreed to be recorded, and saves your answer with the recording.")
             }
 
-            SettingsSection(title: "Stopping", failure: failure) {
+            SettingsSection(title: "Stopping", help: MeetingSettingsNote.text, failure: failure) {
                 Toggle(
                     "Stop when the meeting seems over",
                     isOn: $autoStop.saving(in: "Stopping", $failure) {
                         try Config.set("auto_stop", to: $0)
                     })
-                note(MeetingSettingsNote.text)
             }
-
-            SettingsSection(title: "While recording", failure: failure) {
+        } trailing: {
+            SettingsSection(
+                title: "While recording",
+                help: "A draft of what is said, on the recording’s page in the library, a moment after it is said. Uses the speech model on this Mac, so it costs some battery. The full transcript is still written when you stop.",
+                failure: failure
+            ) {
                 Toggle(
                     "Show a live transcript",
                     isOn: $liveTranscript.saving(in: "While recording", $failure) {
                         try Config.set("live_transcript", to: $0)
                     })
-                note("On the recording’s page in the library, a draft of what is said, a moment after it is said. It uses the speech model on this Mac, so it costs some battery. The full transcript is still written when you stop. From the next recording on.")
             }
 
-            SettingsSection(title: "When a call starts", failure: failure) {
+            SettingsSection(
+                title: "When a call starts",
+                help: "Meetfacts notices a call making noise for a while, not a single ding, and says so once. It never starts recording on its own: the press is yours.",
+                failure: failure
+            ) {
                 if model.allowsPro {
                     Toggle(
-                        "Notice a call and offer to record it",
+                        "Offer to record a call",
                         isOn: $alerts.saving(in: "When a call starts", $failure) {
                             try Config.set("meeting_reminders", to: $0)
                         })
-                    note("Meetfacts watches for a call making noise for a while, not for a single notification ding, and says so once. It never starts recording on its own — the notification has a button, and the press is still yours.")
                 } else {
-                    ProLocked(
-                        feature: .meetingAlerts,
-                        note: "Recording from the menu bar works exactly as it does with Pro.")
+                    ProLocked(feature: .meetingAlerts)
                 }
             }
 
@@ -626,7 +751,6 @@ struct MeetingSettings: View {
                     isOn: $transcriptReady.saving(in: "After a meeting", $failure) {
                         try Config.set("notify_transcript_ready", to: $0)
                     })
-                note("Opening the recording in the library takes the notification away again.")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -636,14 +760,13 @@ struct MeetingSettings: View {
 
     @ViewBuilder
     private var calendarControls: some View {
-        Toggle("Read the calendar for meeting titles and attendees", isOn: $calendar)
+        Toggle("Name meetings and attendees from the calendar", isOn: $calendar)
             .onChange(of: calendar) { setCalendar() }
-        note("Checked when a recording starts, and nothing is read at any other time. Attendee names come from nowhere else — not from the audio, not from a window title — so this is what lets Meetfacts suggest who a voice belongs to.")
         if calendar && access != .fullAccess {
             // On in config, not granted by macOS: Meetfacts reads nothing
             // and, without this, says nothing either — a switch in the on
             // position is a claim that it works.
-            problemLine("Switched on, but macOS has not granted access — Meetfacts is reading nothing.")
+            problemLine("On, but macOS has not granted access.")
             Button(canAsk ? "Grant Access…" : "Open System Settings") {
                 if canAsk {
                     requestCalendar()
@@ -653,7 +776,7 @@ struct MeetingSettings: View {
             }
         }
         if !calendar && access == .fullAccess {
-            note("macOS still lists Meetfacts under Calendars. Turning this off stops Meetfacts looking; to take the permission back, use System Settings › Privacy & Security › Calendars.")
+            note("Still allowed in System Settings › Privacy & Security › Calendars.")
         }
         if let problem { problemLine(problem) }
     }
@@ -756,7 +879,6 @@ private struct SummarySettings: View {
     /// Where summaries are sent when it is not this Mac, for the notes that
     /// would otherwise promise "on this Mac".
     @State private var elsewhere = SessionStore.summaryHost()
-    @State private var showingAdvanced = false
     @State private var failure: SettingFailure?
     @State private var notesOnRecord = Config.notesOpenOnRecord()
 
@@ -764,59 +886,68 @@ private struct SummarySettings: View {
     /// and where the transcript goes. What is set once and rarely again
     /// waits under Advanced.
     var body: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.xl) {
+        SettingsColumns {
             ModelList()
-
-            TemplatesSection()
-
-            SettingsSection(title: "Notes", failure: failure) {
-                Toggle(
-                    "Open Notes when a recording starts",
-                    isOn: $notesOnRecord.saving(in: "Notes", $failure) { try Config.set("notes_on_record", to: $0) })
-                note("Notes float over the call; type a few words as things happen and the summary reads each against what was being said. Otherwise open them from the menu bar: Take Notes… (⌘N).")
-            }
-
-            SettingsSection(title: "After a recording", failure: failure) {
+        } trailing: {
+            SettingsSection(
+                title: "After a recording",
+                help: SummarySettingsNotes.automatic(elsewhere: elsewhere)
+                    + " Naming only ever replaces a date: a calendar title, or a name you typed, is never overwritten.",
+                failure: failure
+            ) {
                 if model.allowsPro {
                     Toggle(
                         "Summarize automatically",
                         isOn: $automatic.saving(in: "After a recording", $failure) {
                             try Config.set("summary_enabled", to: $0)
                         })
-                    note(SummarySettingsNotes.automatic(elsewhere: elsewhere))
+                    if elsewhere != nil {
+                        note("Transcripts go to \(elsewhere ?? "") for this.")
+                    }
 
                     Toggle(
                         "Name sessions from their summary",
                         isOn: $autoName.saving(in: "After a recording", $failure) {
                             try Config.set("auto_name", to: $0)
                         })
-                    note("Only ever replaces a date. A calendar title, or a name you typed, is never overwritten.")
                 } else {
                     // One lock for the pair: two locks one above the other
                     // put two Buy buttons in one box.
                     ProLocked(
                         headline: "Automatic summaries and naming are Pro features",
-                        blurb: ProFeature.autoSummary.blurb + " " + ProFeature.autoName.blurb,
-                        note: "You can name any session yourself, in its title.")
+                        blurb: ProFeature.autoSummary.blurb + " " + ProFeature.autoName.blurb)
                 }
             }
 
-            SettingsSection(title: "Reminders", failure: failure) {
+            SettingsSection(
+                title: "Notes",
+                help: "Notes float over the call. Type a few words as things happen, and the summary reads each against what was being said. Or open them from the menu bar: Take Notes… (⌘N).",
+                failure: failure
+            ) {
+                Toggle(
+                    "Open Notes when a recording starts",
+                    isOn: $notesOnRecord.saving(in: "Notes", $failure) { try Config.set("notes_on_record", to: $0) })
+            }
+
+            SettingsSection(
+                title: "Reminders",
+                help: "Action items are added once, when a summary is written. Ticking one here ticks it there. Meetfacts never reads your reminders back, only the ones it made.",
+                failure: failure
+            ) {
                 if model.allowsPro {
                     remindersControls
                 } else {
                     ProLocked(
                         headline: "Reminders needs Meetfacts Pro",
-                        blurb: "Action items come from summaries, which are part of Pro. With it, each summary’s action items can go straight into Apple Reminders.")
+                        blurb: "Send each summary’s action items to Apple Reminders.")
                 }
             }
 
-            DisclosureGroup(isExpanded: $showingAdvanced) {
-                SettingsSection(
-                    title: "Long meetings",
-                    note: "How much of a meeting the model reads in one go. A longer one is summarized in parts that are then joined: slower, but nothing at the end is cut off. Choose more only for a model made for long input.",
-                    failure: failure
-                ) {
+            SettingsSection(
+                title: "Long meetings",
+                help: "How much of a meeting the model reads in one go. A longer one is summarized in parts that are then joined: slower, but nothing at the end is cut off. Choose more only for a model made for long input.",
+                failure: failure
+            ) {
                     Picker(
                         "Reads at once",
                         selection: $context.saving(in: "Long meetings", $failure) { size in
@@ -838,14 +969,6 @@ private struct SummarySettings: View {
                     }
                     .pickerStyle(.menu)
                     .fixedSize()
-                }
-                .padding(.top, Studio.Space.s)
-            } label: {
-                // Drawn as the Model list's own disclosures are: one style
-                // of "more" on the page.
-                Text("Advanced")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Studio.textSecondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -858,7 +981,7 @@ private struct SummarySettings: View {
 
     @ViewBuilder
     private var remindersControls: some View {
-        Toggle("Add action items to Apple Reminders", isOn: $reminders)
+        Toggle("Add action items to Reminders", isOn: $reminders)
             .onChange(of: reminders) { setReminders() }
         if reminders {
             Picker(
@@ -880,9 +1003,8 @@ private struct SummarySettings: View {
             .labelsHidden()
             .fixedSize()
         }
-        note("Added once, when a summary is written. Ticking an item here ticks it there — Meetfacts never reads your reminders back, only the ones it made.")
         if reminders && remindersAccess != .fullAccess && remindersProblem == nil {
-            problemLine("Switched on, but macOS has not granted access — no action items go to Reminders. System Settings › Privacy & Security › Reminders.")
+            problemLine("On, but macOS has not granted access. System Settings › Privacy & Security › Reminders.")
         }
         if let remindersProblem { problemLine(remindersProblem) }
     }
@@ -963,11 +1085,11 @@ private struct AboutPane: View {
                             Updater.shared.automaticallyChecks = checks
                             installs = Updater.shared.automaticallyInstalls
                         }
-                    note("Once a day, from updates.meetfacts.com.")
-                    Toggle("Download and install updates automatically", isOn: $installs)
+                        .settingsHelp("Once a day, from updates.meetfacts.com.")
+                    Toggle("Install updates automatically", isOn: $installs)
                         .onChange(of: installs) { Updater.shared.automaticallyInstalls = installs }
                         .disabled(!checks)
-                    note("An update installs when Meetfacts next quits. With this off, Meetfacts asks first.")
+                        .settingsHelp("An update installs when Meetfacts next quits. With this off, Meetfacts asks first.")
                     Button {
                         Updater.shared.checkForUpdates()
                     } label: {
@@ -978,7 +1100,7 @@ private struct AboutPane: View {
 
                 SettingsSection(
                     title: "Acknowledgements",
-                    note: "What Meetfacts is built from, and the obligations that come with it — including your own, when you record other people."
+                    help: "What Meetfacts is built from, and the obligations that come with it, including your own when you record other people."
                 ) {
                     Button {
                         let dir = FileManager.default.temporaryDirectory
@@ -988,10 +1110,10 @@ private struct AboutPane: View {
                     }
                 }
 
-                Text("Recordings and transcripts stay on this Mac. Meetfacts goes online only to activate a licence (Polar), check for updates (Sparkle) and download models (Hugging Face). A summary server you name under Summaries receives the transcripts it summarizes.")
+                Text("Recordings and transcripts stay on this Mac.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .settingsHelp("Meetfacts goes online only to activate a licence (Polar), check for updates (Sparkle) and download models (Hugging Face). A summary server you name under Summaries receives the transcripts it summarizes.")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

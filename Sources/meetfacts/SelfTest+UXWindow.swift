@@ -921,8 +921,7 @@ extension SelfTest {
         c.expect(fresh[session.id], 1, "search: and matches the new ones")
     }
 
-    /// Items 9 and 12: the gear and ⌘, reopen the last pane; a pane is as
-    /// tall as its content, up to the screen.
+    /// Item 9: the gear and ⌘, reopen the last pane.
     private func settingsPanes(_ c: Checks) {
         // A suite of the run's own, never the app's defaults.
         let defaults = SelfTest.scratchDefaults()
@@ -932,12 +931,8 @@ extension SelfTest {
         c.expect(reopened, .models, "gear and ⌘,: the pane last open (Models), not General")
         c.expect(asked, .licence, "a deep link still opens the pane it names")
         defaults.removeObject(forKey: SettingsWindowController.lastTabKey)
-        c.expect(SettingsWindowController.reopening(nil, defaults), .general, "first time: General")
+        c.expect(SettingsWindowController.reopening(nil, defaults), .home, "first time: Home")
 
-        let height = { (content: CGFloat) in MainActor.assumeIsolated { SettingsSheet.height(for: content, screen: 900) } }
-        c.expect(height(412), 412, "a short pane: its own height")
-        c.expect(height(1180), 760, "the long one: as tall as the screen allows, then it scrolls")
-        c.expect(height(0), 560, "not measured yet: the old height, never a sliver")
         let spoken = MainActor.assumeIsolated {
             [18_000, 40_000, 48_000, 80_000, 200_000].map(SummarySettingsNotes.spokenLength)
         }

@@ -24,7 +24,7 @@ struct TemplatesSection: View {
     var body: some View {
         SettingsSection(
             title: section,
-            note: "A template sets a summary’s sections and what goes in each. Decisions and action items keep working in every one, so ticking and Reminders do too.",
+            help: "A template sets a summary’s sections and what goes in each. Decisions and action items keep working in every one, so ticking and Reminders do too. Each template is a JSON file: copy one in to add it, send one to share it.",
             failure: failure
         ) {
             if model.allowsPro {
@@ -32,7 +32,7 @@ struct TemplatesSection: View {
             } else {
                 ProLocked(
                     headline: "Templates are part of Meetfacts Pro",
-                    blurb: "Summaries in the shape of the meeting: a sales call’s objections and next step, a one-on-one’s feedback, a standup’s blockers — or sections of your own.")
+                    blurb: "Summaries shaped like the meeting: a sales call’s next step, a standup’s blockers, or your own sections.")
             }
         }
         .sheet(item: $editing) { template in
@@ -55,7 +55,7 @@ struct TemplatesSection: View {
     @ViewBuilder
     private var controls: some View {
         Picker(
-            "Use",
+            "Default",
             selection: $standard.saving(in: section, $failure) { id in
                 if id == SummaryTemplate.general.id {
                     try Config.remove("summary_template")
@@ -72,7 +72,7 @@ struct TemplatesSection: View {
         Toggle(
             "Pick one from the meeting’s title",
             isOn: $automatic.saving(in: section, $failure) { try Config.set("summary_template_auto", to: $0) })
-        note("“Daily” is a standup, “Kickoff” a kickoff: each template has words that pick it. The summary always says which template it used and why, and you can choose another there.")
+            .settingsHelp("“Daily” is a standup, “Kickoff” a kickoff: each template has words that pick it. The summary says which template it used and why, and you can choose another there.")
 
         VStack(spacing: 0) {
             ForEach(Array(templates.enumerated()), id: \.element.id) { index, template in
