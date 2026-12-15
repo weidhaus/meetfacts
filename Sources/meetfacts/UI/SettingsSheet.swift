@@ -17,6 +17,7 @@ struct SettingsSheet: View {
         case meetings = "Meetings"
         case models = "Models"
         case summaries = "Summaries"
+        case agents = "Agents"
         case licence = "Licence"
         case about = "About"
 
@@ -28,6 +29,7 @@ struct SettingsSheet: View {
             case .meetings: return "calendar"
             case .models: return "waveform"
             case .summaries: return "sparkles"
+            case .agents: return "point.3.connected.trianglepath.dotted"
             case .licence: return "key"
             case .about: return "info.circle"
             }
@@ -74,6 +76,7 @@ struct SettingsSheet: View {
         case .meetings: MeetingSettings()
         case .models: ModelsPane()
         case .summaries: SummarySettings()
+        case .agents: AgentsPane()
         case .licence: LicencePane()
         case .about: AboutPane()
         }

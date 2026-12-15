@@ -132,6 +132,7 @@ struct SelfTest: ParsableCommand {
             ("sessionNaming", sessionNaming),
             ("speakerRegistryEditing", speakerRegistryEditing),
             ("actionItems", actionItems),
+            ("agents", agents),
             ("trial", trial),
             ("omlxAddress", omlxAddress),
             ("omlxTransport", omlxTransport),

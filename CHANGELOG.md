@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Ask Claude, Claude Code, Cursor, Codex, ChatGPT or LM Studio about your meetings: Meetfacts is now an MCP server (`meetfacts mcp`). Switch an app on in the new Settings › Agents. Tools search what was said and answer with the matching passages, read summaries and transcripts by time range, list action items across meetings and the people you meet; four ready-made prompts brief you before a conversation, list what you promised, trace decisions and digest the week. Free.
+- Settings › Agents decides what agents may read: transcripts or only summaries, all meetings or only recent ones, and whether they may tick off action items and rename meetings (off by default). Hide from AI Agents in the library's menu keeps one recording away from all of them.
+
 ## 1.2.27 — 2026-12-10
 
 ### Fixed

@@ -46,6 +46,11 @@ who said what, and writes a summary. It all stays on your Mac.
 - **Search across every recording**, and play any line back from its timestamp.
 - **Recordings survive a crash.** Tracks are written so that a meeting cut off
   halfway can still be read back and transcribed.
+- **Ask your AI about your meetings.** Connect Claude, Cursor, Codex or LM
+  Studio in Settings › Agents and ask "what did we decide about pricing?" or
+  "brief me before my call with Anna". You choose whether it may read
+  transcripts, how far back, and which recordings stay hidden. See
+  [docs/mcp.md](docs/mcp.md).
 - **Voice notes, too.** Switch on the voice-note folder, drop a WhatsApp voice
   note or any audio file into it, and get the text back.
 
@@ -97,6 +102,7 @@ audio or your transcripts.
 | Model download | Only when you press Download | A request to Hugging Face for the models, checked against hashes built into the app |
 | Update check | Can be switched off | A request to updates.meetfacts.com |
 | Licence check | Only if you bought a licence | The key, this Mac's name and the app version, to Polar |
+| An AI app you connect | Only if you connect one in Settings › Agents | Meetfacts sends nothing; the app you connected sends what it reads (titles, people, summaries, and transcripts unless you switch them off) to its own AI provider |
 | Your own oMLX server | Only if you set one up | For summaries, the transcript text with the meeting's title and attendee names; the recording, if you transcribe through it |
 
 The last is the one exception, and it's yours to switch on: an
