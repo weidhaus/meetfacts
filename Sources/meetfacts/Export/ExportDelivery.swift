@@ -18,7 +18,9 @@ enum ExportSecrets {
         ProcessInfo.processInfo.environment["MEETFACTS_EXPORT_SERVICE"] ?? "com.meetfacts.Meetfacts.export"
     }
 
-    private static func query(_ id: String, _ slot: Slot) -> [String: Any] {
+    private static func query(_ id: String, _ slot: Slot) -> [String: Any] { Keychain.scoped(item(id, slot)) }
+
+    private static func item(_ id: String, _ slot: Slot) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -51,7 +53,7 @@ enum ExportSecrets {
             memory.withLock { $0["\(id).\(slot.rawValue)"] = kept?.isEmpty == false ? kept : nil }
             return
         }
-        SecItemDelete(query(id, slot) as CFDictionary)
+        Keychain.delete(item(id, slot))
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return }
         var item = query(id, slot)
         item[kSecValueData as String] = Data(value.utf8)

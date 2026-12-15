@@ -19,6 +19,46 @@ extension SelfTest {
         try failingWrites(c)
         settingsStayOnScreen(c)
         speakerStoreLock(c)
+        keychainScope(c)
+    }
+
+    /// holdfn#82: a profiled build keeps its items in the data-protection keychain.
+    private func keychainScope(_ c: Checks) {
+        let item: [String: Any] = [kSecAttrService as String: "x"]
+        c.expect([Keychain.scoped(item, modern: false)[kSecUseDataProtectionKeychain as String] == nil,
+                  Keychain.scoped(item, modern: true)[kSecUseDataProtectionKeychain as String] as? Bool == true],
+                 [true, true], "keychain: without the profile the login keychain; with it, the data-protection one")
+        c.expect([Keychain.combined(errSecItemNotFound, errSecSuccess), Keychain.combined(errSecItemNotFound, errSecItemNotFound),
+                  Keychain.combined(errSecInteractionNotAllowed, errSecItemNotFound)],
+                 [errSecSuccess, errSecItemNotFound, errSecInteractionNotAllowed],
+                 "keychain: a delete takes it from either keychain; nothing in both is not found; a refusal is said")
+        let plain = Install.entitlements(profiled: false), profiled = Install.entitlements(profiled: true)
+        let kept = ["com.apple.security.device.audio-input", "com.apple.security.personal-information.calendars"]
+        c.expect(kept.map { [plain[$0] as? Bool, profiled[$0] as? Bool] }, [[true, true], [true, true]],
+                 "entitlements: the mic and the calendar, with or without a profile")
+        c.expect([plain.count == 2, profiled["com.apple.application-identifier"] as? String == "5SB3S8ESR3.com.meetfacts.Meetfacts",
+                  profiled["keychain-access-groups"] as? [String] == ["5SB3S8ESR3.com.meetfacts.Meetfacts"]],
+                 [true, true, true], "entitlements: with a profile, the app id and its keychain access group, nothing more")
+        let now = Date()
+        let good: [String: Any] = [
+            "TeamIdentifier": ["5SB3S8ESR3"], "ProvisionsAllDevices": true, "ExpirationDate": now.addingTimeInterval(86_400),
+            "Entitlements": ["com.apple.application-identifier": "5SB3S8ESR3.com.meetfacts.Meetfacts",
+                             "keychain-access-groups": ["5SB3S8ESR3.*"]],
+        ]
+        func with(_ key: String, _ value: Any) -> [String: Any] { good.merging([key: value]) { $1 } }
+        let problems = [
+            Install.profileProblem(good, now: now),
+            Install.profileProblem(with("TeamIdentifier", ["XXXXXXXXXX"]), now: now),
+            Install.profileProblem(with("Entitlements", ["com.apple.application-identifier": "5SB3S8ESR3.com.holdfn.HoldFn",
+                                                         "keychain-access-groups": ["5SB3S8ESR3.*"]]), now: now),
+            Install.profileProblem(with("ProvisionsAllDevices", false), now: now),
+            Install.profileProblem(with("ExpirationDate", now.addingTimeInterval(-1)), now: now),
+            Install.profileProblem(with("Entitlements", ["com.apple.application-identifier": "5SB3S8ESR3.com.meetfacts.Meetfacts"]),
+                                   now: now),
+        ].map { $0 == nil ? "ok" : "refused" }
+        c.expect(problems, ["ok", "refused", "refused", "refused", "refused", "refused"],
+                 "profile: Meetfacts' Developer ID profile in date with the group; another team's, HoldFn's, "
+                    + "a development one, an expired one or one without the group stops the build")
     }
 
     /// meetfacts#75: the CLI and the app take turns at the voice file.

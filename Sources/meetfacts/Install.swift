@@ -435,7 +435,7 @@ extension Install {
     /// A release artifact has to be the bundle the daemon actually runs —
     /// rebuilding it in a shell script is how the two drift apart.
     @discardableResult
-    func makeAppBundle(binary: String, destination: URL, identity: String) throws -> URL {
+    func makeAppBundle(binary: String, destination: URL, identity: String, profile: URL? = nil) throws -> URL {
 
         let fm = FileManager.default
         let staging = destination
@@ -504,11 +504,21 @@ extension Install {
         let entitlementsURL = fm.temporaryDirectory
             .appendingPathComponent("meetfacts-entitlements-\(UUID().uuidString).plist")
         defer { try? fm.removeItem(at: entitlementsURL) }
+        //
+        // With a provisioning profile (a release), the keychain entitlements
+        // it authorises go in too, and the profile beside them in the bundle,
+        // sealed by this signature: the items then live in the
+        // data-protection keychain, and no build is prompted (holdfn#82).
+        if let profile {
+            let decoded = try Self.decodeProfile(profile)
+            if let problem = Self.profileProblem(decoded, now: Date()) {
+                logError(Data("✗ \(profile.lastPathComponent): \(problem)\n".utf8))
+                throw ExitCode(1)
+            }
+            try fm.copyItem(at: profile, to: staging.appendingPathComponent("Contents/embedded.provisionprofile"))
+        }
         let entitlements = try PropertyListSerialization.data(
-            fromPropertyList: [
-                "com.apple.security.personal-information.calendars": true,
-                "com.apple.security.device.audio-input": true,
-            ],
+            fromPropertyList: Self.entitlements(profiled: profile != nil),
             format: .xml, options: 0)
         try entitlements.write(to: entitlementsURL, options: .atomic)
 
@@ -567,6 +577,58 @@ extension Install {
     struct SigningIdentity: Equatable {
         let id: String
         let name: String
+    }
+
+    /// The bundle's entitlements: the calendar and the microphone always
+    /// (see `makeAppBundle`), and with a profile the keychain access group
+    /// it authorises. Pure.
+    static func entitlements(profiled: Bool) -> [String: Any] {
+        var entitlements: [String: Any] = [
+            "com.apple.security.personal-information.calendars": true,
+            "com.apple.security.device.audio-input": true,
+        ]
+        guard profiled else { return entitlements }
+        entitlements["com.apple.application-identifier"] = "\(teamID).\(label)"
+        entitlements["com.apple.developer.team-identifier"] = teamID
+        entitlements["keychain-access-groups"] = ["\(teamID).\(label)"]
+        return entitlements
+    }
+
+    /// Why `profile` (decoded) cannot carry this bundle's entitlements, or
+    /// nil. A profile that does not match keeps the app from launching at
+    /// all, so the build stops here instead. Pure.
+    static func profileProblem(_ profile: [String: Any], now: Date) -> String? {
+        let granted = profile["Entitlements"] as? [String: Any] ?? [:]
+        let appID = "\(teamID).\(label)"
+        guard (profile["TeamIdentifier"] as? [String] ?? []).contains(teamID) else { return "not team \(teamID)'s profile" }
+        guard granted["com.apple.application-identifier"] as? String == appID else {
+            return "for \(granted["com.apple.application-identifier"] as? String ?? "no app"), not \(appID)"
+        }
+        guard profile["ProvisionsAllDevices"] as? Bool == true else { return "not a Developer ID profile" }
+        guard let expires = profile["ExpirationDate"] as? Date, expires > now else { return "expired" }
+        let groups = granted["keychain-access-groups"] as? [String] ?? []
+        guard groups.contains(appID) || groups.contains("\(teamID).*") else { return "grants no keychain access group \(appID)" }
+        return nil
+    }
+
+    /// A .provisionprofile's property list, out of its CMS envelope.
+    static func decodeProfile(_ url: URL) throws -> [String: Any] {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        task.arguments = ["cms", "-D", "-i", url.path]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0,
+            let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else {
+            logError(Data("✗ \(url.path) is not a provisioning profile\n".utf8))
+            throw ExitCode(1)
+        }
+        return plist
     }
 
     /// Every Mach-O under `directory` that is anything but arm64 alone, as

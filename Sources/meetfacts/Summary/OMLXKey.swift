@@ -106,7 +106,9 @@ enum OMLXKey {
 
     // MARK: - Keychain
 
-    private static func query() -> [String: Any] {
+    private static func query() -> [String: Any] { Keychain.scoped(item()) }
+
+    private static func item() -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -129,7 +131,7 @@ enum OMLXKey {
 
     /// Store a key, or clear it by passing nil or an empty string.
     static func store(_ key: String?) {
-        SecItemDelete(query() as CFDictionary)
+        Keychain.delete(item())
         guard let key, !key.isEmpty else { return }
         var item = query()
         item[kSecValueData as String] = Data(key.utf8)
