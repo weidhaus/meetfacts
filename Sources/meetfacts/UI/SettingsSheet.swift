@@ -554,6 +554,8 @@ struct MeetingSettings: View {
     @State private var autoStop = Config.load()?["auto_stop"] as? Bool ?? true
     /// On unless someone turns it off (`notify_transcript_ready`).
     @State private var transcriptReady = Config.notifyTranscriptReady()
+    /// On unless someone turns it off (`live_transcript`).
+    @State private var liveTranscript = Config.liveTranscriptEnabled()
     /// Kept beside the toggle because the two can disagree: the preference
     /// lives in Meetfacts’ config and the permission lives with macOS, and
     /// removing the app takes the second away without touching the first.
@@ -589,6 +591,15 @@ struct MeetingSettings: View {
                         try Config.set("auto_stop", to: $0)
                     })
                 note(MeetingSettingsNote.text)
+            }
+
+            SettingsSection(title: "While recording", failure: failure) {
+                Toggle(
+                    "Show a live transcript",
+                    isOn: $liveTranscript.saving(in: "While recording", $failure) {
+                        try Config.set("live_transcript", to: $0)
+                    })
+                note("On the recording’s page in the library, a draft of what is said, a moment after it is said. It uses the speech model on this Mac, so it costs some battery. The full transcript is still written when you stop. From the next recording on.")
             }
 
             SettingsSection(title: "When a call starts", failure: failure) {

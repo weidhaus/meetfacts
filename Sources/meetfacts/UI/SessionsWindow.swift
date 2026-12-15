@@ -2664,6 +2664,8 @@ struct NoTranscriptView: View {
                 Button("Resume Recording") { SessionsWindowController.shared.onSetPaused?(false) }
                     .help("Resume Recording (⇧⌘P)")
             }
+        case .recording where LiveTranscript.shared.shows(session.dir):
+            LiveTranscriptView(live: LiveTranscript.shared)
         case .recording:
             Empty(
                 title: "Recording…", symbol: "record.circle",
