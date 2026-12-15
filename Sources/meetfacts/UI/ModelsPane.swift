@@ -296,7 +296,7 @@ struct ModelsPane: View {
                         .pickerStyle(.radioGroup)
                         .labelsHidden()
                     }
-                    note("Recordings go to the oMLX server connected under Settings › Summaries. Timestamps and speakers work as with Parakeet; telling the voices apart still runs on this Mac, with the speaker models under Speakers.")
+                    note("Recordings go to the oMLX server under Settings › Summaries; voices are still told apart on this Mac. Before oMLX 0.8.6, speakers are placed per pause and subtitle timing is estimated, so Parakeet on this Mac is more precise.")
                 }
                 Rule()
                 row(.parakeetV3)
