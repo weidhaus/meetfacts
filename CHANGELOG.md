@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.3.2 — 2026-12-15
 
 ### Changed
+
+- Settings is now a wide window with a sidebar and a Home page: Meetings and Models under Recording; Summaries, Templates, Export and Agents under After the Meeting; General, Licence and About under Meetfacts. Pages use two columns where they fit, short labels, and explanations behind ⓘ.
+- Summaries asked for by hand are free. Summaries written automatically after every recording stay Pro.
+- The export destination editor opens in place: where it goes, which meetings (rules as chips, added only when you need them) and what it sends, with a live preview.
+- The library's top bar is calmer: the Transcript/Summary switch, Send, and a ••• menu for Copy Transcript, Show in Finder, Action Items and Speakers. It fits narrow windows.
+- Calmer light colours with clearer card edges, the same as HoldFn; every text colour reads at 4.5:1 or more in light and dark.
 
 - Transcription through oMLX now keeps timestamps and tells the voices apart, as the local Parakeet does: oMLX passes on the model's timed sentences (and, for Parakeet, timed words), and Meetfacts labels them 1, them 2, … on this Mac with the speaker models under Settings › Models › Speakers. With oMLX 0.8.6 or later, Parakeet's word timings come through and subtitle exports use them. An older oMLX sends no timings: Meetfacts then sends each stretch of speech on its own, so every stretch is timed and gets a speaker. That is coarser than Parakeet on this Mac (two people talking with no pause share a label, word timing is estimated), and Settings › Models says so.
 
