@@ -15,6 +15,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let onClose: (NSWindow) -> Void
     private(set) var window: NSWindow?
     private var tabs: SettingsTabs?
+    /// The window's screen, which caps every pane's height.
+    private let screen = SettingsScreen()
 
     nonisolated static let lastTabKey = "meetfacts.settings.pane"
 
@@ -45,6 +47,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     @discardableResult
     func prepare(_ tab: SettingsSheet.Tab) -> NSWindow {
         let window = self.window ?? makeWindow()
+        measureScreen()
         tabs?.select(tab)
         window.title = tab.rawValue
         applyAppearance()
@@ -55,11 +58,24 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let window { onClose(window) }
     }
 
+    /// Moved to another display: the panes' height cap is that screen's.
+    func windowDidChangeScreen(_ notification: Notification) {
+        measureScreen()
+    }
+
+    /// The height cap from the window's own screen, and the window fitted
+    /// to it: on opening, on another display, and when the display's
+    /// resolution or the Dock changes.
+    private func measureScreen() {
+        screen.height = (window?.screen ?? NSScreen.main)?.visibleFrame.height
+        tabs?.fit()
+    }
+
     private func makeWindow() -> NSWindow {
         let tabs = SettingsTabs()
         tabs.tabStyle = .toolbar
         for tab in SettingsSheet.Tab.allCases {
-            let host = NSHostingController(rootView: SettingsSheet(tab: tab).environment(model))
+            let host = NSHostingController(rootView: SettingsSheet(tab: tab, screen: screen).environment(model))
             host.title = tab.rawValue
             // The pane's own size, so the window fits it rather than
             // clipping it to whatever size the window last had.
@@ -85,6 +101,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.window = window
         self.tabs = tabs
         followAppearance()
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.measureScreen() }
+        }
         return window
     }
 
