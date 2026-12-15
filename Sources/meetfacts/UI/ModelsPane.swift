@@ -259,7 +259,7 @@ struct ModelsPane: View {
                 ) {
                     Text("Parakeet v3 — 25 European languages").tag("parakeet")
                     Text("Parakeet v2 — English only").tag("parakeet-v2")
-                    Text("oMLX server — speech runs on your oMLX").tag("omlx")
+                    Text("oMLX server — other models and languages, e.g. Whisper").tag("omlx")
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
