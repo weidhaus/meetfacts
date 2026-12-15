@@ -651,9 +651,8 @@ final class AppController {
     private var voiceNotes: VoiceNoteWatcher?
     /// Audio and video files on their way into the library: dropped on the
     /// icon or the window, chosen with Transcribe File…, opened from Finder.
-    private lazy var importer = SessionImporter(
-        root: { [weak self] in self?.root ?? Config.defaultRoot },
-        enqueue: { [transcription = self.transcription] dir in Task { await transcription.enqueue(dir) } })
+    /// Set in init, once `self` can be captured.
+    private var importer: SessionImporter?
     /// What the menu, the heartbeat and notifications call the recording
     /// running now: the meeting's title, else its date (`SessionStore`).
     private var recordingTitle: String?
@@ -723,9 +722,14 @@ final class AppController {
         // finalized either way rather than cut off by a terminate.
         SessionsWindowController.shared.onQuit = { [weak self] in self?.shutdown() }
         SessionsWindowController.shared.onRetryTranscription = { [weak self] in self?.retryTranscription($0) }
-        SessionsWindowController.shared.onImport = { [weak self] in self?.importer.add($0) }
+        let transcription = self.transcription
+        let importer = SessionImporter(
+            root: { [weak self] in self?.root ?? Config.defaultRoot },
+            enqueue: { dir in Task { await transcription.enqueue(dir) } })
+        self.importer = importer
+        SessionsWindowController.shared.onImport = { importer.add($0) }
         menuBar.onTranscribeFile = { [weak self] in self?.chooseFilesToTranscribe() }
-        appDelegate.openFiles = { [weak self] in self?.importer.add($0) }
+        appDelegate.openFiles = { importer.add($0) }
         SessionsWindowController.shared.activity = { [weak self] dir in
             guard let self else { return .idle }
             return Self.activity(
@@ -933,7 +937,7 @@ final class AppController {
             await transcription.resumePending(roots: roots)
         }
         applyVoiceNotes()
-        menuBar.acceptDrops(into: importer)
+        if let importer { menuBar.acceptDrops(into: importer) }
     }
 
     /// The menu's Transcribe File…: an open panel in front of whatever app
@@ -949,7 +953,7 @@ final class AppController {
         panel.allowedContentTypes = [.audio, .movie]
         NSApp.activate()
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        importer.add(panel.urls)
+        importer?.add(panel.urls)
     }
 
     /// Start, stop or move the voice-note inbox to match the config, handing
