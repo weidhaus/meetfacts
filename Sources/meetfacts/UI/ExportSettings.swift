@@ -161,6 +161,9 @@ struct ExportEditor: View {
     let save: (ExportDestination) -> Void
     let delete: (ExportDestination) -> Void
     let cancel: () -> Void
+    /// Laid out at its full height rather than in a window-sized scroller:
+    /// for a picture of the whole editor.
+    var unscrolled = false
 
     @Environment(SessionsModel.self) private var model
     @State private var url = ""
@@ -179,23 +182,29 @@ struct ExportEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Studio.Space.l) {
-                    header
-                    SettingsSection(title: "Where") { whereControls }
-                    SettingsSection(title: "Which meetings") { whenControls }
-                    SettingsSection(title: "What it sends") { whatControls }
-                    SettingsSection(title: "Preview") { preview }
-                }
-                .padding(Studio.Space.xl)
+            if unscrolled {
+                sections
+            } else {
+                ScrollView { sections }
             }
             Divider()
             buttons
                 .padding(Studio.Space.m)
         }
-        .frame(width: 600, height: min(760, (NSScreen.main?.visibleFrame.height ?? 900) - 120))
+        .frame(width: 600, height: unscrolled ? nil : min(760, (NSScreen.main?.visibleFrame.height ?? 900) - 120))
         .background(Studio.surface)
         .onAppear(perform: load)
+    }
+
+    private var sections: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.l) {
+            header
+            SettingsSection(title: "Where") { whereControls }
+            SettingsSection(title: "Which meetings") { whenControls }
+            SettingsSection(title: "What it sends") { whatControls }
+            SettingsSection(title: "Preview") { preview }
+        }
+        .padding(Studio.Space.xl)
     }
 
     private var header: some View {

@@ -295,7 +295,8 @@ enum ExportChecks {
         c.expect(server.taken().count, 1, "nothing leaves the Mac without Pro")
 
         server.plan(LoopbackHTTP.Reply(status: 400, body: "bad"))
-        let refused = try runBlocking { await Exports.send(SessionStore.load(dir: dir), to: hook) }
+        let sentHook = hook
+        let refused = try runBlocking { await Exports.send(SessionStore.load(dir: dir), to: sentHook) }
         c.expect(refused.ok, false, "a 4xx is a failure")
         c.expect(server.taken().count, 2, "…and not tried again")
         c.expect(refused.detail, "Refused (HTTP 400): bad", "…in words, with what the server said")
@@ -310,7 +311,8 @@ enum ExportChecks {
         notion.notionDatabase = "https://www.notion.so/acme/1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6"
         ExportSecrets.store("ntn_test", notion.id, .token)
         defer { ExportSecrets.forget(notion.id) }
-        let page = try runBlocking { await Exports.send(SessionStore.load(dir: dir), to: notion) }
+        let notionDestination = notion
+        let page = try runBlocking { await Exports.send(SessionStore.load(dir: dir), to: notionDestination) }
         c.expect(page.detail, "https://www.notion.so/page1", "a Notion page is made, and its link kept")
         let calls = server.taken()
         c.expect(calls.map { "\($0.method) \($0.path)" },
