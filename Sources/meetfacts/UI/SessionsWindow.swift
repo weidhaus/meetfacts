@@ -1500,6 +1500,9 @@ private struct SessionToolbar: ToolbarContent {
             .help(showsCopied ? "Copied to the clipboard" : "Copy the transcript as Markdown (⌥⌘C)")
         }
         ToolbarItem {
+            SendMenu(session: session)
+        }
+        ToolbarItem {
             Button {
                 if let session { NSWorkspace.shared.activateFileViewerSelecting([session.dir]) }
             } label: {

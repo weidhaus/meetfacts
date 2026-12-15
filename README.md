@@ -69,6 +69,7 @@ that, Pro is one payment, not a subscription.
 | **Automatic naming** | Sessions named after what was discussed, not the date. |
 | **Calendar** | The meeting's title and the people in it, from your calendar. |
 | **Meeting alerts** | Meetfacts notices when a call starts and offers to record it. Pressing record is still up to you. |
+| **Export to Slack, Notion and webhooks** | Each finished meeting posted where your team works, with rules per destination: which summary template, title words, app, people, length, and which parts are sent. Notes into a folder or an Obsidian vault are free. |
 
 Prices and the Meetfacts + HoldFn bundle are on [meetfacts.com](https://meetfacts.com/#price).
 
@@ -104,6 +105,7 @@ audio or your transcripts.
 | Licence check | Only if you bought a licence | The key, this Mac's name and the app version, to Polar |
 | An AI app you connect | Only if you connect one in Settings › Agents | Meetfacts sends nothing; the app you connected sends what it reads (titles, people, summaries, and transcripts unless you switch them off) to its own AI provider |
 | Your own oMLX server | Only if you set one up | For summaries, the transcript text with the meeting's title and attendee names; the recording, if you transcribe through it |
+| Export destinations | Only ones you add in Settings › Export | The parts of each meeting you chose, to the Slack channel, Notion database or webhook you set up |
 
 The last is the one exception, and it's yours to switch on: an
 [oMLX](https://github.com/jundot/omlx) server on another machine, such as a Mac

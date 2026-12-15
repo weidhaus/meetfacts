@@ -145,9 +145,12 @@ enum Summarizer {
     static func summarize(
         session dir: URL, template: String? = nil, onProgress: (@Sendable (Stage) -> Void)? = nil
     ) async throws -> MeetingSummary {
-        try await keepingOutcome(in: dir) {
+        let summary = try await keepingOutcome(in: dir) {
             try await write(session: dir, template: template, onProgress: onProgress)
         }
+        // Notes already exported to a folder take the new summary in.
+        await Exports.refreshFolders(dir)
+        return summary
     }
 
     /// Run `work`, keeping why it failed beside the session in the window's
