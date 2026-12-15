@@ -16,17 +16,6 @@ jobs:
       - run: command -v swiftlint || brew install swiftlint
       - run: command -v gtimeout || brew install coreutils
       - run: make lint
-      - name: TEMP snapshots + stdio check
-        run: |
-          swift build -c release --arch arm64
-          BIN="$(swift build -c release --arch arm64 --show-bin-path)/meetfacts"
-          "$BIN" snapshot-agents --out snapshots
-          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_meetings","arguments":{"limit":1}}}' | "$BIN" mcp --recordings /tmp/empty-recordings > snapshots/stdio.out 2> snapshots/stdio.err
-          wc -l snapshots/stdio.out; head -c 600 snapshots/stdio.out; echo; cat snapshots/stdio.err
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snapshots
-          path: snapshots
       # gtimeout is the regression guard from WEI-79: SecItemAdd with no
       # login keychain blocks on a modal forever instead of failing, so a
       # plain `swift run` here would hang the runner instead of failing it.
