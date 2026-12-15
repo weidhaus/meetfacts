@@ -1755,6 +1755,13 @@ struct LibrarySidebar: View {
                 }
                 Divider()
             }
+            // Read now, as the menu opens: the marker is a file in the
+            // folder, which the menu may be the first to look at.
+            let hidden = !targets.isEmpty && targets.allSatisfy { AgentAccess.isHidden($0.dir) }
+            Button(hidden ? "Show to AI Agents" : "Hide from AI Agents") {
+                for target in targets { try? AgentAccess.setHidden(!hidden, target.dir) }
+            }
+            Divider()
             Button(
                 targets.count > 1 ? "Move \(targets.count) Sessions to Trash…" : "Move to Trash…",
                 role: .destructive
