@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 
 /// The live transcript without a model: which words become final, how the
 /// two sides read as turns, and the transcriber's pacing.
@@ -9,6 +10,60 @@ enum LiveTranscriptChecks {
         turns(c)
         pacing(c)
         tail(c)
+        try render(c)
+    }
+
+    /// The panel drawn offscreen in both appearances, as it fills during a
+    /// call. With MEETFACTS_PREVIEW_DIR set, written there as PNGs.
+    private static func render(_ c: Checks) throws {
+        let previews = ProcessInfo.processInfo.environment["MEETFACTS_PREVIEW_DIR"].map {
+            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        if let previews { try FileManager.default.createDirectory(at: previews, withIntermediateDirectories: true) }
+        let shots: [(String, Data?)] = MainActor.assumeIsolated {
+            let empty = LiveTranscript(), call = LiveTranscript()
+            empty.begin(URL(fileURLWithPath: "/tmp/a"))
+            call.begin(URL(fileURLWithPath: "/tmp/b"))
+            call.ready()
+            let said: [(LiveTrack, TimeInterval, String)] = [
+                (.them, 0.4, "Thanks for making the time. Did you get a chance to look at the proposal we sent on Friday?"),
+                (.me, 6.2, "I did, yes. The scope looks right to me, but I'd like to move the pilot to March."),
+                (.them, 12.0, "March works. Should we keep the same three sites or start with just one?"),
+                (.me, 17.5, "Let's start with Hamburg only, and add the other two once"),
+            ]
+            for (track, start, text) in said {
+                let words = text.split(separator: " ").enumerated().map { i, word in
+                    TranscriptSegment(start: Double(i) * 0.3, end: Double(i) * 0.3 + 0.25, text: String(word))
+                }
+                // The newest turn still half a guess, as a moment after it was said.
+                call.take(track, words, windowStart: start, windowEnd: start + (start > 17 ? 6 : 60))
+            }
+            var out: [(String, Data?)] = []
+            for (look, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+                out.append(("live-\(look)", shot(call, appearance)))
+                out.append(("live-starting-\(look)", shot(empty, appearance)))
+            }
+            return out
+        }
+        for (name, png) in shots { c.expect(png != nil, true, "\(name): draws") }
+        guard let previews else { return }
+        for (name, png) in shots { try png?.write(to: previews.appendingPathComponent("\(name).png")) }
+        print("  (written to \(previews.path))")
+    }
+
+    @MainActor
+    private static func shot(_ live: LiveTranscript, _ appearance: NSAppearance.Name) -> Data? {
+        let host = NSHostingView(rootView: LiveTranscriptView(live: live).background(Studio.canvas))
+        host.appearance = NSAppearance(named: appearance)
+        host.frame = NSRect(x: 0, y: 0, width: 760, height: 460)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = host.appearance
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        return rep.representation(using: .png, properties: [:])
     }
 
     private static func w(_ start: TimeInterval, _ end: TimeInterval, _ text: String) -> TranscriptSegment {

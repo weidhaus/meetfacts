@@ -246,7 +246,7 @@ protocol LiveTranscriber: AnyObject {
 final class WindowedLiveTranscriber: LiveTranscriber {
     /// Twelve seconds, as HoldFn: long enough that each word is heard with
     /// context on both sides before `LiveStitcher.settle` makes it final.
-    static let window = 12 * LiveAudioTail.rate
+    nonisolated static let window = 12 * LiveAudioTail.rate
     private var task: Task<Void, Never>?
 
     /// Between rounds: 0.6 s, twice as long after each failed round, up to
