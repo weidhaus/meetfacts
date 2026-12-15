@@ -79,4 +79,3 @@ jobs:
             exit 1
           fi
           echo "bundle refused as expected (exit 1)"
-
