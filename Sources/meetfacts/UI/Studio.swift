@@ -14,9 +14,9 @@ enum Studio {
     /// checked as numbers (selftest) rather than hoped for.
     enum Tokens {
         static let canvas = Token(light: 0xF3F5F5, dark: 0x101315)
-        static let sidebar = Token(light: 0xE9EDEF, dark: 0x151A1D)
-        static let surface = Token(light: 0xF7F8F7, dark: 0x1D2326)
-        static let raised = Token(light: 0xFFFFFF, dark: 0x293237)
+        static let sidebar = Token(light: 0xE6EAEC, dark: 0x151A1D)
+        static let surface = Token(light: 0xF1F3F4, dark: 0x1D2326)
+        static let raised = Token(light: 0xFBFCFC, dark: 0x293237)
         static let textPrimary = Token(light: 0x1C2427, dark: 0xF4F6F5)
         static let textSecondary = Token(light: 0x53636B, dark: 0xB5BEC2, lightHC: 0x3A464C, darkHC: 0xD5DCDF)
         static let lineSubtle = Token(light: 0xCFD7DA, dark: 0x3C484E, lightHC: 0x56666F, darkHC: 0x95A6AE)

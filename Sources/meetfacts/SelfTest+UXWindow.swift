@@ -42,8 +42,8 @@ extension SelfTest {
     /// the system secondary label it replaces composited to 3.92:1.
     private func studioContrast(_ c: Checks) {
         let surfaces: [(String, UInt32, UInt32)] = [
-            ("canvas", 0xF3F5F5, 0x101315), ("sidebar", 0xE9EDEF, 0x151A1D),
-            ("surface", 0xF7F8F7, 0x1D2326), ("raised", 0xFFFFFF, 0x293237),
+            ("canvas", 0xF3F5F5, 0x101315), ("sidebar", 0xE6EAEC, 0x151A1D),
+            ("surface", 0xF1F3F4, 0x1D2326), ("raised", 0xFBFCFC, 0x293237),
         ]
         for (name, light, dark) in surfaces {
             let l = Contrast.ratio(0x53636B, light)
@@ -52,7 +52,7 @@ extension SelfTest {
                 "secondary text on \(name): " + String(format: "%.2f light, %.2f dark", l, d))
         }
         // The muted Me/Them outline is the full control ink on the raised strip.
-        let mutedLight = Contrast.ratio(0x687A84, 0xFFFFFF)
+        let mutedLight = Contrast.ratio(0x687A84, 0xFBFCFC)
         let mutedDark = Contrast.ratio(0x80929B, 0x293237)
         c.expect(mutedLight >= 3 && mutedDark >= 3, true,
             "muted track outline at least 3:1: " + String(format: "%.2f light, %.2f dark", mutedLight, mutedDark))
@@ -349,7 +349,7 @@ extension SelfTest {
 
     /// The reading surface, from the Studio tokens (art direction §3), as
     /// the opaque values the speaker inks are drawn on.
-    private static let surfaceLight: UInt32 = 0xF7F8F7
+    private static let surfaceLight: UInt32 = 0xF1F3F4
     private static let surfaceDark: UInt32 = 0x1D2326
 
     /// Every speaker pair readable in both appearances: the name on the page,
@@ -725,7 +725,7 @@ extension SelfTest {
         c.expect(spoken.mark(activity: .idle, modelsReady: true, transcriptionOn: true), nil,
             "and a transcribed session carries no mark")
         let state = SummaryEmptyState(
-            hasTranscript: true, nothingSaid: true, allowsPro: true, noEngine: false, lastFailure: nil,
+            hasTranscript: true, nothingSaid: true, noEngine: false, lastFailure: nil,
             plan: "Apple will write it.")
         c.expect(state.action, .none, "nothing said: no Generate Summary")
         c.expect(state.message.hasPrefix("Nothing was said"), true, "and the summary pane says why")
@@ -831,11 +831,11 @@ extension SelfTest {
     /// Contract 2: a failed summary's reason, with Try Again, where the
     /// plan used to promise one.
     private func summaryEmptyStates(_ c: Checks) {
-        func state(transcript: Bool = true, pro: Bool = true, noEngine: Bool = false, failure: String? = nil)
+        func state(transcript: Bool = true, noEngine: Bool = false, failure: String? = nil)
             -> SummaryEmptyState
         {
             SummaryEmptyState(
-                hasTranscript: transcript, nothingSaid: false, allowsPro: pro, noEngine: noEngine,
+                hasTranscript: transcript, nothingSaid: false, noEngine: noEngine,
                 lastFailure: failure, plan: "Apple on-device model will write it.")
         }
         let failed = state(failure: "The model’s reply could not be read.")
@@ -846,7 +846,6 @@ extension SelfTest {
             "failed with no engine: the way to one, not a retry that fails")
         c.expect(state().action, .generate, "no failure: Generate")
         c.expect(state().message, "Apple on-device model will write it.", "and the plan")
-        c.expect(state(pro: false, failure: "x").action, .buyPro, "free: Pro first, whatever failed")
         c.expect(state(transcript: false).action, .none, "no transcript: nothing to offer")
     }
 
@@ -1019,7 +1018,6 @@ extension SelfTest {
         }
         c.expect(summary(), ["Generate Summary", "true"], "menu: no summary yet → Generate Summary")
         c.expect(summary(action: .tryAgain), ["Try Summary Again", "true"], "menu: the last one failed → Try Summary Again")
-        c.expect(summary(action: .buyPro), ["Generate Summary", "false"], "menu: free → greyed, the pane offers Pro")
         c.expect(summary(action: .openSettings), ["Generate Summary", "false"], "menu: no model → greyed")
         c.expect(summary(has: true), ["Summarize Again…", "true"], "menu: a summary → Summarize Again…")
         c.expect(summary(has: true, failed: true), ["Try Summary Again", "true"], "menu: a retry failed over it → Try Summary Again")
@@ -1030,10 +1028,10 @@ extension SelfTest {
             hasTranscript: true, hasSummary: true, hasSpeakers: false)
         var bare = dated
         bare.nothingSaid = true
-        c.expect(PaneCommand.summary(of: dated, allowsPro: true).title, "Summarize Again…",
+        c.expect(PaneCommand.summary(of: dated).title, "Summarize Again…",
             "menu, pane not opened yet: read from the files")
-        c.expect(PaneCommand.summary(of: dated, allowsPro: false).enabled, false, "and greyed without Pro")
-        c.expect(PaneCommand.summary(of: bare, allowsPro: true).enabled, false, "and with nothing said")
+        c.expect(PaneCommand.summary(of: dated).enabled, true, "and open without Pro: a summary by hand is free")
+        c.expect(PaneCommand.summary(of: bare).enabled, false, "and greyed with nothing said")
         let command = PaneCommand(session: "a", title: "x", enabled: true)
         c.expect(command.for(dated) == nil, true, "a pane's command is only for its own session")
         c.expect(OnboardingView.escapes("Not Now") && OnboardingView.escapes("Skip the Test"), true,

@@ -1345,13 +1345,15 @@ extension SelfTest {
                  [nil, "Trial ends in 3 days", "Trial ends in 2 days", "Trial ends within a day", nil, nil],
                  "trial: the menu says so for the last three days, and not before or after")
         c.expect(LicenceStore.trialEndedBody(ProFeature.allCases),
-                 "Summaries, calendar titles and meeting alerts have stopped. Recording and transcripts carry on, free; "
+                 "Automatic summaries, calendar titles and meeting alerts have stopped. Recording and transcripts carry on, free; "
                     + "Pro turns the rest back on.", "trial: the notification names what stopped")
-        c.expect(LicenceStore.trialEndedBody([.summaries]).hasPrefix("Summaries have stopped."), true,
+        c.expect(LicenceStore.trialEndedBody([.calendar]).hasPrefix("Calendar titles have stopped."), true,
                  "trial: only what was switched on")
-        c.expect([ProFeature.summaries.isActive(allowsPro: false), ProFeature.summaries.isActive(allowsPro: true)],
-                 [false, true], "pro: summaries and action items are Pro however they are asked for, and need no switch")
-        c.expect(ProFeature.allCases.first, .summaries, "pro: and lead the licence pane's list")
+        c.expect(
+            [Summarizer.allowed(automatic: false, allowsPro: false), Summarizer.allowed(automatic: false, allowsPro: true),
+             Summarizer.allowed(automatic: true, allowsPro: false), Summarizer.allowed(automatic: true, allowsPro: true)],
+            [true, true, false, true], "pro: a summary by hand is free; one written on its own after a recording is Pro")
+        c.expect(ProFeature.allCases.first, .autoSummary, "pro: automatic summaries lead the licence pane's list")
     }
 
     /// A summary says where it was written, in the meeting's language, and a

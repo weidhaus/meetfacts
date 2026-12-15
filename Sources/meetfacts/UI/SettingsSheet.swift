@@ -365,10 +365,22 @@ extension View {
     /// raised grey alone is 1.07:1 against the page there. Cards that float
     /// (`floatingSurface`) draw their own.
     func raisedCardEdge(_ contrast: ColorSchemeContrast) -> some View {
-        overlay {
-            if contrast == .increased {
+        modifier(RaisedCardEdge(contrast: contrast))
+    }
+}
+
+/// The card's edge. In light mode the fills alone part at about 1.1:1, so a
+/// 1 pt lineSubtle rule draws the edge (the same as HoldFn); Increase
+/// Contrast swaps it for the control ink, in both appearances.
+private struct RaisedCardEdge: ViewModifier {
+    let contrast: ColorSchemeContrast
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if contrast == .increased || scheme == .light {
                 RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous)
-                    .strokeBorder(Studio.controlBorder, lineWidth: 1)
+                    .strokeBorder(contrast == .increased ? Studio.controlBorder : Studio.lineSubtle, lineWidth: 1)
             }
         }
     }

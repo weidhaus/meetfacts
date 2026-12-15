@@ -142,11 +142,15 @@ enum Summarizer {
     /// `template` is a template's id, chosen for this run (the window's menu,
     /// `--template`); nil lets the session's own choice and the rules decide
     /// (`SummaryTemplate.resolve`).
+    ///
+    /// `automatic`: written on its own after the transcript, which is Pro;
+    /// one asked for by hand is free (`allowed`).
     static func summarize(
-        session dir: URL, template: String? = nil, onProgress: (@Sendable (Stage) -> Void)? = nil
+        session dir: URL, template: String? = nil, automatic: Bool = false,
+        onProgress: (@Sendable (Stage) -> Void)? = nil
     ) async throws -> MeetingSummary {
         let summary = try await keepingOutcome(in: dir) {
-            try await write(session: dir, template: template, onProgress: onProgress)
+            try await write(session: dir, template: template, automatic: automatic, onProgress: onProgress)
         }
         // Notes already exported to a folder take the new summary in.
         await Exports.refreshFolders(dir)
@@ -168,14 +172,16 @@ enum Summarizer {
         }
     }
 
+    /// Whether a summary may be written: by hand always, as meetfacts.com
+    /// promises; on its own after every recording only with Pro. Pure.
+    static func allowed(automatic: Bool, allowsPro: Bool) -> Bool {
+        !automatic || allowsPro
+    }
+
     private static func write(
-        session dir: URL, template chosen: String?, onProgress: (@Sendable (Stage) -> Void)?
+        session dir: URL, template chosen: String?, automatic: Bool, onProgress: (@Sendable (Stage) -> Void)?
     ) async throws -> MeetingSummary {
-        // Pro, however it was asked for. Summarizing is the whole of what
-        // Meetfacts adds on top of a recorder, so gating only the automatic half
-        // would have been a gate anyone could walk around by pressing a
-        // button. Recording, transcripts, speakers and search stay free.
-        guard ProFeature.summaries.isActive() else { throw SummaryError.needsPro }
+        guard allowed(automatic: automatic, allowsPro: LicenceStore.allowsPro) else { throw SummaryError.needsPro }
         onProgress?(.starting)
         let transcript = try Transcript.read(from: dir)
 
