@@ -29,6 +29,9 @@ final class MenuBarController: NSObject {
     /// Pause Recording or Resume Recording, under Stop while there is a recording.
     private let pauseItem = NSMenuItem(
         title: "Pause Recording", action: #selector(MenuBarController.pauseClicked), keyEquivalent: "p")
+    /// Take Notes…, under Pause while there is a recording (`NotesPanel`).
+    private let notesItem = NSMenuItem(
+        title: "Take Notes…", action: #selector(MenuBarController.notesClicked), keyEquivalent: "n")
     private let micMenu = NSMenu()
     private let systemAudioMenu = NSMenu()
     /// Only shown while calendar lookup is on (Pro, and switched on in
@@ -93,6 +96,7 @@ final class MenuBarController: NSObject {
     var onToggle: (() -> Void)?
     /// Pause Recording, or Resume Recording while paused.
     var onPause: (() -> Void)?
+    var onTakeNotes: (() -> Void)?
     var onRetryTranscription: (() -> Void)?
     var onKeepRecording: (() -> Void)?
     /// A choice made in this menu was written to the config, or failed to be
@@ -228,6 +232,9 @@ final class MenuBarController: NSObject {
         pauseItem.keyEquivalentModifierMask = [.command, .shift]
         pauseItem.isHidden = true
         menu.addItem(pauseItem)
+        notesItem.target = self
+        notesItem.isHidden = true
+        menu.addItem(notesItem)
 
         let micItem = NSMenuItem(title: "Microphone", action: nil, keyEquivalent: "")
         micItem.submenu = micMenu
@@ -451,6 +458,7 @@ final class MenuBarController: NSObject {
         stateLabel.subtitle = recording ? title : nil
         toggleItem.title = recording ? "Stop Recording" : "Start Recording"
         pauseItem.isHidden = !recording
+        notesItem.isHidden = !recording
         pauseItem.title = Self.pauseTitle(paused: paused)
         pauseItem.isEnabled = true
         // Paused, nothing is captured, so there is nothing to meter; resumed
@@ -768,6 +776,7 @@ final class MenuBarController: NSObject {
 
     @objc private func toggleClicked() { onToggle?() }
     @objc private func pauseClicked() { onPause?() }
+    @objc private func notesClicked() { onTakeNotes?() }
     /// Opened here rather than behind a callback: the window reads the
     /// recordings directory itself and needs nothing from the daemon, so
     /// routing it through Meetfacts.swift would only add a hop.
