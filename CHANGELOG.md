@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Transcription through oMLX now keeps timestamps and tells the voices apart, as the local Parakeet does: oMLX passes on the model's timed sentences (and, for Parakeet, timed words), and Meetfacts labels them 1, them 2, … on this Mac with the speaker models under Settings › Models › Speakers. Subtitle exports get word timings too. An oMLX that sends no timings still gives one block per track, unlabelled.
+- Transcription through oMLX now keeps timestamps and tells the voices apart, as the local Parakeet does: oMLX passes on the model's timed sentences (and, for Parakeet, timed words), and Meetfacts labels them 1, them 2, … on this Mac with the speaker models under Settings › Models › Speakers. With oMLX 0.8.6 or later, Parakeet's word timings come through and subtitle exports use them. An older oMLX sends no timings: Meetfacts then sends each stretch of speech on its own, so every stretch is timed and gets a speaker.
 
 ## 1.3.1 — 2026-12-15
 

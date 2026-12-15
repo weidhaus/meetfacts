@@ -130,16 +130,35 @@ extension SelfTest {
         let track = FileManager.default.temporaryDirectory
             .appendingPathComponent("omlx-speech-track-\(UUID().uuidString).wav")
         try stereoWave(at: track)
+        _ = server.taken()
         server.plan(LoopbackHTTP.Reply(status: 200, body: #"{"text":"hello there","duration":1.0}"#))
         let segments = try runBlocking { try await engine.transcribe(track) }
         c.expect(segments.map(\.text), ["hello there"], "the words become the track's text")
-        c.expect(segments.first.map { $0.start == 0 && $0.end > 0.9 && $0.end < 1.2 && !$0.timed }, true,
-                 "an oMLX that sends no segments gives one untimed segment spanning the whole track")
+        c.expect(segments.first.map { $0.start == 0 && $0.end > 0.9 && $0.end < 1.2 && $0.timed }, true,
+                 "an oMLX that sends no segments: the one stretch of sound is sent on its own and timed by where it sits")
+        c.expect(server.taken().count, 2, "the whole track once (no timings back), then its one run")
+
+        // Two stretches of speech with a pause between, on a server that sends
+        // no timings: one request per stretch, each timed where it sits.
+        let paused = FileManager.default.temporaryDirectory
+            .appendingPathComponent("omlx-speech-paused-\(UUID().uuidString).wav")
+        try patternWave(at: paused, [(1.0, true), (1.5, false), (1.0, true)])
+        server.plan(LoopbackHTTP.Reply(status: 200, body: #"{"text":"piece","duration":1.0,"segments":null}"#))
+        let pieces = try runBlocking { try await engine.transcribe(paused) }
+        c.expect(server.taken().count, 2, "a server known to send no timings is asked per stretch only, not for the whole again")
+        c.expect(pieces.map(\.text), ["piece", "piece"], "each stretch is its own segment")
+        c.expect(pieces.count == 2 && pieces[0].end < 1.3 && pieces[1].start > 2.2 && pieces[1].start < 2.5, true,
+                 "and each is timed where it sits (\(pieces.map { ($0.start, $0.end) }))")
+        c.expect(pieces.allSatisfy(\.timed), true, "so the speaker labeler can place a voice in each")
+        try? FileManager.default.removeItem(at: paused)
 
         // A timed reply, the shape oMLX passes on from Parakeet: the engine
         // hands the timed spans over, not the one block.
+        server.plan(LoopbackHTTP.Reply(status: 200, body: single))
+        let fresh = OMLXSpeechEngine(speech: OMLXSpeech(host: host, credential: .fixed(nil)))
+        try runBlocking { try await fresh.prepare() }
         server.plan(LoopbackHTTP.Reply(status: 200, body: Self.parakeetReply))
-        let timed = try runBlocking { try await engine.transcribe(track) }
+        let timed = try runBlocking { try await fresh.transcribe(track) }
         c.expect(timed.map(\.text), ["Hello there.", "Second voice here."],
                  "a timed reply becomes its sentences, not one block")
         c.expect(timed.allSatisfy(\.timed), true, "and they are timed, so voices can be placed in them")
@@ -238,6 +257,52 @@ extension SelfTest {
         """#)
         c.expect(brokenToken.map(\.text), ["a b"], "a token that does not read drops the words, not the span")
         c.expect(brokenToken.first?.words, [], "and no word timings are made up for it")
+    }
+
+    /// Where the speech is, for an oMLX that sends no timings.
+    func omlxSpeechRuns(_ c: Checks) {
+        print("\nOMLXSpeech.speechRuns — stretches of speech")
+        func tone(_ seconds: Double) -> [Int16] {
+            (0..<Int(seconds * 16_000)).map { Int16(sin(2 * .pi * 220 * Double($0) / 16_000) * 6_000) }
+        }
+        func hush(_ seconds: Double) -> [Int16] {
+            (0..<Int(seconds * 16_000)).map { $0 % 2 == 0 ? 20 : -20 }   // a room, not digital zero
+        }
+        func secs(_ r: [Range<Int>]) -> [String] {
+            r.map { String(format: "%.2f-%.2f", Double($0.lowerBound) / 16_000, Double($0.upperBound) / 16_000) }
+        }
+
+        let two = OMLXSpeech.speechRuns(hush(0.5) + tone(2) + hush(1) + tone(3) + hush(0.5))
+        c.expect(secs(two), ["0.34-2.66", "3.34-6.66"],
+                 "two stretches a second apart are two runs, padded 160 ms each side")
+        let breath = OMLXSpeech.speechRuns(tone(1) + hush(0.3) + tone(1))
+        c.expect(breath.count, 1, "a pause shorter than half a second does not split a run")
+        c.expect(OMLXSpeech.speechRuns(hush(5)), [], "a quiet track has no runs")
+        c.expect(OMLXSpeech.speechRuns(tone(1) + hush(1) + tone(0.1) + hush(1)).count, 1,
+                 "a click under 200 ms is not a run")
+        let long = OMLXSpeech.speechRuns(tone(70))
+        c.expect(long.count >= 3 && long.allSatisfy { $0.count <= Int(30.4 * 16_000) }, true,
+                 "a run that goes on is cut, none much over 30 s (\(secs(long)))")
+        c.expect(long.first?.lowerBound, 0, "and it starts where the sound does")
+    }
+
+    /// A 48 kHz stereo WAV of tone and near-silence in the given stretches.
+    private func patternWave(at url: URL, _ pattern: [(seconds: Double, loud: Bool)]) throws {
+        func little<T: FixedWidthInteger>(_ v: T) -> [UInt8] {
+            withUnsafeBytes(of: v.littleEndian, Array.init)
+        }
+        var body: [UInt8] = []
+        for part in pattern {
+            for frame in 0..<Int(48_000 * part.seconds) {
+                let v = part.loud ? Int16(sin(2 * .pi * 440 * Double(frame) / 48_000) * 8_000) : 0
+                body += little(v) + little(v)
+            }
+        }
+        var b: [UInt8] = Array("RIFF".utf8) + little(UInt32(36 + body.count)) + Array("WAVE".utf8)
+        b += Array("fmt ".utf8) + little(UInt32(16)) + little(UInt16(1)) + little(UInt16(2))
+        b += little(UInt32(48_000)) + little(UInt32(192_000)) + little(UInt16(4)) + little(UInt16(16))
+        b += Array("data".utf8) + little(UInt32(body.count)) + body
+        try Data(b).write(to: url)
     }
 
     /// A one-second 48 kHz stereo WAV, hand-built the way the other audio

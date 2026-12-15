@@ -189,7 +189,10 @@ struct OMLXSpeech {
 
     /// A time in seconds as JSON gives it: a finite, non-negative number.
     private static func seconds(_ value: Any?) -> TimeInterval? {
-        guard let number = value as? NSNumber, !(number is Bool) else { return nil }
+        // Not `is Bool`: a bridged 0 or 1 answers yes to that, so a segment
+        // starting at 0.0 would read as no time at all.
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID()
+        else { return nil }
         let v = number.doubleValue
         return v.isFinite && v >= 0 ? v : nil
     }
@@ -283,6 +286,12 @@ struct OMLXSpeech {
     /// segment a track becomes spans the whole of it, and this is the length
     /// that segment gets.
     static func wav(from url: URL) throws -> (Data, TimeInterval) {
+        let samples = try pcm(from: url)
+        return (wav(samples[...]), Double(samples.count) / 16_000)
+    }
+
+    /// The file as 16 kHz mono 16-bit samples, what `wav` wraps in a header.
+    static func pcm(from url: URL) throws -> [Int16] {
         // Float32 out, scaled to Int16 by hand: the converter's own Int16 path
         // came back as garbage on macOS 27, while float out is the path the
         // recorders already prove — and the scale below is three lines.
@@ -334,8 +343,6 @@ struct OMLXSpeech {
             throw Trouble.unreadableAudio(url.lastPathComponent)
         }
 
-        // A canonical 44-byte header over the scaled samples: no second
-        // encoder to disagree with the first about the bytes.
         let frames = Int(out.frameLength)
         let floats = out.floatChannelData![0]
         var samples = [Int16]()
@@ -343,6 +350,13 @@ struct OMLXSpeech {
         for i in 0..<frames {
             samples.append(Int16(clamping: Int((floats[i] * 32767).rounded())))
         }
+        return samples
+    }
+
+    /// 16 kHz mono samples as a WAV file: a canonical 44-byte header over
+    /// them, no second encoder to disagree with the first about the bytes.
+    static func wav(_ samples: ArraySlice<Int16>) -> Data {
+        let frames = samples.count
         var data = Data(capacity: 44 + frames * 2)
         func little(_ v: some FixedWidthInteger) {
             withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) }
@@ -361,16 +375,79 @@ struct OMLXSpeech {
         data.append(contentsOf: Array("data".utf8))
         little(UInt32(frames * 2))
         samples.withUnsafeBytes { data.append(contentsOf: $0) }
-        return (data, Double(frames) / 16_000)
+        return data
+    }
+
+    /// Where the speech is in 16 kHz mono `samples`: runs of sound split at
+    /// every pause of `pause` seconds, none longer than `longest` (a run that
+    /// goes on is cut at its quietest moment), each padded a little so a
+    /// word's edges are not clipped. Used when oMLX sends no timings: each
+    /// run is sent on its own and is timed by where it sits, and a change of
+    /// speaker nearly always falls in a pause, so the speaker labeler can
+    /// place a voice in each.
+    static func speechRuns(
+        _ samples: [Int16], pause: TimeInterval = 0.5, longest: TimeInterval = 30
+    ) -> [Range<Int>] {
+        let rate = 16_000
+        let frame = rate / 50   // 20 ms
+        let count = samples.count / frame
+        guard count > 0 else { return [] }
+        var loudness = [Float](repeating: 0, count: count)
+        for f in 0..<count {
+            var sum: Float = 0
+            for i in (f * frame)..<((f + 1) * frame) {
+                let v = Float(samples[i])
+                sum += v * v
+            }
+            loudness[f] = (sum / Float(frame)).squareRoot()
+        }
+        // Sound is what stands clear of the track's own quiet, and of a floor
+        // near -47 dBFS for a track that is never quite silent.
+        let quiet = loudness.sorted()[count / 10]
+        let threshold = max(quiet * 3, 150)
+
+        let gap = Int(pause * 50)
+        var runs: [Range<Int>] = []   // in frames
+        var start: Int?
+        var lastSound = -1
+        for f in 0..<count where loudness[f] >= threshold {
+            if let s = start, f - lastSound > gap {
+                runs.append(s..<(lastSound + 1))
+                start = f
+            } else if start == nil {
+                start = f
+            }
+            lastSound = f
+        }
+        if let s = start { runs.append(s..<(lastSound + 1)) }
+
+        // Too long for one request: cut at the quietest frame of its back half.
+        let most = Int(longest * 50)
+        var cut: [Range<Int>] = []
+        for var run in runs {
+            while run.count > most {
+                let window = (run.lowerBound + most / 2)..<(run.lowerBound + most)
+                let at = window.min { loudness[$0] < loudness[$1] } ?? window.upperBound
+                cut.append(run.lowerBound..<at)
+                run = at..<run.upperBound
+            }
+            cut.append(run)
+        }
+
+        let pad = 8   // frames, 160 ms each side
+        return cut.filter { $0.count >= 10 }.map {   // under 200 ms is a click, not a word
+            (max(0, $0.lowerBound - pad) * frame)..<(min(count, $0.upperBound + pad) * frame)
+        }
     }
 }
 
-/// Transcription through the oMLX server, timed as the model times it: oMLX
-/// passes the model's segments on, so a track comes back in timed spans the
-/// speaker labeler places voices in, as it does for the local Parakeet. An
-/// oMLX that sends no segments gives one untimed block for the whole track,
-/// which no voice is placed in. Nothing is held locally: `prepare()` warms the
-/// server's model, `release()` has nothing to let go of.
+/// Transcription through the oMLX server, timed as the model times it: an
+/// oMLX that passes the model's segments on (0.8.6 on, for Parakeet) gives
+/// timed spans the speaker labeler places voices in, as it does for the local
+/// Parakeet. One that sends no timings (0.8.5 and older) gets each stretch of
+/// speech sent on its own instead (`OMLXSpeech.speechRuns`), timed by where it
+/// sits in the track. Nothing is held locally: `prepare()` warms the server's
+/// model, `release()` has nothing to let go of.
 actor OMLXSpeechEngine: TranscriptionEngine {
     nonisolated let name = "omlx"
 
@@ -394,12 +471,37 @@ actor OMLXSpeechEngine: TranscriptionEngine {
         await speech.load(resolved)
     }
 
+    /// Set once oMLX has answered a whole track with no timings: the server
+    /// does not send them, so later tracks go straight to one request per run.
+    private var untimedServer = false
+
     func transcribe(_ audio: URL) async throws -> [TranscriptSegment] {
-        let (wav, seconds) = try OMLXSpeech.wav(from: audio)
-        let reply = try await speech.transcribe(wav, model: resolved)
-        guard !reply.text.isEmpty else { return [] }   // a track that held no speech
-        if !reply.segments.isEmpty { return reply.segments }
-        return [TranscriptSegment(start: 0, end: seconds, text: reply.text, timed: false)]
+        let samples = try OMLXSpeech.pcm(from: audio)
+        guard !samples.isEmpty else { throw OMLXSpeech.Trouble.unreadableAudio(audio.lastPathComponent) }
+        let seconds = Double(samples.count) / 16_000
+        let runs = OMLXSpeech.speechRuns(samples)
+        var whole: String?
+        if !untimedServer || runs.isEmpty {
+            let reply = try await speech.transcribe(OMLXSpeech.wav(samples[...]), model: resolved)
+            guard !reply.text.isEmpty else { return [] }   // a track that held no speech
+            if !reply.segments.isEmpty { return reply.segments }
+            untimedServer = true
+            whole = reply.text
+        }
+        var out: [TranscriptSegment] = []
+        for run in runs {
+            let reply = try await speech.transcribe(OMLXSpeech.wav(samples[run]), model: resolved)
+            guard !reply.text.isEmpty else { continue }
+            out.append(TranscriptSegment(
+                start: Double(run.lowerBound) / 16_000, end: Double(run.upperBound) / 16_000,
+                text: reply.text))
+        }
+        // Words heard in the whole that no run found (speech too quiet to
+        // stand out): kept as one untimed block rather than lost.
+        if out.isEmpty, let whole {
+            return [TranscriptSegment(start: 0, end: seconds, text: whole, timed: false)]
+        }
+        return out
     }
 
     func release() async {}

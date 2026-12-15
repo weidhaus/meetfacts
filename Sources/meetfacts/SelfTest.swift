@@ -145,6 +145,7 @@ struct SelfTest: ParsableCommand {
             ("siblingHost", siblingHost),
             ("omlxSpeech", omlxSpeech),
             ("omlxTimings", omlxTimings),
+            ("omlxSpeechRuns", omlxSpeechRuns),
             ("localModels", LocalModelChecks.store),
             ("localModelGuide", LocalModelChecks.guide),
             ("localModelDownload", LocalModelChecks.download),
