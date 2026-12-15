@@ -123,8 +123,8 @@ struct WindowSnapshot: ParsableCommand {
     }
 
     /// The window, key and active so its controls draw as they do in use,
-    /// drawn to a PNG at 2x whatever the display's scale; and through the
-    /// window server as well.
+    /// drawn to a PNG at 2x whatever the display's scale. (No screencapture:
+    /// it asked for screen recording on every shot.)
     @MainActor
     private func shoot(_ window: NSWindow, _ path: URL) {
         window.setFrameOrigin(NSPoint(x: 40, y: 40))
@@ -141,11 +141,6 @@ struct WindowSnapshot: ParsableCommand {
             frame.cacheDisplay(in: frame.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: path)
         }
-        let shot = Process()
-        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", path.deletingPathExtension().path + "-ws.png"]
-        try? shot.run()
-        shot.waitUntilExit()
         print(path.path)
     }
 }
