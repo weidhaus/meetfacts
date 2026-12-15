@@ -3315,9 +3315,16 @@ private struct SummaryPane: View {
     /// `reloads` moves on every activity change in the app, most of which
     /// touch neither file, and a long transcript is not free to parse.
     @State private var readStamps: [Date?] = []
+    /// Every template, the one this session would get now, and why.
+    @State private var templates: [SummaryTemplate] = []
+    @State private var resolved: (template: SummaryTemplate, reason: SummaryTemplate.Reason)?
+    /// A template picked from the menu over a summary, waiting on "again?".
+    @State private var pendingTemplate: SummaryTemplate?
+    @State private var notes = MeetingNotes()
 
     private static func stamps(_ dir: URL) -> [Date?] {
-        ["summary.json", "transcript.json", SummaryFailure.fileName].map {
+        ["summary.json", "transcript.json", SummaryFailure.fileName, MeetingNotes.fileName,
+         "template.txt"].map {
             (try? dir.appendingPathComponent($0).resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate
         }
@@ -3397,6 +3404,22 @@ private struct SummaryPane: View {
         } message: {
             Text("The transcript is untouched. Action items you have ticked stay ticked if their wording survives; anything the model rewords starts fresh.")
         }
+        .confirmationDialog(
+            "Summarize again as \(pendingTemplate?.name ?? "")?",
+            isPresented: Binding(get: { pendingTemplate != nil }, set: { if !$0 { pendingTemplate = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let template = pendingTemplate {
+                Button("Summarize Again") { use(template, remember: false) }
+                // A recurring meeting gets the template chosen for it once.
+                if let title = session.meeting?.title, !title.isEmpty {
+                    Button("Summarize Again, and Use for Every “\(title)”") { use(template, remember: true) }
+                }
+                Button("Cancel", role: .cancel) { pendingTemplate = nil }
+            }
+        } message: {
+            Text("The new summary replaces this one. The transcript and your notes are untouched.")
+        }
         .task {
             // Cheap: one loopback request to oMLX, or nothing at all when it
             // is not running.
@@ -3450,13 +3473,21 @@ private struct SummaryPane: View {
             }
             .buttonStyle(.borderedProminent)
         case .generate, .tryAgain:
-            Button {
-                generate()
-            } label: {
-                Label(action == .generate ? "Generate Summary" : "Try Again", systemImage: "sparkles")
-                    .onAccentLabel()
+            VStack(spacing: Studio.Space.m) {
+                Button {
+                    generate()
+                } label: {
+                    Label(action == .generate ? "Generate Summary" : "Try Again", systemImage: "sparkles")
+                        .onAccentLabel()
+                }
+                .buttonStyle(.borderedProminent)
+                templateLine(over: false)
+                if !notes.isEmpty {
+                    Text(notes.notes.count == 1 ? "Your note is read with the transcript." : "Your \(notes.notes.count) notes are read with the transcript.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Studio.textSecondary)
+                }
             }
-            .buttonStyle(.borderedProminent)
         }
     }
 
@@ -3464,6 +3495,9 @@ private struct SummaryPane: View {
         readStamps = Self.stamps(session.dir)
         summary = SessionStore.summary(in: session.dir)
         lastFailure = SummaryFailure.load(in: session.dir)
+        notes = MeetingNotes.load(in: session.dir)
+        templates = SummaryTemplate.all()
+        resolved = SummaryTemplate.resolve(session: session.dir)
         let transcript = SessionStore.transcript(in: session.dir)
         let blocks = SessionStore.blocks(from: transcript?.segments ?? [])
         slots = SpeakerPalette.slots(for: SessionStore.speakerOrder(in: blocks), mic: transcript?.mic)
@@ -3587,6 +3621,7 @@ private struct SummaryPane: View {
                         .foregroundStyle(Studio.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                templateLine(over: true)
             }
 
             if !summary.overview.isEmpty {
@@ -3601,13 +3636,24 @@ private struct SummaryPane: View {
             }
 
             // A rule between sections, as on a composed page: the headings
-            // carry the structure, the rules only pace it.
-            if !summary.decisions.isEmpty { Rule() }
-            list("Decisions", summary.decisions)
-            if !summary.actionItems.isEmpty { Rule() }
-            actions(summary.actionItems)
-            if !summary.keyPoints.isEmpty { Rule() }
-            list("Notes", summary.keyPoints)
+            // carry the structure, the rules only pace it. The sections and
+            // their order are the template's.
+            ForEach(Array(summary.parts.enumerated()), id: \.offset) { _, part in
+                Rule()
+                switch part {
+                case .list(let title, let items): list(title, items)
+                case .paragraph(let title, let text): paragraph(title, text)
+                case .actions(let title): actions(summary.actionItems, title: title)
+                }
+            }
+            if !summary.answers.isEmpty {
+                Rule()
+                answers(summary.answers)
+            }
+            if !notes.isEmpty {
+                Rule()
+                yourNotes
+            }
 
             Rule()
             HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
@@ -3673,11 +3719,135 @@ private struct SummaryPane: View {
         }
     }
 
+    private func paragraph(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: Studio.Space.s) {
+            heading(title)
+            Text(text)
+                .readingText(readingSize)
+                .foregroundStyle(Studio.textPrimary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The "?" notes, each with the meeting's answer — or plainly not, which
+    /// is the useful half: it is the question still to ask.
+    private func answers(_ answers: [MeetingSummary.Answer]) -> some View {
+        VStack(alignment: .leading, spacing: Studio.Space.m) {
+            heading("Your Questions")
+            ForEach(Array(answers.enumerated()), id: \.offset) { _, entry in
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(entry.question, systemImage: "questionmark.circle")
+                        .font(.system(size: readingSize, weight: .medium))
+                        .foregroundStyle(Studio.textPrimary)
+                        .textSelection(.enabled)
+                    Text(entry.answer ?? "Not answered in the meeting.")
+                        .readingText(readingSize)
+                        .foregroundStyle(entry.answer == nil ? Studio.textSecondary : Studio.textPrimary)
+                        .italic(entry.answer == nil)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 22)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What the person typed, as typed, with when: the summary above is the
+    /// model's reading of them, and this is the record of what they said.
+    private var yourNotes: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.s) {
+            HStack(alignment: .firstTextBaseline) {
+                heading("Your Notes")
+                Spacer(minLength: 0)
+                Button("Edit Notes…") {
+                    NotesPanel.shared.show(session: session.dir, title: session.title, elapsed: nil)
+                }
+                .buttonStyle(.accessoryBar)
+            }
+            ForEach(notes.notes) { note in
+                HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
+                    Text(note.at.map(MeetingNotes.stamp) ?? "after")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Studio.textSecondary)
+                        .frame(width: 48, alignment: .trailing)
+                    Image(systemName: NotesView.symbol(note.parsed.mark))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(note.parsed.mark == .plain ? Studio.textSecondary.opacity(0.5) : Studio.accentInk)
+                        .frame(width: 12)
+                        .accessibilityLabel(NotesView.spoken(note.parsed.mark))
+                    Text(note.parsed.body)
+                        .readingText(readingSize)
+                        .foregroundStyle(Studio.textPrimary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The template, as a menu, and why it is the one. Over a summary,
+    /// picking another asks before writing it again; before one, it is only
+    /// the choice the summary will be written with.
     @ViewBuilder
-    private func actions(_ items: [MeetingSummary.ActionItem]) -> some View {
+    private func templateLine(over: Bool) -> some View {
+        if let resolved, model.allowsPro {
+            let current = over ? (summary?.template.flatMap { id in templates.first { $0.id == id } } ?? resolved.template) : resolved.template
+            HStack(spacing: Studio.Space.s) {
+                Menu {
+                    ForEach(templates) { template in
+                        Button {
+                            pick(template)
+                        } label: {
+                            if template.id == current.id { Image(systemName: "checkmark") }
+                            Text(template.name)
+                        }
+                    }
+                    Divider()
+                    Button("Edit Templates…") { model.openSettings(on: .summaries) }
+                } label: {
+                    Label("Template: \(over ? (summary?.templateName ?? current.name) : current.name)", systemImage: "doc.text.below.ecg")
+                        .font(.system(size: 12))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(generating || summarizingElsewhere)
+                .help("The sections this summary is written in. Choose another to write it again in that shape.")
+                if let why = resolved.reason.sentence, current.id == resolved.template.id {
+                    Text(why)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Studio.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func pick(_ template: SummaryTemplate) {
+        if summary?.isEmpty == false {
+            pendingTemplate = template
+        } else {
+            try? SummaryTemplate.setChoice(template.id, in: session.dir)
+            resolved = SummaryTemplate.resolve(session: session.dir)
+        }
+    }
+
+    private func use(_ template: SummaryTemplate, remember: Bool) {
+        pendingTemplate = nil
+        try? SummaryTemplate.setChoice(template.id, in: session.dir)
+        if remember, let title = session.meeting?.title { try? Config.rememberTemplate(template.id, forTitle: title) }
+        resolved = SummaryTemplate.resolve(session: session.dir)
+        generate()
+    }
+
+    @ViewBuilder
+    private func actions(_ items: [MeetingSummary.ActionItem], title: String = "Action Items") -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: Studio.Space.s) {
-                heading("Action Items")
+                heading(title)
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     ActionRow(item: item, slots: slots) { toggle(index) }
                 }

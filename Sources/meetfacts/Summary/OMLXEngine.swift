@@ -365,9 +365,12 @@ struct OMLXEngine: SummaryEngine {
         }
     }
 
-    func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary {
-        let reply = try await chat(prompt: SummaryPrompt.build(transcript: text, context: context))
-        var summary = try SummaryPrompt.parse(reply)
+    func summarize(
+        _ text: String, context: MeetingContext?, template: SummaryTemplate, notes: MeetingNotes?
+    ) async throws -> MeetingSummary {
+        let reply = try await chat(prompt: SummaryPrompt.build(
+            transcript: text, context: context, template: template, notes: notes))
+        var summary = try SummaryPrompt.parse(reply, template: template, notes: notes)
         summary.engine = name
         summary.ranOn = ranOn
         return summary
@@ -375,8 +378,8 @@ struct OMLXEngine: SummaryEngine {
 
     /// Condense one chunk of a long transcript into plain notes, for the
     /// second pass to summarize.
-    func condense(_ text: String) async throws -> String {
-        try await chat(prompt: SummaryPrompt.condense(chunk: text))
+    func condense(_ text: String, notes: MeetingNotes?) async throws -> String {
+        try await chat(prompt: SummaryPrompt.condense(chunk: text, notes: notes))
     }
 
     // MARK: - HTTP
