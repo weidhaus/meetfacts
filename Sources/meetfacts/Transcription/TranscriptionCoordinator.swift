@@ -567,6 +567,7 @@ actor TranscriptionCoordinator {
                 guard Self.summaryCutShort(session) else { continue }
                 await summarizeIfEnabled(session, retry: true)
                 // The hook waits for the summary, so the quit that cut it short cut the hook too.
+                sendOn(session)
                 runHook(for: session)
                 continue
             }
@@ -610,6 +611,7 @@ actor TranscriptionCoordinator {
                     // After the transcript, never instead of it: a summary that
                     // fails must not cost you the record it was made from.
                     await summarizeIfEnabled(dir)
+                    sendOn(dir)
                 }
                 runHook(for: dir)
             } catch _ where !Self.exists(dir) {
@@ -946,6 +948,13 @@ actor TranscriptionCoordinator {
         try await engine.prepare()
         self.engine = engine
         return engine
+    }
+
+    /// The meeting to every export destination that takes it automatically
+    /// (Settings › Export), after its summary. Off the queue: a slow webhook
+    /// must not hold up the next transcription.
+    private func sendOn(_ dir: URL) {
+        Task.detached { await Exports.automatic(dir) }
     }
 
     /// Fires the configured on_stop shell command with the session directory

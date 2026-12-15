@@ -206,6 +206,43 @@ A summary is a guess; `transcript.md` is the record. `summary.json` names the
 engine that produced it, and a summary that fails never costs you the
 transcript — it is generated after, never instead.
 
+## Export
+
+Settings › Export sends finished meetings on: a **folder** (an Obsidian vault,
+say), a **Slack channel** (incoming webhook), a **Notion database** (internal
+integration token) or any **webhook** (Zapier, Make, n8n, your own script).
+Nothing is sent anywhere until you add a destination. Folders are free; the
+rest are Pro.
+
+Each destination has its own:
+
+- **When.** Automatically, after the summary (or after the transcript when
+  summaries aren't automatic), each meeting once; or only from the **Send**
+  button above a recording.
+- **Which meetings.** Summary template, words the title has or must not have,
+  the app (Zoom, Google Meet…), people in the meeting, a minimum length, only
+  meetings with action items. Empty rules take every meeting.
+- **What.** Details, people, overview, decisions, action items (optionally
+  only open ones), key points, template sections, your notes, the transcript.
+  A part you leave out is not sent at all.
+
+The editor previews exactly what the most recent meeting would look like, and
+says which rule would stop it.
+
+**Folders** get one Markdown note per meeting with front matter Obsidian and
+Dataview read (`title`, `date`, `duration_minutes`, `app`, `people` as
+`[[links]]`, `template`, `tags`, `meetfacts_id`). Subfolder and file name take
+`{date} {time} {year} {month} {day} {title} {app} {template}`. A note you edit
+is never overwritten; a new summary updates one you haven't touched.
+
+**Webhooks** receive `POST` JSON with `"schema": "meetfacts.meeting/1"`. With a
+signing secret, check `X-Meetfacts-Signature: sha256=<hex>`, the HMAC-SHA256
+of `<X-Meetfacts-Timestamp>.<raw body>`. Plain `http://` is allowed only to
+this Mac. Server errors and rate limits are retried twice; a `4xx` is not.
+
+URLs, tokens and secrets are kept in the keychain, not in config.json. What
+went where is recorded in the recording's `exports.json`.
+
 ## Meeting context
 
 meetfacts can work out what meeting a recording belongs to, and nudge you when one
