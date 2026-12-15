@@ -1436,7 +1436,10 @@ private struct DetailColumn: View {
         // toolbar: the empty, loading and several-selected states sat on
         // the window's own grey, and the page changed hue on selection.
         .background(Studio.surface)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        // The page's colour behind the toolbar too: hidden, the bar showed
+        // the system's pure white above the off-white page.
+        .toolbarBackground(Studio.surface, for: .windowToolbar)
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .animation(Motion.crossfade, value: selected?.id)
         // The title is in the content header, once. The toolbar does not
         // repeat it; the window keeps it as its accessible name and in the

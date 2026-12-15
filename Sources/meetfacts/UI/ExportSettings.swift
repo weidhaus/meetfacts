@@ -285,7 +285,7 @@ struct ExportEditor: View {
                     .background(Studio.accentFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(isNew ? "New \(draft.kind.shortLabel) Destination" : draft.displayName)
+                    Text(draft.kind.label)
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Studio.textPrimary)
                     TextField("Name", text: $draft.name, prompt: Text(ExportSettingsText.suggestedName(draft.kind)))
