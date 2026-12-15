@@ -10,7 +10,7 @@ struct Meetfacts: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "meetfacts",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, ModelsCommand.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, SelfTest.self],
+        subcommands: [Run.self, Doctor.self, ModelsCommand.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, SelfTest.self, LiveBench.self],
         defaultSubcommand: Run.self
     )
 
@@ -593,6 +593,8 @@ final class AppController {
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
     private var session: RecordingSession? { didSet { libraryRecording() } }
+    /// The recording's live transcript, on its page in the library.
+    private let live: LiveTranscriber = WindowedLiveTranscriber()
     /// Notices a meeting starting and nudges once, so a call is never
     /// discovered to have gone unrecorded only after it ends.
     private let meetingWatcher = MeetingWatcher()
@@ -1484,6 +1486,10 @@ final class AppController {
             switch outcome {
             case .success(let newSession):
                 self.session = newSession
+                if !newSession.liveTails.isEmpty {
+                    LiveTranscript.shared.begin(newSession.dir)
+                    self.live.start(tails: newSession.liveTails, into: LiveTranscript.shared)
+                }
                 Config.rememberRoot(root)
                 logError(Data(
                     "● recording → \(newSession.dir.path)\n".utf8))
@@ -1553,6 +1559,9 @@ final class AppController {
         if session.isPaused { [NoticeID.meetingNudge, NoticeID.longPause].forEach(withdrawNotification) }
         let shortfalls = session.shortfalls()
         let lasted = session.captured(at: endedClock ?? MicRecorder.continuous)
+        // First, so no pass is running when the recording's own transcription starts.
+        live.stop()
+        LiveTranscript.shared.end()
         session.stop(endedAt: endedAt, endedClock: endedClock)
         let elapsed = Self.format(lasted)
         logError(Data(
