@@ -259,7 +259,7 @@ struct ModelsPane: View {
                 ) {
                     Text("Parakeet v3 — 25 European languages").tag("parakeet")
                     Text("Parakeet v2 — English only").tag("parakeet-v2")
-                    Text("oMLX server — speech runs on your oMLX").tag("omlx")
+                    Text("oMLX server — other models and languages, e.g. Whisper").tag("omlx")
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
@@ -296,7 +296,7 @@ struct ModelsPane: View {
                         .pickerStyle(.radioGroup)
                         .labelsHidden()
                     }
-                    note("An oMLX transcript is one block of text per track: no timestamps, and the voices are not told apart. Recordings go to the oMLX server connected under Settings › Summaries.")
+                    note("Recordings go to the oMLX server under Settings › Summaries; voices are still told apart on this Mac. Before oMLX 0.8.6, speakers are placed per pause and subtitle timing is estimated, so Parakeet on this Mac is more precise.")
                 }
                 Rule()
                 row(.parakeetV3)

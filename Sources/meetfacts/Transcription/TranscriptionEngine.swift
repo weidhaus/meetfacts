@@ -6,15 +6,55 @@ struct TranscriptSegment: Sendable, Equatable {
     let start: TimeInterval
     let end: TimeInterval
     let text: String
-    /// Each word's own timing, when the engine gives one (parakeet does,
-    /// oMLX does not). Subtitles are cut on these (`WordTimings`), so a cue
-    /// starts when its first word is said rather than at a guessed point.
+    /// Each word's own timing, when the engine gives one (parakeet does, and
+    /// oMLX does for the models that send timed tokens). Subtitles are cut on
+    /// these (`WordTimings`), so a cue starts when its first word is said
+    /// rather than at a guessed point.
     var words: [Word] = []
+    /// Whether `start` and `end` say when this was said. False only for the
+    /// one block an engine returns when it was given no timings at all (an
+    /// older oMLX): a span that is the whole track places no voice in it.
+    var timed = true
 
     struct Word: Sendable, Equatable {
         let text: String
         let start: TimeInterval
         let end: TimeInterval
+    }
+
+    /// Timed words grouped into readable segments: break on sentence-ending
+    /// punctuation (parakeet emits punctuation), a silence gap, or a hard
+    /// length cap so a run-on speaker still wraps. One rule for every engine
+    /// that knows its words, so a transcript reads the same whichever ran.
+    static func grouped(_ words: [Word]) -> [TranscriptSegment] {
+        var out: [TranscriptSegment] = []
+        var current: [Word] = []
+
+        func flush() {
+            guard let first = current.first, let last = current.last else { return }
+            out.append(TranscriptSegment(
+                start: first.start,
+                end: last.end,
+                text: current.map(\.text).joined(separator: " "),
+                words: current
+            ))
+            current = []
+        }
+
+        for word in words {
+            if let last = current.last, word.start - last.end > 1.0 {
+                flush()
+            }
+            current.append(word)
+            let endsSentence = word.text.hasSuffix(".")
+                || word.text.hasSuffix("?")
+                || word.text.hasSuffix("!")
+            if endsSentence || current.count >= 60 {
+                flush()
+            }
+        }
+        flush()
+        return out
     }
 }
 
