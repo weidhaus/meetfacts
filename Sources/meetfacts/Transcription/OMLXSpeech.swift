@@ -402,9 +402,13 @@ struct OMLXSpeech {
             loudness[f] = (sum / Float(frame)).squareRoot()
         }
         // Sound is what stands clear of the track's own quiet, and of a floor
-        // near -47 dBFS for a track that is never quite silent.
-        let quiet = loudness.sorted()[count / 10]
-        let threshold = max(quiet * 3, 150)
+        // near -47 dBFS for a track that is never quite silent. A track that
+        // is talk from end to end has no quiet of its own to stand clear of:
+        // its loud end caps the bar, so it is one run, not none.
+        let sorted = loudness.sorted()
+        let quiet = sorted[count / 10]
+        let loud = sorted[min(count - 1, count * 9 / 10)]
+        let threshold = max(min(quiet * 3, loud / 4), 150)
 
         let gap = Int(pause * 50)
         var runs: [Range<Int>] = []   // in frames
