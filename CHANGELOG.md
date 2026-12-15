@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 — 2026-12-15
+
+### Fixed
+
+- No more “Meetfacts wants to use your confidential information” keychain prompts. The licence, trial and other saved keys move to the newer macOS keychain, which trusts every signed Meetfacts release, on the first launch after this update. Nothing to do; your licence and trial carry over.
+
 ## 1.3.0 — 2026-12-15
 
 ### Added
