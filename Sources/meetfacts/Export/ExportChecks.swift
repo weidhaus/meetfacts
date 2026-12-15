@@ -291,15 +291,15 @@ enum ExportChecks {
         c.expect(ExportDelivery.all(in: dir)[hook.id]?.ok, true, "recorded as sent")
 
         try runBlocking { await Exports.automatic(dir, allowsPro: true) }
-        c.expect(server.taken().count, 1, "a meeting already sent is not sent again automatically")
+        c.expect(server.taken().count, 0, "a meeting already sent is not sent again automatically")
         try runBlocking { await Exports.automatic(dir, allowsPro: false) }
-        c.expect(server.taken().count, 1, "nothing leaves the Mac without Pro")
+        c.expect(server.taken().count, 0, "nothing leaves the Mac without Pro")
 
         server.plan(LoopbackHTTP.Reply(status: 400, body: "bad"))
         let sentHook = hook
         let refused = try runBlocking { await Exports.send(SessionStore.load(dir: dir), to: sentHook) }
         c.expect(refused.ok, false, "a 4xx is a failure")
-        c.expect(server.taken().count, 2, "…and not tried again")
+        c.expect(server.taken().count, 1, "…and not tried again")
         c.expect(refused.detail, "Refused (HTTP 400): bad", "…in words, with what the server said")
 
         // Notion: one reply that answers all three calls — the database's
