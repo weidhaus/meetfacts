@@ -40,7 +40,7 @@ enum ExportChecks {
             id: "2026.12.15-1405", title: title, date: Calendar.current.date(from: parts), duration: minutes * 60,
             platform: platform, organizer: "Ana Ruiz", people: ["Ana Ruiz", "Ben Ode"],
             templateID: template, templateName: template == "sales-call" ? "Sales call" : nil,
-            summary: summary, sections: [.init(title: "Objections", items: ["Price"])],
+            summary: summary, sections: [.init(title: "Objections", items: ["Price"]), .init(title: "Next step", items: [], text: "Legal review")],
             notes: "Ask about SSO", transcript: "**me** 0:00\nHello & welcome <team>")
     }
 
@@ -114,6 +114,7 @@ enum ExportChecks {
         c.expect(note.contains("  - \"sales-team\"\n"), true, "a tag with a space is joined")
         c.expect(note.contains("- [ ] Send the contract — [[Ana Ruiz]]\n- [x] Book the kickoff\n"), true, "action items as tasks with owners")
         c.expect(note.contains("## Objections\n\n- Price"), true, "template sections")
+        c.expect(note.contains("## Next step\n\nLegal review"), true, "…a section written as prose too")
         c.expect(note.contains("## My notes\n\nAsk about SSO"), true, "my notes")
         c.expect(note.contains("## Transcript"), true, "the transcript")
 
@@ -260,7 +261,7 @@ enum ExportChecks {
         hook.rules.titleExcludes = ["private"]
         var skipped = ExportDestination(name: "Long ones", kind: .webhook)
         skipped.rules.minMinutes = 60
-        let restore = SelfTest.setEnv("MEETFACTS_EXPORT_SERVICE", "com.meetfacts.selftest.export.\(UUID().uuidString)")
+        let restore = SelfTest.setEnv("MEETFACTS_EXPORT_SECRETS", "memory")
         defer {
             ExportSecrets.forget(hook.id)
             ExportSecrets.forget(skipped.id)
@@ -270,7 +271,7 @@ enum ExportChecks {
         ExportSecrets.store(server.base + "/hook", hook.id, .url)
         ExportSecrets.store("s3cret", hook.id, .signingSecret)
         ExportSecrets.store(server.base + "/long", skipped.id, .url)
-        c.expect(ExportSecrets.read(hook.id, .url), server.base + "/hook", "the URL is kept in the keychain")
+        c.expect(ExportSecrets.read(hook.id, .url), server.base + "/hook", "the URL is kept as a secret")
         try Config.setExportDestinations([hook, skipped])
         let saved = (try? String(contentsOf: Config.path, encoding: .utf8)) ?? ""
         c.expect(saved.contains(server.base), false, "…and not in config.json")
@@ -323,6 +324,6 @@ enum ExportChecks {
         let props = pageBody["properties"] as? [String: Any] ?? [:]
         c.expect(Set(props.keys), ["Name", "When"], "title and date columns filled, others left alone")
         let auth = calls.first?.headers.first { $0.key.lowercased() == "authorization" }?.value
-        c.expect(auth, "Bearer ntn_test", "the token from the keychain")
+        c.expect(auth, "Bearer ntn_test", "the token from the secrets")
     }
 }

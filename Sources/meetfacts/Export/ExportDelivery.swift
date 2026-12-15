@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import Synchronization
 
 /// The secrets a destination needs, in the keychain: never in config.json.
 enum ExportSecrets {
@@ -25,7 +26,14 @@ enum ExportSecrets {
         ]
     }
 
+    /// `selftest` keeps secrets in memory instead: a runner with no
+    /// unlocked login keychain can't store any, and a check must never
+    /// leave items in the person's keychain.
+    private static var inMemory: Bool { ProcessInfo.processInfo.environment["MEETFACTS_EXPORT_SECRETS"] == "memory" }
+    private static let memory = Mutex<[String: String]>([:])
+
     static func read(_ id: String, _ slot: Slot) -> String? {
+        if inMemory { return memory.withLock { $0["\(id).\(slot.rawValue)"] } }
         var lookup = query(id, slot)
         lookup[kSecReturnData as String] = true
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -38,6 +46,11 @@ enum ExportSecrets {
 
     /// Store, or clear with nil or "".
     static func store(_ value: String?, _ id: String, _ slot: Slot) {
+        if inMemory {
+            let kept = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+            memory.withLock { $0["\(id).\(slot.rawValue)"] = kept?.isEmpty == false ? kept : nil }
+            return
+        }
         SecItemDelete(query(id, slot) as CFDictionary)
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return }
         var item = query(id, slot)

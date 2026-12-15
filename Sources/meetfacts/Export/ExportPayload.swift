@@ -7,6 +7,8 @@ struct ExportMeeting: Equatable {
     struct Section: Equatable {
         let title: String
         let items: [String]
+        /// Prose, for a section the template asks for as a paragraph.
+        var text: String? = nil
     }
 
     /// The session folder's name: stable, and unique on this Mac.
@@ -35,7 +37,9 @@ struct ExportMeeting: Equatable {
         let sections = (raw?["sections"] as? [[String: Any]] ?? []).compactMap { entry -> Section? in
             guard let title = entry["title"] as? String else { return nil }
             let items = (entry["items"] as? [Any] ?? []).compactMap { $0 as? String }
-            return items.isEmpty ? nil : Section(title: title, items: items)
+            let text = (entry["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !items.isEmpty || text?.isEmpty == false else { return nil }
+            return Section(title: title, items: items, text: text?.isEmpty == false ? text : nil)
         }
         var people = session.meeting?.attendees.map(\.name).filter { !$0.isEmpty } ?? []
         for entry in SessionSpeakers.read(from: dir)?.speakers ?? [] {
@@ -142,7 +146,8 @@ enum ExportRender {
         }
         if d.includes(.sections) {
             for section in m.sections {
-                out += "## \(section.title)\n\n" + section.items.map { "- \($0)\n" }.joined() + "\n"
+                out += "## \(section.title)\n\n" + (section.text.map { "\($0)\n\n" } ?? "")
+                    + section.items.map { "- \($0)\n" }.joined() + (section.items.isEmpty ? "" : "\n")
             }
         }
         return out
@@ -154,7 +159,8 @@ enum ExportRender {
         let sub = fill(d.subfolder, m, safe: true)
             .split(separator: "/").map { String($0).trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
-        var name = fill(d.fileName.isEmpty ? ExportDestination.defaultFileName : d.fileName, m, safe: true)
+        let pattern = d.fileName.trimmingCharacters(in: .whitespaces)
+        var name = fill(pattern.isEmpty ? ExportDestination.defaultFileName : pattern, m, safe: true)
             .replacingOccurrences(of: "/", with: "-")
             .trimmingCharacters(in: CharacterSet(charactersIn: " ."))
         if name.isEmpty { name = m.id }
@@ -218,7 +224,8 @@ enum ExportRender {
         }
         if d.includes(.sections) {
             for section in m.sections {
-                out += "*\(slackEscape(section.title))*\n" + section.items.map { "• \(slackEscape($0))\n" }.joined() + "\n"
+                out += "*\(slackEscape(section.title))*\n" + (section.text.map { "\(slackEscape($0))\n" } ?? "")
+                    + section.items.map { "• \(slackEscape($0))\n" }.joined() + "\n"
             }
         }
         if d.includes(.notes), let notes = m.notes { out += "*My notes*\n\(slackEscape(notes))\n\n" }
@@ -273,7 +280,11 @@ enum ExportRender {
             }
             if d.includes(.keyPoints) { summary["key_points"] = s.keyPoints }
             if d.includes(.sections) {
-                summary["sections"] = m.sections.map { ["title": $0.title, "items": $0.items] }
+                summary["sections"] = m.sections.map { section -> [String: Any] in
+                    var entry: [String: Any] = ["title": section.title, "items": section.items]
+                    if let text = section.text { entry["text"] = text }
+                    return entry
+                }
             }
             body["summary"] = summary
         }
@@ -322,6 +333,7 @@ enum ExportRender {
         if d.includes(.sections) {
             for section in m.sections {
                 add("heading_2", section.title)
+                if let text = section.text { paragraphs(text).forEach { add("paragraph", $0) } }
                 section.items.forEach { add("bulleted_list_item", $0) }
             }
         }
