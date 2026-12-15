@@ -21,6 +21,7 @@ struct LiveTranscriptView: View {
                 } description: {
                     Text(emptyMessage).foregroundStyle(Studio.textSecondary)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 turns
             }
