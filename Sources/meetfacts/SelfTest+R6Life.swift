@@ -135,18 +135,21 @@ extension SelfTest {
             if (try? task.run()) != nil { started.append(task) }
             Thread.sleep(forTimeInterval: 0.3)
         }
+        // Made-up ids: a real installer waiting for its app to quit, as
+        // Sparkle's does with an update pending, must not count here.
+        let mine = "com.example.Mine"
         func found() -> Bool {
             let check = Process()
             check.executableURL = URL(fileURLWithPath: "/bin/sh")
-            check.arguments = ["-c", "\(Updater.installerRunning) >/dev/null"]
+            check.arguments = ["-c", "\(Updater.installerRunning(for: mine)) >/dev/null"]
             guard (try? check.run()) != nil else { return false }
             check.waitUntilExit()
             return check.terminationStatus == 0
         }
         var seen = [found()]
-        installer(for: "com.holdfn.HoldFn")
+        installer(for: "com.example.Other")
         seen.append(found())
-        installer(for: "com.meetfacts.Meetfacts")
+        installer(for: mine)
         seen.append(found())
         c.expect(seen, [false, false, true],
                  "no installer: none; HoldFn's installer is not Meetfacts'; Meetfacts' own is found")
