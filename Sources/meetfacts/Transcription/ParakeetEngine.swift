@@ -143,7 +143,8 @@ actor ParakeetEngine: TranscriptionEngine {
             out.append(TranscriptSegment(
                 start: first.startTime,
                 end: last.endTime,
-                text: current.map(\.word).joined(separator: " ")
+                text: current.map(\.word).joined(separator: " "),
+                words: current.map { TranscriptSegment.Word(text: $0.word, start: $0.startTime, end: $0.endTime) }
             ))
             current = []
         }

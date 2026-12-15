@@ -1,10 +1,12 @@
 import AVFoundation
 import AppKit
 
-/// Audio dropped on the menu-bar icon is copied into the voice-note Inbox,
-/// where `VoiceNoteWatcher` picks it up like anything else put there. A copy,
-/// not a move: the original stays where you dragged it from. While the drag
-/// is over the icon, `VoiceNoteDropOverlay` says what letting go will do.
+/// Audio or video dropped on the menu-bar icon becomes sessions in the
+/// library (`SessionImporter`): transcribed, speakers told apart, summed up,
+/// like a recording. The originals stay where they were dragged from. While
+/// the drag is over the icon, `VoiceNoteDropOverlay` says what letting go
+/// will do. (The ~/Transcribe Inbox is the other way in, for automation: a
+/// folder other apps can write into, with text files out.)
 ///
 /// The status item's button cannot be subclassed, so a `VoiceNoteDropView`
 /// laid over it takes the drop, and another over the overlay's card. Not the
@@ -14,7 +16,7 @@ import AppKit
 @MainActor
 final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
     private weak var button: NSStatusBarButton?
-    private let folders: VoiceNoteFolders
+    private let importer: SessionImporter
     private let overlay = VoiceNoteDropOverlay()
     /// The summary of the drag in progress, worked out once per drag: the
     /// overlay and the icon each send their own enter.
@@ -25,8 +27,8 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
     static let types: [NSPasteboard.PasteboardType] =
         [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
 
-    /// One copy at a time, off the main thread so a large file cannot stall
-    /// the menu bar.
+    /// File promises are received one at a time, off the main thread so a
+    /// large file cannot stall the menu bar.
     private static let copying: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -34,18 +36,18 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
         return queue
     }()
 
-    init(button: NSStatusBarButton, folders: VoiceNoteFolders) {
+    init(button: NSStatusBarButton, importer: SessionImporter) {
         self.button = button
-        self.folders = folders
+        self.importer = importer
         super.init()
         if let card = overlay.panel.contentView {
             VoiceNoteDropView.cover(card, for: self)
         }
         VoiceNoteDropView.cover(button, for: self)
-        Self.log("taking drops on the menu-bar icon (window: \(button.window.map { "\(type(of: $0))" } ?? "none yet"))")
+        Self.log("taking audio and video on the menu-bar icon (window: \(button.window.map { "\(type(of: $0))" } ?? "none yet"))")
     }
 
-    /// Stop taking drops: voice notes were switched off, or moved.
+    /// Stop taking drops.
     func detach() {
         if let card = overlay.panel.contentView { VoiceNoteDropView.uncover(card) }
         if let button { VoiceNoteDropView.uncover(button) }
@@ -83,37 +85,31 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
         let items = sender.draggingPasteboard.readObjects(
             forClasses: [NSFilePromiseReceiver.self, NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) ?? []
-        // The Inbox may not be there yet (a first drop) or any more (moved or
-        // deleted): made now, so a copy has somewhere to go. If it cannot be,
-        // nothing is taken and the drop says so, rather than "Added".
-        do {
-            try folders.create()
-        } catch {
-            Self.log("Inbox not created: \(error)")
-            overlay.hide()
-            Self.notFiled(
-                "The voice-notes Inbox, \((folders.inbox.path as NSString).abbreviatingWithTildeInPath), couldn’t be created.")
-            return false
-        }
-        var taken = 0
+        var files: [URL] = []
+        var promised = 0
         for item in items {
             if let promise = item as? NSFilePromiseReceiver {
                 // An app that hands over a promise rather than a file (Mail,
-                // Photos…) writes it straight into the Inbox.
+                // Photos…) writes it into a folder of its own, imported from
+                // there and removed once read.
+                guard let landing = Self.promiseFolder() else { continue }
+                let importer = importer
                 promise.receivePromisedFiles(
-                    atDestination: folders.inbox, options: [:], operationQueue: Self.copying
+                    atDestination: landing, options: [:], operationQueue: Self.copying
                 ) { url, error in
                     if let error {
                         Self.log("\(url.lastPathComponent) not received: \(error)")
-                        Self.notFiled("\(url.lastPathComponent) couldn’t be received into the Inbox.")
+                        Self.notFiled("\(url.lastPathComponent) couldn’t be received from the app it came from.")
+                        return
                     }
+                    Task { @MainActor in importer.add([url], owned: true) }
                 }
-                taken += 1
-            } else if let url = item as? URL, Self.isAudio(url) {
-                copy(url)
-                taken += 1
+                promised += 1
+            } else if let url = item as? URL, MediaImport.accepts(url) {
+                files.append(url)
             }
         }
+        let taken = importer.add(files) + promised
         guard taken > 0 else { return false }
         dropped = true
         overlay.showAdded(taken, below: button?.window)
@@ -124,9 +120,7 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
     /// read from the files' headers, which is quick, for the first twenty.
     private func summary(of sender: any NSDraggingInfo) -> VoiceNoteDropSummary {
         if let current, current.drag == sender.draggingSequenceNumber { return current.summary }
-        var summary = VoiceNoteDropSummary(
-            output: (folders.output.path as NSString).abbreviatingWithTildeInPath,
-            markdown: Config.voiceNotesMarkdown())
+        var summary = VoiceNoteDropSummary()
         let items = sender.draggingPasteboard.readObjects(
             forClasses: [NSFilePromiseReceiver.self, NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) ?? []
@@ -135,7 +129,7 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
             if item is NSFilePromiseReceiver {
                 summary.promised += 1
                 seconds = nil
-            } else if let url = item as? URL, Self.isAudio(url) {
+            } else if let url = item as? URL, MediaImport.accepts(url) {
                 summary.audio.append(url.lastPathComponent)
                 if summary.audio.count <= 20, let file = try? AVAudioFile(forReading: url) {
                     seconds = seconds.map { $0 + Double(file.length) / file.fileFormat.sampleRate }
@@ -151,34 +145,24 @@ final class VoiceNoteDropTarget: NSObject, NSDraggingDestination {
         return summary
     }
 
-    private func copy(_ url: URL) {
-        let inbox = folders.inbox
-        Self.copying.addOperation {
-            let target = VoiceNotes.freeURL(
-                in: inbox, base: url.deletingPathExtension().lastPathComponent, ext: url.pathExtension)
-            do {
-                try FileManager.default.copyItem(at: url, to: target)
-            } catch {
-                VoiceNoteDropTarget.log("\(url.lastPathComponent) not copied into the Inbox: \(error)")
-                VoiceNoteDropTarget.notFiled("\(url.lastPathComponent) couldn’t be copied into the Inbox.")
-            }
-        }
+    /// A new folder for one promised file, beside the app's other
+    /// temporary files.
+    private nonisolated static func promiseFolder() -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("meetfacts-drop-\(UUID().uuidString)", isDirectory: true)
+        return (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil ? dir : nil
     }
 
-    private nonisolated static func isAudio(_ url: URL) -> Bool {
-        VoiceNotes.accepted.contains(url.pathExtension.lowercased())
-    }
-
-    /// A drop shows "Added" as it lands; a copy that fails after that says
-    /// so in a notification, or the note would just never turn up.
+    /// A drop shows "Added" as it lands; a promised file that never arrives
+    /// says so in a notification, or it would just never turn up.
     nonisolated static func notFiled(_ body: String) {
         Task { @MainActor in
-            notifyUser(title: "Meetfacts — Voice note not added", body: body, id: "meetfacts.voicenote.notadded")
+            notifyUser(title: "Meetfacts — File not added", body: body, id: "meetfacts.drop.notadded")
         }
     }
 
     nonisolated static func log(_ message: String) {
-        logError(Data("voice notes · \(message)\n".utf8))
+        logError(Data("drop · \(message)\n".utf8))
     }
 }
 

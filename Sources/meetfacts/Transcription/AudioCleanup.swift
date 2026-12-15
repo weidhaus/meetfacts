@@ -100,12 +100,14 @@ enum AudioCleanup {
         }
     }
 
-    /// How old the session is, in seconds: meta.json's start, else the
-    /// timestamp in the folder name, else nil.
+    /// How old the session is, in seconds: for an imported file, since it was
+    /// imported (`MediaImport`), else meta.json's start, else the timestamp
+    /// in the folder name, else nil. An interview recorded in 2019 and
+    /// dropped in today is today's, or its audio went at the next sweep.
     static func sessionAge(_ dir: URL, now: Date = Date()) -> TimeInterval? {
         if let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
             let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let started = meta["started"] as? String,
+            let started = (meta[MediaImport.metaKey] as? [String: Any])?["at"] as? String ?? meta["started"] as? String,
             let date = ISO8601DateFormatter().date(from: started)
         {
             return now.timeIntervalSince(date)

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The sessions window: past recordings, what was said, what it amounted to,
 /// and who was speaking.
@@ -38,6 +39,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         title: "Pause Recording", action: #selector(togglePause), keyEquivalent: "P")
     /// The File and Controls menus' delegate: ⌘←, ⌘→ and ⌘⌫ go to text.
     private let lineKeys = LineEditingKeys()
+    /// File › Import Audio or Video…, there only where something can import.
+    private let importItem = NSMenuItem(
+        title: "Import Audio or Video…", action: #selector(importMedia), keyEquivalent: "o")
 
     /// Set by `meetfacts sessions`, which has nothing to do once the window is
     /// gone. The daemon leaves this nil — closing the window there must not
@@ -54,6 +58,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     /// nil and the window says when the recording will be tried again instead
     /// of offering a button that cannot work.
     var onRetryTranscription: ((URL) -> Void)?
+    /// Make sessions of audio or video files (`SessionImporter`): File ›
+    /// Import…, and files dropped on the window. Set by the daemon; nil in
+    /// `meetfacts sessions`, which has no queue, and the item is left out.
+    var onImport: (([URL]) -> Void)? {
+        didSet { importItem.isHidden = onImport == nil }
+    }
     /// What the app is doing with a session folder right now (`SessionActivity`).
     /// Nil in `meetfacts sessions`, which has no app behind it: everything is idle.
     var activity: ((URL) -> SessionActivity)?
@@ -125,6 +135,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     func show(session: String) {
         open { $0.reveal(session) }
     }
+
+    /// The library window is on screen.
+    var isShowing: Bool { window?.isVisible == true }
 
     /// Open the window, or with `settings` the Settings window at `tab`.
     func show(settings: Bool = false, tab: SettingsSheet.Tab = .general) {
@@ -258,8 +271,13 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
     private func fileMenu() -> NSMenu {
         let menu = NSMenu(title: "File")
         menu.delegate = lineKeys
+        importItem.target = self
+        importItem.isHidden = onImport == nil
+        menu.addItem(importItem)
+        menu.addItem(.separator())
         menu.addItem(item("Rename…", #selector(renameSession)))
         menu.addItem(item("Copy Transcript", #selector(copyTranscript), "c", [.command, .option]))
+        menu.addItem(item("Export Transcript…", #selector(exportTranscripts), "E"))
         menu.addItem(item("Show in Finder", #selector(showInFinder), "R"))
         menu.addItem(.separator())
         // Retitled from what the pane would do now (`PaneCommand`).
@@ -439,6 +457,31 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Choose audio or video files to make sessions of.
+    @objc private func importMedia() {
+        guard let onImport else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Import Audio or Video"
+        panel.message = "Each file becomes a session: transcribed on this Mac, speakers told apart. The files stay where they are."
+        panel.prompt = "Import"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.audio, .movie]
+        let done: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, !panel.urls.isEmpty else { return }
+            onImport(panel.urls)
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: done) } else { done(panel.runModal()) }
+    }
+
+    /// The selected sessions' transcripts as files (`ExportPanel`).
+    @objc private func exportTranscripts() {
+        ExportPanel.run(for: model.selectedSessions, over: window) { [weak self] title, message in
+            self?.model.failure = .init(title: title, message: message)
+        }
+    }
+
     @objc private func showInFinder() {
         let dirs = model.selectedSessions.map(\.dir)
         if !dirs.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(dirs) }
@@ -504,6 +547,11 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
             item.state = model.pane == pane ? .on : .off
             return session != nil
         case #selector(copyTranscript): return session.map { $0.hasTranscript && !$0.nothingSaid } ?? false
+        case #selector(exportTranscripts):
+            let count = inLibrary ? model.selectedSessions.filter { $0.hasTranscript && !$0.nothingSaid }.count : 0
+            item.title = count > 1 ? "Export \(count) Transcripts…" : "Export Transcript…"
+            return count > 0
+        case #selector(importMedia): return onImport != nil
         case #selector(showInFinder): return inLibrary && !model.selectedSessions.isEmpty
         case #selector(moveToTrash): return inLibrary && !model.selectedSessions.isEmpty
         case #selector(editParagraph):
@@ -1150,6 +1198,8 @@ struct SessionsView: View {
     @Bindable var model: SessionsModel
 
     @State private var searching = false
+    /// Audio or video is being dragged over the window.
+    @State private var dropping = false
     /// The window's width, which sets the reading surface's padding and the
     /// title size (`ReadingLayout`).
     @State private var width: CGFloat = 1000
@@ -1239,6 +1289,18 @@ struct SessionsView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
+        // Audio or video dropped anywhere on the window becomes sessions
+        // (`SessionImporter`); only where the app can import.
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let onImport = SessionsWindowController.shared.onImport else { return false }
+            let files = urls.filter { $0.isFileURL && MediaImport.accepts($0) }
+            guard !files.isEmpty else { return false }
+            onImport(files)
+            return true
+        } isTargeted: { dropping = $0 && SessionsWindowController.shared.onImport != nil }
+        .overlay {
+            if dropping { ImportDropHint() }
+        }
         // One brand accent for controls, not a preference. It deliberately
         // does not reach the sidebar's selection: macOS draws that from the
         // accent colour in System Settings and ignores .tint, and a row that

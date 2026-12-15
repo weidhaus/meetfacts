@@ -129,7 +129,7 @@ final class MenuBarController: NSObject {
     private let voiceNotesMenu = NSMenu()
     private let voiceNotesFolderLabel = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let voiceNotesToggle = NSMenuItem(
-        title: "Transcribe Dropped Audio", action: #selector(MenuBarController.voiceNotesToggled), keyEquivalent: "")
+        title: "Watch Inbox Folder", action: #selector(MenuBarController.voiceNotesToggled), keyEquivalent: "")
     private let voiceNotesMarkdown = NSMenuItem(
         title: "Write Markdown with a Date Header", action: #selector(MenuBarController.voiceNotesMarkdownToggled),
         keyEquivalent: "")
@@ -139,6 +139,10 @@ final class MenuBarController: NSObject {
         title: "Change Folder…", action: #selector(MenuBarController.changeVoiceNotesFolder), keyEquivalent: "")
     /// Voice notes were switched on or off, or their folder moved.
     var onVoiceNotesChanged: (() -> Void)?
+    /// Transcribe File…: choose audio or video to make sessions of.
+    var onTranscribeFile: (() -> Void)?
+    private let transcribeFileItem = NSMenuItem(
+        title: "Transcribe File…", action: #selector(MenuBarController.transcribeFileClicked), keyEquivalent: "")
     /// A microphone was chosen in the menu — applied to a recording in progress too.
     var onMicPicked: (() -> Void)?
 
@@ -272,6 +276,7 @@ final class MenuBarController: NSObject {
             keyEquivalent: "o"
         )
         menu.addItem(sessions)
+        menu.addItem(transcribeFileItem)
 
         // Still here rather than only in Settings: an available update is
         // news, and news belongs where it will be seen.
@@ -307,7 +312,7 @@ final class MenuBarController: NSObject {
 
         for item in [
             stateLabel, toggleItem, pauseItem, calendarItem, notificationsItem, retryItem, keepRecordingItem, updateItem, sessions, settings,
-            quit, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove, licenceHint, setupItem,
+            quit, transcribeFileItem, voiceNotesToggle, voiceNotesMarkdown, voiceNotesShow, voiceNotesMove, licenceHint, setupItem,
             failedUpdateItem,
         ] {
             item.target = self
@@ -323,14 +328,16 @@ final class MenuBarController: NSObject {
         showState()
     }
 
-    /// Copy audio dropped on the icon into the voice-note Inbox
+    /// Make sessions of audio and video dropped on the icon
     /// (VoiceNoteDrop.swift); nil stops taking drops.
-    func acceptVoiceNoteDrops(into folders: VoiceNoteFolders?) {
+    func acceptDrops(into importer: SessionImporter?) {
         dropTarget?.detach()
         dropTarget = nil
-        guard let folders, let button = statusItem?.button else { return }
-        dropTarget = VoiceNoteDropTarget(button: button, folders: folders)
+        guard let importer, let button = statusItem?.button else { return }
+        dropTarget = VoiceNoteDropTarget(button: button, importer: importer)
     }
+
+    @objc private func transcribeFileClicked() { onTranscribeFile?() }
 
     /// Read back from the config each time the menu opens, so a change made
     /// with `meetfacts config` shows too.

@@ -707,7 +707,8 @@ actor TranscriptionCoordinator {
         let meta = try SessionMeta.read(from: dir)
         let engine = try await preparedEngine()
         let labeler = await diarize(dir, meta)
-        let merged = try await Self.segments(of: meta, in: dir, engine: engine, labeler: labeler)
+        var timings: [WordTimings.Entry] = []
+        let merged = try await Self.segments(of: meta, in: dir, engine: engine, labeler: labeler, words: &timings)
         let transcript = Transcript(
             engine: engine.name,
             model: engine.model,
@@ -719,6 +720,13 @@ actor TranscriptionCoordinator {
         // doesn't is kept beside it, never written over.
         let existing = dir.appendingPathComponent("transcript.json")
         if FileManager.default.fileExists(atPath: existing.path) { try SetAside.keep(existing, "corrupt") }
+        // Before the transcript, which marks the session done: timings that
+        // fail to write cost the exports their exact cues, never the transcript.
+        do {
+            try WordTimings(entries: timings).write(to: dir)
+        } catch {
+            log(dir, "word timings not written (exports will estimate cue times): \(error)")
+        }
         try transcript.write(to: dir)
         log(dir, "done — \(merged.count) segments")
         return merged.count
@@ -833,6 +841,16 @@ actor TranscriptionCoordinator {
     static func segments(
         of meta: SessionMeta, in dir: URL, engine: TranscriptionEngine, labeler: SpeakerLabeler?
     ) async throws -> [Transcript.Segment] {
+        var words: [WordTimings.Entry] = []
+        return try await segments(of: meta, in: dir, engine: engine, labeler: labeler, words: &words)
+    }
+
+    /// The same, and each segment's word timings on the transcript's clock
+    /// into `words` (`WordTimings`), for the engines that give them.
+    static func segments(
+        of meta: SessionMeta, in dir: URL, engine: TranscriptionEngine, labeler: SpeakerLabeler?,
+        words: inout [WordTimings.Entry]
+    ) async throws -> [Transcript.Segment] {
         var merged: [Transcript.Segment] = []
         var transcribed = 0, failed = 0, unreadable = 0
         for track in meta.tracks {
@@ -868,6 +886,12 @@ actor TranscriptionCoordinator {
             }
             transcribed += 1
             let offset = TimeInterval(track.offsetMs) / 1000
+            func ms(_ seconds: TimeInterval) -> Int { Int((seconds + offset) * 1000) }
+            for seg in segments where !seg.words.isEmpty {
+                words.append(WordTimings.Entry(
+                    startMs: ms(seg.start), endMs: ms(seg.end),
+                    words: seg.words.map { WordTimings.Word(text: $0.text, startMs: ms($0.start), endMs: ms($0.end)) }))
+            }
             merged += segments.map { seg in
                 let speaker: String
                 if track.speaker == "them", let labeler {

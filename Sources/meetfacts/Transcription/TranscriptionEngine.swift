@@ -6,6 +6,16 @@ struct TranscriptSegment: Sendable, Equatable {
     let start: TimeInterval
     let end: TimeInterval
     let text: String
+    /// Each word's own timing, when the engine gives one (parakeet does,
+    /// oMLX does not). Subtitles are cut on these (`WordTimings`), so a cue
+    /// starts when its first word is said rather than at a guessed point.
+    var words: [Word] = []
+
+    struct Word: Sendable, Equatable {
+        let text: String
+        let start: TimeInterval
+        let end: TimeInterval
+    }
 }
 
 /// A speech-to-text engine meetfacts can run locally. Engines are prepared lazily

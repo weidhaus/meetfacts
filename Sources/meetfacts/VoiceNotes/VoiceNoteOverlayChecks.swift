@@ -18,7 +18,7 @@ enum VoiceNoteOverlayChecks {
         let rendered: [(name: String, width: Int?, png: Data?)] = MainActor.assumeIsolated {
             let one = VoiceNoteDropSummary(audio: ["WhatsApp Audio 2026-10-26 at 13.16.42.opus"], seconds: 192)
             let several = VoiceNoteDropSummary(
-                audio: ["Anruf Mama.m4a", "PTT-20261026-WA0003.opus"], skipped: 1, seconds: 431)
+                audio: ["Interview Lisa.m4a", "Screen Recording 2026-12-15 at 10.02.11.mov"], skipped: 1, seconds: 431)
             let refused = VoiceNoteDropSummary(skipped: 1)
             let added = VoiceNoteDropSummary.added(1)
             let cards: [(String, VoiceNoteDropOverlayModel.Mode, String, [String])] = [
