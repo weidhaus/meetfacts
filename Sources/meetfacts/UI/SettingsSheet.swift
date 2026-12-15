@@ -1005,7 +1005,7 @@ private struct SummarySettings: View {
                             }
                         }
                     ) {
-                        Text("The model’s default, " + SummarySettingsNotes.spokenLength(OMLXEngine.defaultContextChars)).tag(0)
+                        Text("Default, " + SummarySettingsNotes.spokenLength(OMLXEngine.defaultContextChars)).tag(0)
                         ForEach([18_000, 40_000, 80_000, 200_000], id: \.self) { size in
                             Text(SummarySettingsNotes.spokenLength(size).prefix(1).uppercased() + SummarySettingsNotes.spokenLength(size).dropFirst())
                                 .tag(size)
