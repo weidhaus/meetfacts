@@ -11,6 +11,16 @@ import SwiftUI
 /// mid-call. A dropdown that long is slow to read while a meeting is
 /// starting, which is the one moment it has to be fast. So the menu keeps
 /// recording and devices, and everything you set once lives here.
+/// The visible height of the screen the Settings window is on. Not
+/// `NSScreen.main`, the screen with the keyboard focus: with two displays
+/// that capped a pane by the other one, and a window on a laptop under a
+/// tall display ran off its screen.
+@MainActor
+@Observable
+final class SettingsScreen {
+    var height: CGFloat?
+}
+
 struct SettingsSheet: View {
     enum Tab: String, CaseIterable, Identifiable {
         case general = "General"
@@ -35,6 +45,9 @@ struct SettingsSheet: View {
     }
 
     let tab: Tab
+    /// The visible height of the screen the window is on, which caps the
+    /// pane's (`SettingsWindowController`).
+    let screen: SettingsScreen
     @Environment(SessionsModel.self) private var model
     /// The pane's own height, measured: the window is as tall as the pane
     /// in front (`SettingsTabs.fit`), rather than every pane being as tall
@@ -48,7 +61,10 @@ struct SettingsSheet: View {
                 .padding(Studio.Space.xl)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .frame(width: Self.width, height: Self.height(for: contentHeight))
+        // A pane cut off by the screen shows its scroller as it opens, so
+        // what is below the edge is seen to be there.
+        .scrollIndicatorsFlash(onAppear: true)
+        .frame(width: Self.width, height: Self.height(for: contentHeight, screen: screen.height))
         .background(Studio.surface)
         // Its own window, so nothing is inherited from the library: the
         // accent, the theme and light or dark are all set here.
@@ -59,10 +75,11 @@ struct SettingsSheet: View {
 
     static let width: CGFloat = 600
 
-    /// The pane's height, up to what fits on the screen under the window's
-    /// title and toolbar; a taller pane scrolls. Not measured yet, the old
-    /// fixed height, so the window never opens as a sliver.
-    static func height(for content: CGFloat, screen: CGFloat? = NSScreen.main?.visibleFrame.height) -> CGFloat {
+    /// The pane's height, up to what fits on the window's screen (`screen`,
+    /// its visible height) under the title and toolbar; a taller pane
+    /// scrolls. Not measured yet, the old fixed height, so the window never
+    /// opens as a sliver.
+    static func height(for content: CGFloat, screen: CGFloat?) -> CGFloat {
         guard content > 0 else { return 560 }
         return min(content, max(400, (screen ?? 900) - 140)).rounded(.up)
     }
