@@ -25,7 +25,8 @@ struct WindowSnapshot: ParsableCommand {
     @MainActor
     private func runMain() {
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(.regular)
+        app.activate(ignoringOtherApps: true)
         let dir = URL(fileURLWithPath: out)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-snap-\(UUID().uuidString)")
@@ -91,20 +92,25 @@ struct WindowSnapshot: ParsableCommand {
             shoot(window, dir.appendingPathComponent("settings-general-narrow-\(look).png"))
             window.setContentSize(SettingsWindowController.defaultSize)
             // The Export editor, in the page.
-            let editor = ExportEditor(draft: slack, isNew: false, save: { _ in }, delete: { _ in }, cancel: {})
-            let host = NSHostingController(rootView: SettingsSheet(tab: .export, page: AnyView(editor)).environment(model))
-            host.sizingOptions = []
-            controller.tabs?.tabViewItems.first { $0.identifier as? String == "Export" }?.viewController = host
-            let exportWindow = controller.prepare(.export)
+            let editing = SettingsWindowController(model: model, frameName: nil, panes: { tab in
+                let page: AnyView? = tab == .export
+                    ? AnyView(ExportEditor(draft: slack, isNew: false, save: { _ in }, delete: { _ in }, cancel: {}))
+                    : nil
+                let host = NSHostingController(rootView: SettingsSheet(tab: tab, page: page).environment(model))
+                host.sizingOptions = []
+                return host
+            }, onClose: { _ in })
+            let exportWindow = editing.prepare(.export)
             shoot(exportWindow, dir.appendingPathComponent("settings-export-editor-\(look).png"))
             exportWindow.close()
+            controller.window?.close()
 
             // The library and its toolbar, wide and narrow.
             let library = SessionsWindowController.shared
             library.model.appearance = dark ? .dark : .light
             library.show()
             RunLoop.main.run(until: Date().addingTimeInterval(1.5))
-            if let window = NSApp.windows.first(where: { $0.title == "Meetfacts" && $0.isVisible }) {
+            if let window = NSApp.windows.first(where: { $0 is SessionsWindow }) {
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 window.setContentSize(NSSize(width: 1100, height: 680))
                 shoot(window, dir.appendingPathComponent("library-\(look).png"))
@@ -116,17 +122,25 @@ struct WindowSnapshot: ParsableCommand {
         _ = app
     }
 
-    /// The window drawn to a PNG through its view.
+    /// The window, key and active so its controls draw as they do in use,
+    /// drawn to a PNG at 2x whatever the display's scale; and through the
+    /// window server as well.
     @MainActor
     private func shoot(_ window: NSWindow, _ path: URL) {
         window.setFrameOrigin(NSPoint(x: 40, y: 40))
-        window.orderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
         RunLoop.main.run(until: Date().addingTimeInterval(1.5))
-        if let frame = window.contentView?.superview, let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
+        if let frame = window.contentView?.superview,
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(frame.bounds.width * 2), pixelsHigh: Int(frame.bounds.height * 2),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        {
+            rep.size = frame.bounds.size
             frame.cacheDisplay(in: frame.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: path)
         }
-        // And through the window server, which draws the toolbar's material.
         let shot = Process()
         shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", path.deletingPathExtension().path + "-ws.png"]

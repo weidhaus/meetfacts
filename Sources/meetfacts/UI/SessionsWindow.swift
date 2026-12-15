@@ -174,6 +174,9 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         // The sidebar runs under the title bar, as it does in Mail and Notes.
         window.titlebarAppearsTransparent = false
         window.titleVisibility = .visible
+        // The page's own colour under the toolbar, not the system's white:
+        // a pure white band sat above the off-white page.
+        window.backgroundColor = Studio.Tokens.surface.nsColor
         window.contentView = NSHostingView(rootView: SessionsView(model: model))
         window.setFrameAutosaveName("meetfacts.sessions")
         window.isReleasedWhenClosed = false

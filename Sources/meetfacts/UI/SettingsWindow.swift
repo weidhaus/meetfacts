@@ -111,6 +111,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // its own title, as System Settings does.
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.backgroundColor = Studio.Tokens.surface.nsColor
         window.minSize = Self.minimumSize
         window.isReleasedWhenClosed = false
         window.delegate = self
