@@ -43,9 +43,9 @@ struct VoiceNoteDropSummary: Equatable, Sendable {
     static func added(_ count: Int) -> (title: String, details: [String]) {
         count == 1
             ? ("Added to Meetfacts",
-               ["Your original stays where it was", "A notification says when the transcript is ready"])
+               ["Your original stays where it was", "You’ll be notified when it’s ready"])
             : ("\(count) added to Meetfacts",
-               ["Your originals stay where they were", "A notification says when each transcript is ready"])
+               ["Your originals stay where they were", "You’ll be notified as each is ready"])
     }
 
     /// `42 s`, `3 min 12 s`, `1 h 4 min`.

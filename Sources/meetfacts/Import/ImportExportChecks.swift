@@ -331,7 +331,8 @@ enum ImportExportPreviews {
 
     @MainActor
     static func snapshot<V: View>(_ view: V, _ appearance: NSAppearance.Name) -> Data? {
-        let host = NSHostingView(rootView: view)
+        // cacheDisplay leaves the window's background out, so paint one.
+        let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
         host.appearance = NSAppearance(named: appearance)
         let size = host.fittingSize
         let window = NSWindow(
