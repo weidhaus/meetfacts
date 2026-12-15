@@ -47,8 +47,8 @@ extension SelfTest {
             status: 200, body: #"{"text":"  Good morning everyone ","duration":4.19,"segments":null}"#))
         let wav = Data("RIFFfake-wav-bytes".utf8)
         c.expect(try? runBlocking { try await speech.transcribe(wav, model: "parakeet-tdt-0.6b-v3") },
-                 "Good morning everyone",
-                 "the words come back trimmed")
+                 OMLXSpeech.Reply(text: "Good morning everyone", segments: []),
+                 "the words come back trimmed, and no segments is no timings")
         if let request = server.taken().last {
             c.expect(request.path, "/v1/audio/transcriptions", "the recording goes to the transcriptions endpoint")
             c.expect(request.body.contains("name=\"model\"\r\n\r\nparakeet-tdt-0.6b-v3"), true,
@@ -133,8 +133,16 @@ extension SelfTest {
         server.plan(LoopbackHTTP.Reply(status: 200, body: #"{"text":"hello there","duration":1.0}"#))
         let segments = try runBlocking { try await engine.transcribe(track) }
         c.expect(segments.map(\.text), ["hello there"], "the words become the track's text")
-        c.expect(segments.first.map { $0.start == 0 && $0.end > 0.9 && $0.end < 1.2 }, true,
-                 "one segment spans the whole track — the endpoint sends no timings")
+        c.expect(segments.first.map { $0.start == 0 && $0.end > 0.9 && $0.end < 1.2 && !$0.timed }, true,
+                 "an oMLX that sends no segments gives one untimed segment spanning the whole track")
+
+        // A timed reply, the shape oMLX passes on from Parakeet: the engine
+        // hands the timed spans over, not the one block.
+        server.plan(LoopbackHTTP.Reply(status: 200, body: Self.parakeetReply))
+        let timed = try runBlocking { try await engine.transcribe(track) }
+        c.expect(timed.map(\.text), ["Hello there.", "Second voice here."],
+                 "a timed reply becomes its sentences, not one block")
+        c.expect(timed.allSatisfy(\.timed), true, "and they are timed, so voices can be placed in them")
 
         // The conversion carries the audio itself: the fixture is a tone, and
         // the bytes out are not silence. The words-only checks above cannot
@@ -160,6 +168,76 @@ extension SelfTest {
         let silent = try runBlocking { try await engine.transcribe(track) }
         c.expect(silent.map(\.text), [], "a track that held no speech is empty, not a failure")
         try? FileManager.default.removeItem(at: track)
+    }
+
+    /// What oMLX answers for parakeet-tdt-0.6b-v3: mlx-audio's sentences
+    /// handed on as `segments`, each with its word-piece `tokens` (a piece
+    /// that starts with a space starts a word). Extra keys ride along.
+    static let parakeetReply = #"""
+    {"text":"Hello there. Second voice here.","language":null,"duration":5.0,"segments":[
+      {"text":"Hello there.","start":0.24,"end":1.2,"duration":0.96,"tokens":[
+        {"id":1,"text":" Hel","start":0.24,"duration":0.16,"end":0.4},
+        {"id":2,"text":"lo","start":0.4,"duration":0.16,"end":0.56},
+        {"id":3,"text":" there","start":0.64,"duration":0.4,"end":1.04},
+        {"id":4,"text":".","start":1.04,"duration":0.16,"end":1.2}]},
+      {"text":" Second voice here.","start":3.2,"end":4.4,"duration":1.2,"tokens":[
+        {"id":5,"text":" Second","start":3.2,"duration":0.4,"end":3.6},
+        {"id":6,"text":" voice","start":3.6,"duration":0.32,"end":3.92},
+        {"id":7,"text":" here","start":3.92,"duration":0.32,"end":4.24},
+        {"id":8,"text":".","start":4.24,"duration":0.16,"end":4.4}]}
+    ]}
+    """#
+
+    /// The timings in a transcriptions reply, for each shape a model sends.
+    func omlxTimings(_ c: Checks) throws {
+        print("\nOMLXSpeech.segments — timings oMLX passes on")
+        func parse(_ json: String) -> [TranscriptSegment] {
+            let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+            return OMLXSpeech.segments(in: object)
+        }
+
+        let parakeet = parse(Self.parakeetReply)
+        c.expect(parakeet.map(\.text), ["Hello there.", "Second voice here."],
+                 "Parakeet: word pieces are joined into words, sentences kept")
+        c.expect(parakeet.first?.words.map(\.text), ["Hello", "there."],
+                 "Parakeet: a piece without a leading space continues the word, punctuation included")
+        c.expect(parakeet.first.map { ($0.start, $0.end) == (0.24, 1.2) }, true,
+                 "Parakeet: a segment runs from its first word's start to its last word's end")
+        c.expect(parakeet.first?.words.first.map { ($0.start, $0.end) == (0.24, 0.56) }, true,
+                 "Parakeet: a word runs from its first piece's start to its last piece's end")
+        c.expect(parakeet.last?.start, 3.2, "Parakeet: the second sentence keeps its own time")
+
+        // Whisper asked for word timestamps: `words` beside id-only tokens.
+        let whisper = parse(#"""
+        {"text":"one two three","segments":[{"id":0,"start":0.0,"end":2.0,"text":" one two three","tokens":[50364,472,732],
+          "words":[{"word":" one","start":0.0,"end":0.5,"probability":0.9},{"word":" two","start":0.6,"end":1.0,"probability":0.9},
+                   {"word":" three","start":1.1,"end":2.0,"probability":0.9}]}]}
+        """#)
+        c.expect(whisper.first?.words.map(\.text), ["one", "two", "three"], "Whisper: `words` are the words")
+        c.expect(whisper.map(\.text), ["one two three"], "Whisper: the text is the words, spaced as Parakeet's are")
+
+        // Whisper plain: spans only, and the bare token ids are not words.
+        let spans = parse(#"""
+        {"text":"first part. second part.","segments":[{"id":0,"start":0.0,"end":4.5,"text":" first part.","tokens":[1,2]},
+          {"id":1,"start":4.5,"end":9.0,"text":" second part.","tokens":[3,4]}]}
+        """#)
+        c.expect(spans.map(\.text), ["first part.", "second part."], "spans without words keep oMLX's text")
+        c.expect(spans.map(\.start), [0.0, 4.5], "and their times")
+        c.expect(spans.allSatisfy { $0.words.isEmpty && $0.timed }, true, "timed, with no invented word timings")
+
+        // What does not read as time is no timing at all, never a guess.
+        c.expect(parse(#"{"text":"x","segments":null}"#), [], "segments: null is no timings")
+        c.expect(parse(#"{"text":"x","segments":[{"text":"x","start":"0","end":1}]}"#), [],
+                 "a start that is not a number is no timings")
+        c.expect(parse(#"{"text":"x","segments":[{"text":"x","start":3,"end":1}]}"#), [],
+                 "an end before its start is no timings")
+        c.expect(parse(#"{"text":"x","segments":[{"text":"x","start":true,"end":1}]}"#), [],
+                 "a boolean is not a time")
+        let brokenToken = parse(#"""
+        {"text":"a b","segments":[{"text":"a b","start":0,"end":1,"tokens":[{"text":" a","start":0,"end":0.4},{"text":" b","start":"x","end":1}]}]}
+        """#)
+        c.expect(brokenToken.map(\.text), ["a b"], "a token that does not read drops the words, not the span")
+        c.expect(brokenToken.first?.words, [], "and no word timings are made up for it")
     }
 
     /// A one-second 48 kHz stereo WAV, hand-built the way the other audio

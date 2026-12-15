@@ -144,6 +144,7 @@ struct SelfTest: ParsableCommand {
             ("audioCleanup", audioCleanup),
             ("siblingHost", siblingHost),
             ("omlxSpeech", omlxSpeech),
+            ("omlxTimings", omlxTimings),
             ("localModels", LocalModelChecks.store),
             ("localModelGuide", LocalModelChecks.guide),
             ("localModelDownload", LocalModelChecks.download),

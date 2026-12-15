@@ -296,7 +296,7 @@ struct ModelsPane: View {
                         .pickerStyle(.radioGroup)
                         .labelsHidden()
                     }
-                    note("An oMLX transcript is one block of text per track: no timestamps, and the voices are not told apart. Recordings go to the oMLX server connected under Settings › Summaries.")
+                    note("Recordings go to the oMLX server connected under Settings › Summaries. Timestamps and speakers work as with Parakeet; telling the voices apart still runs on this Mac, with the speaker models under Speakers.")
                 }
                 Rule()
                 row(.parakeetV3)

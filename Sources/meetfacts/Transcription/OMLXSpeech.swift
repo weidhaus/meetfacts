@@ -67,10 +67,19 @@ struct OMLXSpeech {
         _ = try? await OMLXEngine.session.data(for: request, delegate: OMLXEngine.refusal)
     }
 
-    /// Send one track's audio and get the words back. The endpoint answers with
-    /// the text, a duration and no timings — one block for the whole file,
-    /// which is what the engine turns into the track's single segment.
-    func transcribe(_ wav: Data, model: String) async throws -> String {
+    /// What oMLX said about one track: all of its words, and when they were
+    /// said, as far as the model told it.
+    struct Reply: Equatable {
+        let text: String
+        /// Timed spans, on the track's own clock. Empty when oMLX sent none
+        /// (an oMLX from before it passed the model's segments on).
+        let segments: [TranscriptSegment]
+    }
+
+    /// Send one track's audio and get the words back, with the timings oMLX
+    /// passes on from the model: `segments`, each with a start and an end,
+    /// and for Parakeet the timed tokens the words are rebuilt from.
+    func transcribe(_ wav: Data, model: String) async throws -> Reply {
         guard mayTransmit() else { throw Trouble.insecureTransport(host.absoluteString) }
         let boundary = "meetfacts-\(UUID().uuidString)"
         var request = URLRequest(url: host.appending(path: "/v1/audio/transcriptions"))
@@ -89,10 +98,12 @@ struct OMLXSpeech {
         switch OMLXEngine.Answer.of(http?.statusCode ?? 0, location: http?.value(forHTTPHeaderField: "Location")) {
         case .ok:
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            guard let words = object?["text"] as? String else {
+            guard let object, let words = object["text"] as? String else {
                 throw Trouble.badReply("oMLX's reply had no text")
             }
-            return words.trimmingCharacters(in: .whitespacesAndNewlines)
+            return Reply(
+                text: words.trimmingCharacters(in: .whitespacesAndNewlines),
+                segments: Self.segments(in: object))
         case .needsKey:
             throw Trouble.needsKey
         case .redirected(let elsewhere):
@@ -104,6 +115,83 @@ struct OMLXSpeech {
             let detail = (object?["error"] as? [String: Any])?["message"] as? String
             throw Trouble.badReply(detail ?? "oMLX returned \(code)")
         }
+    }
+
+    // MARK: - Timings
+
+    /// The timed spans of a transcriptions reply, regrouped the way the local
+    /// Parakeet groups its own. oMLX hands on what mlx-audio returns, whose
+    /// shape is the model's: Parakeet sends sentences with timed `tokens`
+    /// (word pieces, a new word where a piece starts with a space), Whisper
+    /// sends segments with `words` when asked and plain spans otherwise.
+    /// Words where there are any, spans where there are only spans, nothing
+    /// where a span does not read as time — never a guessed timing.
+    static func segments(in reply: [String: Any]) -> [TranscriptSegment] {
+        guard let raw = reply["segments"] as? [[String: Any]] else { return [] }
+        var spans: [TranscriptSegment] = []
+        var words: [TranscriptSegment.Word] = []
+        var allWorded = true
+        for segment in raw {
+            guard let start = seconds(segment["start"]), let end = seconds(segment["end"]), start <= end
+            else { return [] }
+            let found = Self.words(of: segment)
+            if found.isEmpty { allWorded = false }
+            words += found
+            let text = (segment["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { spans.append(TranscriptSegment(start: start, end: end, text: text)) }
+        }
+        if allWorded, !words.isEmpty {
+            return TranscriptSegment.grouped(words.sorted { $0.start < $1.start })
+        }
+        return spans
+    }
+
+    /// One segment's words: its `words` (Whisper's `{word, start, end}`),
+    /// else its `tokens` (Parakeet's `{text, start, end}` word pieces) joined
+    /// into words. Empty when either is missing or a timing does not read.
+    private static func words(of segment: [String: Any]) -> [TranscriptSegment.Word] {
+        if let listed = segment["words"] as? [[String: Any]] {
+            var out: [TranscriptSegment.Word] = []
+            for word in listed {
+                guard let text = (word["word"] ?? word["text"]) as? String,
+                    let start = seconds(word["start"]), let end = seconds(word["end"]), start <= end
+                else { return [] }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { out.append(.init(text: trimmed, start: start, end: end)) }
+            }
+            return out
+        }
+        // Whisper's own `tokens` are bare ids: not dictionaries, not words.
+        guard let tokens = segment["tokens"] as? [[String: Any]] else { return [] }
+        var out: [TranscriptSegment.Word] = []
+        var text = ""
+        var start = 0.0
+        var end = 0.0
+        func close() {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { out.append(.init(text: trimmed, start: start, end: end)) }
+            text = ""
+        }
+        for token in tokens {
+            guard let piece = token["text"] as? String, let s = seconds(token["start"]),
+                let e = seconds(token["end"]), s <= e
+            else { return [] }
+            if piece.first?.isWhitespace == true || text.isEmpty {
+                close()
+                start = s
+            }
+            text += piece
+            end = e
+        }
+        close()
+        return out
+    }
+
+    /// A time in seconds as JSON gives it: a finite, non-negative number.
+    private static func seconds(_ value: Any?) -> TimeInterval? {
+        guard let number = value as? NSNumber, !(number is Bool) else { return nil }
+        let v = number.doubleValue
+        return v.isFinite && v >= 0 ? v : nil
     }
 
     // MARK: - HTTP
@@ -191,9 +279,9 @@ struct OMLXSpeech {
 
     /// Any file Meetfacts holds — a session's CAF tracks, a voice note — as the
     /// 16 kHz mono WAV the transcriptions endpoint expects, with the audio's
-    /// length in seconds. The endpoint answers with text and no timings, so the
-    /// one segment a track becomes spans the whole of it, and this is the
-    /// length that segment gets.
+    /// length in seconds. When the endpoint answers with no timings, the one
+    /// segment a track becomes spans the whole of it, and this is the length
+    /// that segment gets.
     static func wav(from url: URL) throws -> (Data, TimeInterval) {
         // Float32 out, scaled to Int16 by hand: the converter's own Int16 path
         // came back as garbage on macOS 27, while float out is the path the
@@ -277,12 +365,12 @@ struct OMLXSpeech {
     }
 }
 
-/// Transcription through the oMLX server: one plain block of text per track,
-/// spanning the whole of it. oMLX's transcriptions endpoint answers with the
-/// words and no timings — not even as `verbose_json` — so a track transcribed
-/// this way is a single segment and the speaker labeler has nothing to place a
-/// voice in; the coordinator skips it. Nothing is held locally: `prepare()`
-/// warms the server's model, `release()` has nothing to let go of.
+/// Transcription through the oMLX server, timed as the model times it: oMLX
+/// passes the model's segments on, so a track comes back in timed spans the
+/// speaker labeler places voices in, as it does for the local Parakeet. An
+/// oMLX that sends no segments gives one untimed block for the whole track,
+/// which no voice is placed in. Nothing is held locally: `prepare()` warms the
+/// server's model, `release()` has nothing to let go of.
 actor OMLXSpeechEngine: TranscriptionEngine {
     nonisolated let name = "omlx"
 
@@ -308,9 +396,10 @@ actor OMLXSpeechEngine: TranscriptionEngine {
 
     func transcribe(_ audio: URL) async throws -> [TranscriptSegment] {
         let (wav, seconds) = try OMLXSpeech.wav(from: audio)
-        let text = try await speech.transcribe(wav, model: resolved)
-        guard !text.isEmpty else { return [] }   // a track that held no speech
-        return [TranscriptSegment(start: 0, end: seconds, text: text)]
+        let reply = try await speech.transcribe(wav, model: resolved)
+        guard !reply.text.isEmpty else { return [] }   // a track that held no speech
+        if !reply.segments.isEmpty { return reply.segments }
+        return [TranscriptSegment(start: 0, end: seconds, text: reply.text, timed: false)]
     }
 
     func release() async {}
