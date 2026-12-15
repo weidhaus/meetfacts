@@ -80,26 +80,3 @@ jobs:
           fi
           echo "bundle refused as expected (exit 1)"
 
-      # TEMPORARY (live transcript PR): previews and a cost measurement. Removed before merge.
-      - name: live transcript previews and cost
-        if: always()
-        run: |
-          set -u
-          swift build -c release --arch arm64
-          BIN="$(swift build -c release --arch arm64 --show-bin-path)/meetfacts"
-          MEETFACTS_PREVIEW_DIR="$PWD/live-previews" "$BIN" selftest --only liveTranscript
-          python3 - > /tmp/bench.txt <<'PY'
-          lines = ["Thanks everyone for joining. Today we want to go through the plan for the pilot in March.",
-                   "The first site is Hamburg, and we expect about forty people to use it in the first week.",
-                   "If that goes well we add Berlin and Munich in April, and we review the numbers in May.",
-                   "The budget stays the same as last quarter, and Anna owns the rollout checklist."]
-          print(" ".join(lines * 3))
-          PY
-          say -o /tmp/bench.aiff -f /tmp/bench.txt
-          afinfo /tmp/bench.aiff | grep -i duration || true
-          "$BIN" live-bench /tmp/bench.aiff --seconds 60 2>&1 | tail -40
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: live-previews
-          path: live-previews
