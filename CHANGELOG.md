@@ -1,13 +1,22 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 — 2026-12-15
 
 ### Added
 
+- A live transcript while recording: the recording's page shows what you and the other side are saying, a few seconds behind, in Settings › Meetings › While recording (on by default). On-device only; with oMLX transcription nothing is sent live. The final transcript is still made from the whole recording when it stops.
+- Drop an audio or video file on Meetfacts to transcribe it, with speakers told apart. It becomes a session in the library like a recorded meeting. Also Transcribe File… in the menu bar, File › Import Audio or Video… (⌘O), Finder's Open With, and `meetfacts transcribe FILE --format txt|md|srt|vtt|json`.
+- Export transcripts as text, Markdown, SRT, WebVTT or JSON, cut on real word timings: File › Export Transcript… (⇧⌘E).
+- Export: send finished meetings to a folder or Obsidian vault (free), Slack, Notion or a signed webhook (Pro), each with its own rules and choice of fields.
 - Ask Claude, Claude Code, Cursor, Codex, ChatGPT or LM Studio about your meetings: Meetfacts is now an MCP server (`meetfacts mcp`). Switch an app on in the new Settings › Agents. Tools search what was said and answer with the matching passages, read summaries and transcripts by time range, list action items across meetings and the people you meet; four ready-made prompts brief you before a conversation, list what you promised, trace decisions and digest the week. Free.
 - Settings › Agents decides what agents may read: transcripts or only summaries, all meetings or only recent ones, and whether they may tick off action items and rename meetings (off by default). Hide from AI Agents in the library's menu keeps one recording away from all of them.
 - Summary templates: a summary now takes the shape of the meeting. Twelve built-ins (General, One-on-One, Standup, Project Status, Sales Call, Customer Interview, Job Interview, Kickoff, Brainstorm, Retrospective, Formal Minutes, Lecture or Talk), picked from words in the meeting’s title or chosen per meeting; “Use for every …” remembers a recurring meeting. The summary says which template it used and why. Edit any template, or make your own, in Settings › Summaries: sections, what goes in each, order, instructions and title words. Templates are files you can share. `meetfacts summarize --templates` / `--template <id>`.
 - Notes during a meeting: Take Notes… in the menu bar (⌘N) opens a small panel over the call. Each note is saved as you press Return, with the moment you started typing it. Start a note with `!` to keep it in the summary, `?` for a question the summary answers (or says it wasn’t), `[]` for your own to-do. The summary reads your notes against what was being said at the time, and shows them under Your Notes.
+
+### Changed
+
+- The voice-note Inbox toggle is now Watch Inbox Folder; dropping on the menu-bar icon always imports the file as a session.
+- Settings fits the screen its window is on, and shows when a pane scrolls.
 
 ## 1.2.27 — 2026-12-10
 
