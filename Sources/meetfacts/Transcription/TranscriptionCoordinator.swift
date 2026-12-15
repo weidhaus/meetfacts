@@ -778,12 +778,7 @@ actor TranscriptionCoordinator {
     /// the plain "them" label rather than failing the transcript.
     private func diarize(_ dir: URL, _ meta: SessionMeta) async -> SpeakerLabeler? {
         var labeler: SpeakerLabeler?
-        // An oMLX transcript is one plain block per track — no timings for a
-        // voice to be placed in — so clustering it would spend minutes
-        // labelling nothing.
-        if Config.diarizationEnabled(), engine?.name == "omlx" {
-            log(dir, "diarization skipped: an oMLX transcript carries no timings")
-        } else if Config.diarizationEnabled(),
+        if Config.diarizationEnabled(),
             let systemTrack = meta.tracks.first(where: { $0.speaker == "them" })
         {
             let audio = dir.appendingPathComponent(systemTrack.file)
@@ -894,7 +889,9 @@ actor TranscriptionCoordinator {
             }
             merged += segments.map { seg in
                 let speaker: String
-                if track.speaker == "them", let labeler {
+                // An untimed block (an oMLX that sent no segments) spans the
+                // whole track: whichever voice talked most would get all of it.
+                if track.speaker == "them", seg.timed, let labeler {
                     speaker = labeler.label(start: seg.start, end: seg.end) ?? track.speaker
                 } else {
                     speaker = track.speaker

@@ -254,7 +254,7 @@ struct ModelsPane: View {
                 ) {
                     Text("Parakeet v3 · 25 European languages").tag("parakeet")
                     Text("Parakeet v2 · English only").tag("parakeet-v2")
-                    Text("oMLX server").tag("omlx")
+                    Text("oMLX server · other models and languages").tag("omlx")
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
@@ -290,7 +290,8 @@ struct ModelsPane: View {
                         .pickerStyle(.radioGroup)
                         .labelsHidden()
                     }
-                    note("Audio goes to the oMLX server under Summaries. Speakers are still told apart on this Mac.")
+                    note("Audio goes to the oMLX server under Summaries; speakers are told apart on this Mac. "
+                        + "Before oMLX 0.8.6, speaker turns and timings are estimated, so Parakeet is more precise.")
                 }
                 Rule()
                 row(.parakeetV3)
