@@ -4608,3 +4608,6 @@ enum Format {
             : String(format: "%d:%02d", m, s)
     }
 }
+
+// TEMPORARY for screenshots (SnapshotTemplates); not for merge.
+@MainActor func snapshotSummary(session: Session) -> some View { SummaryPane(session: session) }
