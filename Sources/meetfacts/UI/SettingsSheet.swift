@@ -27,6 +27,7 @@ struct SettingsSheet: View {
         case meetings = "Meetings"
         case models = "Models"
         case summaries = "Summaries"
+        case agents = "Agents"
         case licence = "Licence"
         case about = "About"
 
@@ -38,6 +39,7 @@ struct SettingsSheet: View {
             case .meetings: return "calendar"
             case .models: return "waveform"
             case .summaries: return "sparkles"
+            case .agents: return "point.3.connected.trianglepath.dotted"
             case .licence: return "key"
             case .about: return "info.circle"
             }
@@ -91,6 +93,7 @@ struct SettingsSheet: View {
         case .meetings: MeetingSettings()
         case .models: ModelsPane()
         case .summaries: SummarySettings()
+        case .agents: AgentsPane()
         case .licence: LicencePane()
         case .about: AboutPane()
         }
@@ -752,6 +755,7 @@ private struct SummarySettings: View {
     @State private var elsewhere = SessionStore.summaryHost()
     @State private var showingAdvanced = false
     @State private var failure: SettingFailure?
+    @State private var notesOnRecord = Config.notesOpenOnRecord()
 
     /// Which model writes them comes first: it decides what the rest costs
     /// and where the transcript goes. What is set once and rarely again
@@ -759,6 +763,15 @@ private struct SummarySettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xl) {
             ModelList()
+
+            TemplatesSection()
+
+            SettingsSection(title: "Notes", failure: failure) {
+                Toggle(
+                    "Open Notes when a recording starts",
+                    isOn: $notesOnRecord.saving(in: "Notes", $failure) { try Config.set("notes_on_record", to: $0) })
+                note("Notes float over the call; type a few words as things happen and the summary reads each against what was being said. Otherwise open them from the menu bar: Take Notes… (⌘N).")
+            }
 
             SettingsSection(title: "After a recording", failure: failure) {
                 if model.allowsPro {

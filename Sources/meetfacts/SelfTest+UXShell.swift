@@ -782,7 +782,7 @@ extension SelfTest {
             var name: String { "scripted" }
             var contextBudget: Int { 2_000 }
             func availability() async -> SummaryAvailability { .available }
-            func condense(_ text: String) async throws -> String {
+            func condense(_ text: String, notes: MeetingNotes?) async throws -> String {
                 switch condensing {
                 case .shrinks: "NOTE \(text.count)"
                 case .grows: text + text
@@ -790,7 +790,9 @@ extension SelfTest {
                 case .outOfRoom: throw SummaryError.ranOutOfRoom
                 }
             }
-            func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary {
+            func summarize(
+                _ text: String, context: MeetingContext?, template: SummaryTemplate, notes: MeetingNotes?
+            ) async throws -> MeetingSummary {
                 var summary = MeetingSummary(overview: text)
                 summary.title = "Budget review"
                 return summary

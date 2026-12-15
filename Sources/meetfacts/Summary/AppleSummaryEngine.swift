@@ -39,14 +39,16 @@ struct AppleSummaryEngine: SummaryEngine {
         #endif
     }
 
-    func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary {
+    func summarize(
+        _ text: String, context: MeetingContext?, template: SummaryTemplate, notes: MeetingNotes?
+    ) async throws -> MeetingSummary {
         #if canImport(FoundationModels)
             let session = LanguageModelSession()
             let reply = try await session.respond(
-                to: SummaryPrompt.build(transcript: text, context: context))
+                to: SummaryPrompt.build(transcript: text, context: context, template: template, notes: notes))
             // Parsed the same way as oMLX's reply: one prompt, one parser,
             // so the two backends cannot drift apart in what they produce.
-            var summary = try SummaryPrompt.parse(reply.content)
+            var summary = try SummaryPrompt.parse(reply.content, template: template, notes: notes)
             summary.engine = name
             return summary
         #else
@@ -56,9 +58,9 @@ struct AppleSummaryEngine: SummaryEngine {
 
     /// A fresh session per part, so no part's notes count against the next
     /// one's window.
-    func condense(_ text: String) async throws -> String {
+    func condense(_ text: String, notes: MeetingNotes?) async throws -> String {
         #if canImport(FoundationModels)
-            try await LanguageModelSession().respond(to: SummaryPrompt.condense(chunk: text)).content
+            try await LanguageModelSession().respond(to: SummaryPrompt.condense(chunk: text, notes: notes)).content
         #else
             throw SummaryError.unavailable("This copy of Meetfacts was built without Apple’s model.")
         #endif

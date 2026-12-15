@@ -233,6 +233,34 @@ enum Config {
         return id
     }
 
+    /// The template a summary uses when nothing picks another
+    /// (`SummaryTemplate.resolve`); nil is General.
+    static func summaryTemplateDefault() -> String? {
+        guard let id = load()?["summary_template"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
+
+    /// Whether a keyword in a meeting's title picks its template. On by
+    /// default: the page always says which template was used and why, and
+    /// one click changes it.
+    static func summaryTemplateAutomatic() -> Bool { load()?["summary_template_auto"] as? Bool ?? true }
+
+    /// Meeting titles remembered with a template ("weekly sync" → project
+    /// status), keyed by `SummaryTemplate.titleKey`. A recurring meeting
+    /// gets the template chosen for it once.
+    static func summaryTemplateTitles() -> [String: String] {
+        load()?["summary_template_titles"] as? [String: String] ?? [:]
+    }
+
+    static func rememberTemplate(_ id: String?, forTitle title: String) throws {
+        var titles = summaryTemplateTitles()
+        titles[SummaryTemplate.titleKey(title)] = id
+        if titles.isEmpty { try remove("summary_template_titles") } else { try set("summary_template_titles", to: titles) }
+    }
+
+    /// Whether the Notes panel opens by itself when a recording starts.
+    static func notesOpenOnRecord() -> Bool { load()?["notes_on_record"] as? Bool ?? false }
+
     /// Where oMLX is listening, when it is not on this Mac's default port.
     ///
     /// A whole address rather than a port, because the useful case is not a

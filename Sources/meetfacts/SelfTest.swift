@@ -132,6 +132,7 @@ struct SelfTest: ParsableCommand {
             ("sessionNaming", sessionNaming),
             ("speakerRegistryEditing", speakerRegistryEditing),
             ("actionItems", actionItems),
+            ("agents", agents),
             ("trial", trial),
             ("omlxAddress", omlxAddress),
             ("omlxTransport", omlxTransport),
@@ -162,6 +163,7 @@ struct SelfTest: ParsableCommand {
             ("r9Data", r9Data),
             ("r9Alerts", r9Alerts),
             ("r10", r10),
+            ("templates", templatesAndNotes),
         ]
     }
 
@@ -178,10 +180,12 @@ struct SelfTest: ParsableCommand {
         let restoreConfig = Self.setEnv("MEETFACTS_CONFIG", own.appendingPathComponent("config.json").path)
         let restoreSpeakers = Self.setEnv("MEETFACTS_SPEAKERS", own.appendingPathComponent("speakers.json").path)
         let restoreModels = Self.setEnv("MEETFACTS_MODELS", own.appendingPathComponent("Models").path)
+        let restoreTemplates = Self.setEnv("MEETFACTS_TEMPLATES", own.appendingPathComponent("Templates").path)
         defer {
             restoreConfig()
             restoreSpeakers()
             restoreModels()
+            restoreTemplates()
             try? FileManager.default.removeItem(at: own)
             Self.removeScratchDefaults()
         }

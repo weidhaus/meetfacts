@@ -346,6 +346,8 @@ meetfacts run --out <dir>        # custom recordings root (default ~/Recordings)
 meetfacts doctor                 # check permissions, recordings folder, models
 meetfacts speakers list          # detected voices in the latest session
 meetfacts speakers name "them 2" "Andres"   # rename + remember the voice
+meetfacts mcp connect claude-desktop   # let an AI app read your meetings (docs/mcp.md)
+meetfacts mcp access --transcripts off # what agents may read
 meetfacts install --launch-at-login
 meetfacts install --uninstall
 ```
