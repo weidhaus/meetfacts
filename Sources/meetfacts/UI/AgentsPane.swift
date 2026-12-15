@@ -18,10 +18,10 @@ struct AgentsPane: View {
     @State private var failure: SettingFailure?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.xl) {
+        SettingsColumns {
             SettingsSection(
                 title: "Connect an AI app",
-                note: "The app can then search your meetings, read summaries and transcripts, and list action items "
+                help: "The app can then search your meetings, read summaries and transcripts, and list action items "
                     + "and people. Meetfacts starts only when that app asks, reads the files on this Mac, and "
                     + "listens on no port."
             ) {
@@ -35,16 +35,15 @@ struct AgentsPane: View {
                         NSPasteboard.general.setString(AgentClient.setupJSON(), forType: .string)
                         copied = true
                     }
-                    Text("For any app that takes an MCP server.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Studio.textSecondary)
+                    .settingsHelp("For any app that takes an MCP server.")
                 }
                 .padding(.top, Studio.Space.xs)
             }
 
+        } trailing: {
             SettingsSection(
                 title: "What agents may read",
-                note: "To keep one recording away from every agent, right-click it in the library and choose Hide "
+                help: "To keep one recording away from every agent, right-click it in the library and choose Hide "
                     + "from AI Agents.\n\nWhat an agent reads goes to that app’s AI provider, under its terms. With "
                     + "LM Studio the model runs on this Mac and nothing leaves it.",
                 failure: failure
@@ -54,7 +53,7 @@ struct AgentsPane: View {
                     isOn: $access.transcripts.saving(in: "What agents may read", $failure) {
                         try AgentAccess.set("transcripts", to: $0)
                     })
-                note("Off, agents see titles, people, summaries and action items, never what was said.")
+                    .settingsHelp("Off, agents see titles, people, summaries and action items, never what was said.")
 
                 Picker(
                     "Meetings",
@@ -75,7 +74,7 @@ struct AgentsPane: View {
                     isOn: $access.edits.saving(in: "What agents may read", $failure) {
                         try AgentAccess.set("edits", to: $0)
                     })
-                note("Nothing else is ever changed or deleted.")
+                    .settingsHelp("Nothing else is ever changed or deleted.")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

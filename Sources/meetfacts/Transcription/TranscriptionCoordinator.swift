@@ -530,7 +530,7 @@ actor TranscriptionCoordinator {
         }
         defer { try? FileManager.default.removeItem(at: marker) }
         do {
-            let summary = try await Summarizer.summarize(session: dir)
+            let summary = try await Summarizer.summarize(session: dir, automatic: true)
             log(dir, "summarized with \(summary.engine)")
         } catch {
             log(dir, "summary skipped: \(error)")

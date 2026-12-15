@@ -3,6 +3,9 @@ import SwiftUI
 
 /// Settings › Export: where finished meetings go, which ones, and what of
 /// them. Empty until something is added: nothing leaves the Mac by default.
+///
+/// The list beside the four kinds of destination; adding or changing one
+/// opens its editor in the page itself, not a sheet over the window.
 struct ExportSettings: View {
     @Environment(SessionsModel.self) private var model
     @State private var destinations = Config.exportDestinations()
@@ -10,17 +13,46 @@ struct ExportSettings: View {
     @State private var failure: SettingFailure?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.xl) {
+        Group {
+            if let draft = editing {
+                ExportEditor(
+                    draft: draft, isNew: !destinations.contains { $0.id == draft.id },
+                    save: { saved in
+                        if let index = destinations.firstIndex(where: { $0.id == saved.id }) {
+                            destinations[index] = saved
+                        } else {
+                            destinations.append(saved)
+                        }
+                        save()
+                        editing = nil
+                    },
+                    delete: { gone in
+                        destinations.removeAll { $0.id == gone.id }
+                        ExportSecrets.forget(gone.id)
+                        save()
+                        editing = nil
+                    },
+                    cancel: { editing = nil })
+                    .id(draft.id)
+            } else {
+                list
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onReturn { if editing == nil { destinations = Config.exportDestinations() } }
+    }
+
+    private var list: some View {
+        SettingsColumns {
             SettingsSection(
                 title: "Destinations",
-                note: "Nothing leaves this Mac unless you add a destination here. Each one picks its own meetings and what of them it sends.",
+                help: "Nothing leaves this Mac unless you add a destination. Each one picks its own meetings and what of them it sends.",
                 failure: failure
             ) {
                 if destinations.isEmpty {
-                    Text("No destinations yet. Add a folder, such as an Obsidian vault, or a Slack channel, a Notion database or a webhook.")
+                    Text("Nothing is sent anywhere yet.")
                         .font(.system(size: 13))
                         .foregroundStyle(Studio.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach($destinations) { $destination in
                     ExportRow(destination: $destination, allowsPro: model.allowsPro, edit: { editing = destination }) {
@@ -28,52 +60,30 @@ struct ExportSettings: View {
                     }
                     if destination.id != destinations.last?.id { Divider() }
                 }
-                Menu {
+            }
+        } trailing: {
+            VStack(alignment: .leading, spacing: Studio.Space.s) {
+                Text("Add")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Studio.textSecondary)
+                    .accessibilityAddTraits(.isHeader)
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 170), spacing: Studio.Space.m, alignment: .top)],
+                    alignment: .leading, spacing: Studio.Space.m
+                ) {
                     ForEach(ExportDestination.Kind.allCases) { kind in
-                        Button {
+                        ExportKindTile(kind: kind, locked: kind.needsPro && !model.allowsPro) {
                             editing = ExportDestination(name: "", kind: kind)
-                        } label: {
-                            Label(kind.label + (kind.needsPro && !model.allowsPro ? " (Pro)" : ""), systemImage: kind.symbol)
                         }
                     }
-                } label: {
-                    Label("Add Destination", systemImage: "plus")
                 }
-                .fixedSize()
-                .padding(.top, Studio.Space.xs)
-            }
-            if !model.allowsPro {
-                SettingsSection(title: "Slack, Notion and webhooks") {
-                    ProLocked(
-                        headline: "Sending outside this Mac is a Pro feature",
-                        blurb: "Post meetings to Slack, add them to a Notion database, or hand them to Zapier, Make or n8n, each with its own rules.",
-                        note: "Writing notes into a folder or an Obsidian vault works without Pro.")
+                if !model.allowsPro {
+                    BuyPro(bundle: false)
+                        .settingsHelp("Slack, Notion and webhooks are Pro. Folders and Obsidian are free.")
+                        .padding(.top, Studio.Space.xs)
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .sheet(item: $editing) { draft in
-            ExportEditor(
-                draft: draft, isNew: !destinations.contains { $0.id == draft.id },
-                save: { saved in
-                    if let index = destinations.firstIndex(where: { $0.id == saved.id }) {
-                        destinations[index] = saved
-                    } else {
-                        destinations.append(saved)
-                    }
-                    save()
-                    editing = nil
-                },
-                delete: { gone in
-                    destinations.removeAll { $0.id == gone.id }
-                    ExportSecrets.forget(gone.id)
-                    save()
-                    editing = nil
-                },
-                cancel: { editing = nil })
-            .environment(model)
-        }
-        .onReturn { destinations = Config.exportDestinations() }
     }
 
     private func save() {
@@ -85,6 +95,44 @@ struct ExportSettings: View {
             failure = SettingFailure(
                 section: "Destinations", text: SettingSave.failed, serial: (failure?.serial ?? 0) + 1)
         }
+    }
+}
+
+/// One kind of destination to add, as a tile.
+private struct ExportKindTile: View {
+    let kind: ExportDestination.Kind
+    let locked: Bool
+    let action: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Studio.Space.m) {
+                Image(systemName: kind.symbol)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Studio.onAccentFill)
+                    .frame(width: 32, height: 32)
+                    .background(Studio.accentFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(kind.shortLabel)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Studio.textPrimary)
+                    Text(locked ? "Pro" : ExportSettingsText.tileLine(kind))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Studio.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(Studio.Space.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
+            .raisedCardEdge(contrast)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Add \(kind.label)")
     }
 }
 
@@ -142,6 +190,16 @@ enum ExportSettingsText {
         return d.fields.map(\.label).joined(separator: ", ")
     }
 
+    /// The line under a kind's tile.
+    static func tileLine(_ kind: ExportDestination.Kind) -> String {
+        switch kind {
+        case .folder: return "Markdown, or Obsidian"
+        case .slack: return "Post to a channel"
+        case .notion: return "A page per meeting"
+        case .webhook: return "Zapier, Make, n8n"
+        }
+    }
+
     /// Placeholder names, by kind.
     static func suggestedName(_ kind: ExportDestination.Kind) -> String {
         switch kind {
@@ -153,17 +211,16 @@ enum ExportSettingsText {
     }
 }
 
-/// Adding or changing one destination: where, when, what, and a preview of
-/// exactly what the last meeting would look like there.
+/// Adding or changing one destination, in the Export page itself: where,
+/// which meetings, what of them, and beside it a preview of exactly what the
+/// last meeting would look like there. Rules are added one at a time, as
+/// chips, rather than a form of empty fields.
 struct ExportEditor: View {
     @State var draft: ExportDestination
     let isNew: Bool
     let save: (ExportDestination) -> Void
     let delete: (ExportDestination) -> Void
     let cancel: () -> Void
-    /// Laid out at its full height rather than in a window-sized scroller:
-    /// for a picture of the whole editor.
-    var unscrolled = false
 
     @Environment(SessionsModel.self) private var model
     @State private var url = ""
@@ -179,45 +236,62 @@ struct ExportEditor: View {
     @State private var testing = false
     @State private var testResult: ExportDelivery?
     @State private var confirmingDelete = false
+    /// The rules shown: those set, and those just added from Add Rule.
+    @State private var rules: [Rule] = []
+    @State private var showingNaming = false
+
+    /// One rule a destination can have, in the order Add Rule lists them.
+    enum Rule: String, CaseIterable, Identifiable {
+        case template = "Summary template"
+        case includes = "Title contains"
+        case excludes = "Title doesn’t contain"
+        case app = "App"
+        case people = "With any of"
+        case length = "Length"
+        case actionItems = "Has action items"
+        var id: String { rawValue }
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if unscrolled {
-                sections
-            } else {
-                ScrollView { sections }
+        VStack(alignment: .leading, spacing: Studio.Space.xl) {
+            header
+            SettingsColumns {
+                SettingsSection(title: "Where") { whereControls }
+                SettingsSection(
+                    title: "Which meetings",
+                    help: "Automatically: after the summary is written, or after the transcript when summaries aren’t automatic. Each meeting once. Otherwise from the Send button above a recording.\n\nNo rules takes every meeting. Several words in one rule mean any of them."
+                ) { whenControls }
+                SettingsSection(title: "What it sends") { whatControls }
+            } trailing: {
+                SettingsSection(title: "Preview") { preview }
             }
-            Divider()
             buttons
-                .padding(Studio.Space.m)
         }
-        .frame(width: 600, height: unscrolled ? nil : min(760, (NSScreen.main?.visibleFrame.height ?? 900) - 120))
-        .background(Studio.surface)
         .onAppear(perform: load)
     }
 
-    private var sections: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.l) {
-            header
-            SettingsSection(title: "Where") { whereControls }
-            SettingsSection(title: "Which meetings") { whenControls }
-            SettingsSection(title: "What it sends") { whatControls }
-            SettingsSection(title: "Preview") { preview }
-        }
-        .padding(Studio.Space.xl)
-    }
-
     private var header: some View {
-        HStack(spacing: Studio.Space.m) {
-            Image(systemName: draft.kind.symbol)
-                .font(.system(size: 22))
-                .foregroundStyle(Studio.accentInk)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(draft.kind.label)
-                    .font(.system(size: 17, weight: .semibold))
-                TextField("Name", text: $draft.name, prompt: Text(ExportSettingsText.suggestedName(draft.kind)))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 320)
+        VStack(alignment: .leading, spacing: Studio.Space.m) {
+            Button(action: cancel) {
+                Label("Destinations", systemImage: "chevron.left")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.borderless)
+            HStack(spacing: Studio.Space.m) {
+                Image(systemName: draft.kind.symbol)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Studio.onAccentFill)
+                    .frame(width: 40, height: 40)
+                    .background(Studio.accentFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(draft.kind.label)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Studio.textPrimary)
+                    TextField("Name", text: $draft.name, prompt: Text(ExportSettingsText.suggestedName(draft.kind)))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 280)
+                }
             }
         }
     }
@@ -229,29 +303,29 @@ struct ExportEditor: View {
         switch draft.kind {
         case .folder: folderControls
         case .slack:
-            SecureField("Webhook URL", text: $url, prompt: Text("https://hooks.slack.com/services/…"))
+            SecureField("Webhook URL", text: $url, prompt: Text("Slack webhook URL"))
                 .textFieldStyle(.roundedBorder)
-            helpLine(
+            howTo(
                 "In Slack, add an Incoming Webhook for the channel and paste its URL. It’s kept in your keychain.",
                 link: "https://api.slack.com/messaging/webhooks")
         case .notion:
-            SecureField("Integration token", text: $token, prompt: Text("ntn_…"))
+            SecureField("Integration token", text: $token, prompt: Text("Integration token"))
                 .textFieldStyle(.roundedBorder)
             TextField("Database link", text: Binding(get: { draft.notionDatabase ?? "" }, set: { draft.notionDatabase = $0 }),
-                prompt: Text("https://www.notion.so/…"))
+                prompt: Text("Database link"))
                 .textFieldStyle(.roundedBorder)
-            helpLine(
+            howTo(
                 "Make an internal integration, then in the database choose ••• › Connections and add it. Each meeting becomes a page; its title and date fill the database’s title and first date column.",
                 link: "https://www.notion.so/profile/integrations")
         case .webhook:
-            TextField("URL", text: $url, prompt: Text("https://hooks.zapier.com/… or http://localhost:5678/…"))
+            TextField("URL", text: $url, prompt: Text("Webhook URL"))
                 .textFieldStyle(.roundedBorder)
             HStack {
                 SecureField("Signing secret (optional)", text: $secret)
                     .textFieldStyle(.roundedBorder)
                 Button("Generate") { secret = Self.randomSecret() }
             }
-            helpLine(
+            howTo(
                 "Meetfacts POSTs JSON (schema meetfacts.meeting/1). With a secret, X-Meetfacts-Signature carries sha256= HMAC of “timestamp.body”, with the timestamp in X-Meetfacts-Timestamp.",
                 link: nil)
         }
@@ -260,7 +334,7 @@ struct ExportEditor: View {
     @ViewBuilder
     private var folderControls: some View {
         HStack {
-            Text(draft.folder.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No folder chosen")
+            Text(draft.folder.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No folder yet")
                 .font(.system(size: 13))
                 .foregroundStyle(draft.folder == nil ? Studio.textSecondary : Studio.textPrimary)
                 .lineLimit(1)
@@ -268,14 +342,21 @@ struct ExportEditor: View {
             Spacer()
             Button("Choose…", action: chooseFolder)
         }
-        Grid(alignment: .leading, horizontalSpacing: Studio.Space.s, verticalSpacing: Studio.Space.s) {
-            field("Subfolder", $draft.subfolder, "Meetings/{year}")
-            field("File name", $draft.fileName, ExportDestination.defaultFileName)
-            field("Tags", $tags, "meeting, work")
+        Toggle("Link people for Obsidian", isOn: $draft.wikiLinks)
+            .settingsHelp("People become [[Name]] links. Notes carry properties Obsidian and Dataview read: date, people, app, template, tags. A note you edit afterwards is never overwritten.")
+        DisclosureGroup(isExpanded: $showingNaming) {
+            Grid(alignment: .leading, horizontalSpacing: Studio.Space.s, verticalSpacing: Studio.Space.s) {
+                field("Subfolder", $draft.subfolder, "Meetings/{year}")
+                field("File name", $draft.fileName, ExportDestination.defaultFileName)
+                field("Tags", $tags, "meeting, work")
+            }
+            .padding(.top, Studio.Space.s)
+        } label: {
+            Text("File names and tags")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Studio.textSecondary)
+                .settingsHelp("Names can use {date} {time} {year} {month} {day} {title} {app} {template}.")
         }
-        note("Names can use {date} {time} {year} {month} {day} {title} {app} {template}.")
-        Toggle("Link people as [[Name]] for Obsidian", isOn: $draft.wikiLinks)
-        note("Notes have properties Obsidian and Dataview read: date, people, app, template, tags. A note you edit afterwards is never overwritten.")
     }
 
     // MARK: When
@@ -284,53 +365,85 @@ struct ExportEditor: View {
     private var whenControls: some View {
         Picker("Send", selection: $draft.trigger) {
             Text("Automatically").tag(ExportDestination.Trigger.automatic)
-            Text("Only when I send it").tag(ExportDestination.Trigger.manual)
+            Text("When I send it").tag(ExportDestination.Trigger.manual)
         }
         .pickerStyle(.segmented)
+        .labelsHidden()
         .fixedSize()
-        note(draft.trigger == .automatic
-            ? "After the summary is written, or after the transcript when summaries aren’t automatic. Each meeting once."
-            : "From the Send button above a recording.")
-        Grid(alignment: .leading, horizontalSpacing: Studio.Space.s, verticalSpacing: Studio.Space.s) {
-            field("Summary template", $templates, "Sales call, 1:1", suggestions: Self.knownTemplates())
-            field("Title contains", $includes, "Acme, Demo")
-            field("Title doesn’t contain", $excludes, "Private, 1:1")
-            field("App", $apps, "Zoom, Google Meet", suggestions: Self.knownApps())
-            field("With any of", $people, "Ana, Ben")
+        if rules.isEmpty {
+            Text("Every meeting")
+                .font(.system(size: 13))
+                .foregroundStyle(Studio.textSecondary)
         }
-        Stepper(value: $draft.rules.minMinutes, in: 0...240, step: 5) {
-            Text(draft.rules.minMinutes == 0 ? "Any length" : "\(draft.rules.minMinutes) minutes or longer")
+        ForEach(rules) { rule in
+            ruleRow(rule)
         }
-        Toggle("Only meetings with action items", isOn: $draft.rules.needsActionItems)
-        note("Leave a rule empty to take every meeting. Several words in one rule mean any of them.")
+        Menu {
+            ForEach(Rule.allCases.filter { !rules.contains($0) }) { rule in
+                Button(rule.rawValue) { rules.append(rule) }
+            }
+        } label: {
+            Label("Add Rule", systemImage: "plus")
+        }
+        .fixedSize()
+        .disabled(rules.count == Rule.allCases.count)
+    }
+
+    @ViewBuilder
+    private func ruleRow(_ rule: Rule) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
+            Text(rule.rawValue)
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
+                .frame(width: 130, alignment: .leading)
+            Group {
+                switch rule {
+                case .template: ChipField(text: $templates, prompt: "Add a template", suggestions: Self.knownTemplates())
+                case .includes: ChipField(text: $includes, prompt: "Add a word")
+                case .excludes: ChipField(text: $excludes, prompt: "Add a word")
+                case .app: ChipField(text: $apps, prompt: "Add an app", suggestions: Self.knownApps())
+                case .people: ChipField(text: $people, prompt: "Add a name")
+                case .length:
+                    Stepper(value: $draft.rules.minMinutes, in: 5...240, step: 5) {
+                        Text("\(draft.rules.minMinutes) minutes or longer")
+                    }
+                    .onAppear { if draft.rules.minMinutes == 0 { draft.rules.minMinutes = 15 } }
+                case .actionItems:
+                    Text("Only meetings with action items")
+                        .onAppear { draft.rules.needsActionItems = true }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { removeRule(rule) } label: { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.borderless)
+                .foregroundStyle(Studio.textSecondary)
+                .accessibilityLabel("Remove \(rule.rawValue)")
+        }
+    }
+
+    private func removeRule(_ rule: Rule) {
+        rules.removeAll { $0 == rule }
+        switch rule {
+        case .template: templates = ""
+        case .includes: includes = ""
+        case .excludes: excludes = ""
+        case .app: apps = ""
+        case .people: people = ""
+        case .length: draft.rules.minMinutes = 0
+        case .actionItems: draft.rules.needsActionItems = false
+        }
     }
 
     /// A labelled text field in a grid row, so every field starts at the
-    /// same edge; with suggestions, a menu beside it adds one.
-    private func field(_ label: String, _ text: Binding<String>, _ prompt: String, suggestions: [String] = []) -> some View {
+    /// same edge.
+    private func field(_ label: String, _ text: Binding<String>, _ prompt: String) -> some View {
         GridRow {
             Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(Studio.textSecondary)
                 .gridColumnAlignment(.trailing)
-            HStack(spacing: Studio.Space.xs) {
-                TextField(label, text: text, prompt: Text(prompt))
-                    .textFieldStyle(.roundedBorder)
-                if !suggestions.isEmpty {
-                    Menu {
-                        ForEach(suggestions, id: \.self) { word in
-                            Button(word) {
-                                var words = ExportRules.words(text.wrappedValue)
-                                if !words.contains(word) { words.append(word) }
-                                text.wrappedValue = words.joined(separator: ", ")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                    }
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .accessibilityLabel("Suggestions for \(label)")
-                }
-            }
+            TextField(label, text: text, prompt: Text(prompt))
+                .textFieldStyle(.roundedBorder)
         }
     }
 
@@ -384,10 +497,10 @@ struct ExportEditor: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Studio.Space.s)
             }
-            .frame(height: 220)
+            .frame(minHeight: 220, maxHeight: 420)
             .background(Studio.surface, in: RoundedRectangle(cornerRadius: 6))
         } else {
-            Text("Record a meeting to see a preview here.")
+            Text("Record a meeting to see a preview.")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)
         }
@@ -508,6 +621,17 @@ struct ExportEditor: View {
         apps = draft.rules.platforms.joined(separator: ", ")
         people = draft.rules.people.joined(separator: ", ")
         tags = draft.tags.joined(separator: ", ")
+        rules = Rule.allCases.filter { rule in
+            switch rule {
+            case .template: return !templates.isEmpty
+            case .includes: return !includes.isEmpty
+            case .excludes: return !excludes.isEmpty
+            case .app: return !apps.isEmpty
+            case .people: return !people.isEmpty
+            case .length: return draft.rules.minMinutes > 0
+            case .actionItems: return draft.rules.needsActionItems
+            }
+        }
         sample = model.library.ordered.filter { $0.hasTranscript && !$0.nothingSaid }
             .max { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
     }
@@ -522,16 +646,14 @@ struct ExportEditor: View {
         if panel.runModal() == .OK, let picked = panel.url { draft.folder = picked.path }
     }
 
-    private func helpLine(_ text: String, link: String?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(Studio.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+    /// Where the value comes from: a link, and the steps behind an ⓘ.
+    private func howTo(_ text: String, link: String?) -> some View {
+        HStack(spacing: Studio.Space.s) {
             if let link, let url = URL(string: link) {
                 Link("How to get it", destination: url)
                     .font(.system(size: 12))
             }
+            SettingsHelp(text: text)
         }
     }
 
@@ -633,5 +755,112 @@ struct SendMenu: View {
                 if outcome?.session == session.id { outcome = nil }
             }
         }
+    }
+}
+
+/// Words as chips, kept in a comma-separated string: each with a remove
+/// button, a field to type one more (Return adds it), and with suggestions a
+/// menu of known ones.
+struct ChipField: View {
+    @Binding var text: String
+    let prompt: String
+    var suggestions: [String] = []
+    @State private var typing = ""
+
+    private var words: [String] { ExportRules.words(text) }
+
+    var body: some View {
+        ChipFlow(spacing: 6) {
+            ForEach(words, id: \.self) { word in
+                HStack(spacing: 4) {
+                    Text(word)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Studio.accentInk)
+                    Button { remove(word) } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(Studio.accentInk)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove \(word)")
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Studio.accentInk.opacity(0.14), in: Capsule())
+            }
+            TextField(prompt, text: $typing)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .frame(width: 110)
+                .onSubmit { add(typing) }
+            if !suggestions.isEmpty {
+                Menu {
+                    ForEach(suggestions.filter { !words.contains($0) }, id: \.self) { word in
+                        Button(word) { add(word) }
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Suggestions")
+            }
+        }
+    }
+
+    private func add(_ typed: String) {
+        var all = words
+        for word in ExportRules.words(typed) where !all.contains(word) { all.append(word) }
+        text = all.joined(separator: ", ")
+        typing = ""
+    }
+
+    private func remove(_ word: String) {
+        text = words.filter { $0 != word }.joined(separator: ", ")
+    }
+}
+
+/// Lays its children out in rows, wrapping to the next row when one is full.
+struct ChipFlow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews)
+        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
+        let width = rows.map(\.width).max() ?? 0
+        return CGSize(width: proposal.width ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews) {
+            var x = bounds.minX
+            for index in row.items {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private struct Row { var items: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(width: CGFloat, _ subviews: Subviews) -> [Row] {
+        var rows = [Row()]
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            if !rows[rows.count - 1].items.isEmpty, rows[rows.count - 1].width + spacing + size.width > width {
+                rows.append(Row())
+            }
+            var row = rows[rows.count - 1]
+            row.width += (row.items.isEmpty ? 0 : spacing) + size.width
+            row.height = max(row.height, size.height)
+            row.items.append(index)
+            rows[rows.count - 1] = row
+        }
+        return rows
     }
 }

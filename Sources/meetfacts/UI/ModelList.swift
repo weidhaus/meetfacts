@@ -14,7 +14,6 @@ struct ModelList: View {
     @State private var serverRunning = true
     @State private var loaded = false
     @State private var failure: String?
-    @State private var showingSetup = false
     @State private var typedKey = ""
     @State private var keySource = OMLXKey.source
     @State private var typedHost = Config.omlxHost()?.absoluteString ?? ""
@@ -39,7 +38,6 @@ struct ModelList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Studio.Space.m) {
             header
-            explainer
             VStack(spacing: 0) {
                 automaticRow
                 Rule()
@@ -54,84 +52,57 @@ struct ModelList: View {
             .background(Studio.raised, in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
             .raisedCardEdge(contrast)
 
-            serverSettings
-
             if serverRunning && served.isEmpty && loaded {
-                Text("oMLX is running but serving no text model. Add one from its dashboard.")
+                Text("oMLX is running but serving no text model. Add one in its dashboard.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
             }
+            HStack(spacing: Studio.Space.s) {
+                Button("Get oMLX") {
+                    if let url = URL(string: "https://github.com/jundot/omlx") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                Button("Open oMLX Dashboard") { NSWorkspace.shared.open(dashboard) }
+                    .disabled(!serverRunning)
+            }
+            serverSettings
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.errorInk)
             }
-            Text(onThisMac
-                ? "Nothing downloads on its own, and the transcript stays on this Mac. This is for summaries only: transcription uses the speech models under Settings › Models."
-                : "Nothing downloads on its own. The transcript text is sent to the server you named. This is for summaries only: transcription uses the speech models under Settings › Models.")
-                .font(.system(size: 12))
-                .foregroundStyle(Studio.textSecondary)
         }
         .task { await refresh() }
     }
 
+    /// The section's title, its ⓘ, and the one line that must be seen: where
+    /// the transcript goes when it is not this Mac.
     private var header: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xs) {
-            Text("Model")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Studio.textSecondary)
-                .accessibilityAddTraits(.isHeader)
-            Text(onThisMac
-                ? "Summaries are written on this Mac, and the transcript stays here. Once a model is on this Mac, summarizing needs no account and no internet connection. This machine has \(Hardware.ramLabel)."
-                : "Summaries are written by the oMLX server you named below, not on this Mac: the transcript text, the meeting title and the attendees' names are sent to it. Meetfacts cannot tell where that server is or who runs it.")
-                .font(.system(size: 12))
-                .foregroundStyle(Studio.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    /// Collapsed once oMLX is running with something loaded, because at that
-    /// point the instructions answer a question nobody is asking any more.
-    @ViewBuilder
-    private var explainer: some View {
-        let ready = serverRunning && !served.isEmpty
-        DisclosureGroup(isExpanded: $showingSetup) {
-            VStack(alignment: .leading, spacing: Studio.Space.s) {
-                step(1, "Apple’s on-device model is built into macOS. It needs nothing installed, and it is what Meetfacts uses unless you choose otherwise.")
-                step(2, "A larger model reads more of a long meeting at once. Those run under oMLX, an app for Apple Silicon that keeps the models on your disk and answers Meetfacts on this Mac — it is not a service and it has no account.")
-                step(3, "Install oMLX, start it, and add a model from its dashboard. Meetfacts lists whatever it is serving. After that summarizing works with the Wi-Fi off.")
-                HStack(spacing: Studio.Space.s) {
-                    Button("Get oMLX") {
-                        if let url = URL(string: "https://github.com/jundot/omlx") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                    Button("Open oMLX Dashboard") { NSWorkspace.shared.open(dashboard) }
-                        .disabled(!serverRunning)
-                }
-                .padding(.top, Studio.Space.xs)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Summary model")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Studio.textSecondary)
+                    .accessibilityAddTraits(.isHeader)
+                SettingsHelp(text: Self.howItWorks + " This Mac has \(Hardware.ramLabel).")
             }
-            .padding(.top, Studio.Space.s)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Text(ready ? "How local models work" : "How to use a larger model")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Studio.textSecondary)
+            if !onThisMac {
+                Label(
+                    "Written on \(host.host() ?? "another machine"): transcripts, titles and attendees go there.",
+                    systemImage: "arrow.up.forward")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Studio.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .onAppear { showingSetup = !ready }
     }
 
-    private func step(_ number: Int, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Studio.Space.s) {
-            Text("\(number).")
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .foregroundStyle(Studio.accentInk)
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(Studio.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
+    static let howItWorks = "Apple’s on-device model is built into macOS and needs nothing installed. "
+        + "A larger model reads more of a long meeting at once: those run under oMLX, an app for Apple Silicon "
+        + "that keeps models on your disk and has no account. Install it, add a model in its dashboard, and "
+        + "Meetfacts lists what it serves. Nothing downloads on its own. This is for summaries only; "
+        + "transcription uses the speech models under Models."
 
     /// No model named at all — the absence of a choice, which is what lets
     /// Apple's engine lead. Naming it is the only way back from a choice.
@@ -139,7 +110,7 @@ struct ModelList: View {
         HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
             VStack(alignment: .leading, spacing: 3) {
                 label("Automatic", chosen: chosen == nil)
-                Text("Apple’s on-device model when it is available, otherwise whatever oMLX is serving.")
+                Text("Apple’s model, else oMLX.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -158,7 +129,7 @@ struct ModelList: View {
         HStack(alignment: .firstTextBaseline, spacing: Studio.Space.m) {
             VStack(alignment: .leading, spacing: 3) {
                 label("Apple Intelligence", chosen: chosen == Summarizer.appleChoice)
-                Text("Always the on-device model built into macOS, even when oMLX is running. Nothing to install.")
+                Text("Built into macOS.")
                     .font(.system(size: 12))
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -276,12 +247,6 @@ struct ModelList: View {
                 }
                 Spacer(minLength: 0)
             }
-            Text(onThisMac
-                ? "oMLX server address. Leave it as it is unless you moved the port."
-                : "Summaries are written on \(host.host() ?? "that server"), not on this Mac. The transcript is sent there.")
-                .font(.system(size: 12))
-                .foregroundStyle(Studio.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
             if insecureRemote { insecureWarning }
         }
     }
@@ -296,9 +261,7 @@ struct ModelList: View {
     private var insecureWarning: some View {
         VStack(alignment: .leading, spacing: Studio.Space.xs) {
             Label(
-                "\(host.host() ?? "That server") is addressed over plain http://. The transcript, the "
-                    + "meeting title, the attendees' names and your oMLX API key would cross the network "
-                    + "unencrypted, readable by anything between the two machines.",
+                "Plain http:// to \(host.host() ?? "that server"): transcripts and your API key would cross the network unencrypted.",
                 systemImage: "exclamationmark.triangle")
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.errorInk)
@@ -306,10 +269,6 @@ struct ModelList: View {
             if allowsInsecure {
                 Button("Stop Sending Over Plain HTTP") { allowInsecure(false) }
             } else {
-                Text("Nothing is sent to it until you allow this. An https:// address is the better fix.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Studio.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 Button("Send Over Plain HTTP Anyway") { allowInsecure(true) }
             }
         }

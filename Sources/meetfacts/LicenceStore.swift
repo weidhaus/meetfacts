@@ -685,11 +685,11 @@ extension LicenceStore {
     static func trialEndedBody(_ on: [ProFeature]) -> String {
         let names = on.compactMap { feature -> String? in
             switch feature {
-            case .summaries: "summaries"
+            case .autoSummary: "automatic summaries"
             case .calendar: "calendar titles"
             case .meetingAlerts: "meeting alerts"
-            // Both stop with summaries, which already says so.
-            case .autoSummary, .autoName: nil
+            // Stops with automatic summaries, which already says so.
+            case .autoName: nil
             }
         }
         let list = names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last!

@@ -172,8 +172,12 @@ final class SessionsWindowController: NSObject, NSWindowDelegate {
         window.title = "Meetfacts"
         window.onSpace = { [weak self] in self?.spacePlays() ?? false }
         // The sidebar runs under the title bar, as it does in Mail and Notes.
-        window.titlebarAppearsTransparent = false
+        // Transparent, or the bar draws its own white material over it.
+        window.titlebarAppearsTransparent = true
         window.titleVisibility = .visible
+        // The page's own colour under the toolbar, not the system's white:
+        // a pure white band sat above the off-white page.
+        window.backgroundColor = Studio.Tokens.surface.nsColor
         window.contentView = NSHostingView(rootView: SessionsView(model: model))
         window.setFrameAutosaveName("meetfacts.sessions")
         window.isReleasedWhenClosed = false
@@ -612,7 +616,7 @@ extension SessionsWindowController: NSMenuDelegate, NSMenuItemValidation {
             return command?.enabled ?? false
         case #selector(summaryCommand):
             let command = session.map {
-                model.summaryCommand?.for($0) ?? PaneCommand.summary(of: $0, allowsPro: model.allowsPro)
+                model.summaryCommand?.for($0) ?? PaneCommand.summary(of: $0)
             }
             item.title = command?.title ?? "Generate Summary"
             return command?.enabled ?? false
@@ -1433,7 +1437,13 @@ private struct DetailColumn: View {
         // toolbar: the empty, loading and several-selected states sat on
         // the window's own grey, and the page changed hue on selection.
         .background(Studio.surface)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        // macOS 26's soft scroll edge washed the top of the page to white
+        // under the toolbar: the band he saw. The page colour stays instead.
+        .scrollEdgeEffectHidden(true, for: .top)
+        // The page's colour behind the toolbar too: hidden, the bar showed
+        // the system's pure white above the off-white page.
+        .toolbarBackground(Studio.surface, for: .windowToolbar)
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .animation(Motion.crossfade, value: selected?.id)
         // The title is in the content header, once. The toolbar does not
         // repeat it; the window keeps it as its accessible name and in the
@@ -1529,11 +1539,10 @@ private struct SessionToolbar: ToolbarContent {
         ToolbarItem(placement: .principal) {
             Picker("View", selection: $pane) {
                 ForEach(Pane.allCases) { pane in
-                    Label(pane.rawValue, systemImage: pane.symbol).tag(pane)
+                    Text(pane.rawValue).tag(pane)
                 }
             }
             .pickerStyle(.segmented)
-            .labelStyle(.titleAndIcon)
             // Segmented controls size to their content; stretched edge to
             // edge they read as a tab bar, which this is not.
             .fixedSize()
@@ -1541,46 +1550,28 @@ private struct SessionToolbar: ToolbarContent {
             .help("Transcript (⌘1) or Summary (⌘2)")
             .accessibilityLabel("View")
         }
-        // Icon and word, as the concept draws them: four bare glyphs left
-        // people guessing which one was Speakers. One short word each, so
-        // all four fit the default window; a narrower one moves them into
-        // the toolbar's own overflow. The menus carry the full names.
-        ToolbarItem {
-            Button { model.showingActions = true } label: {
-                Label("Action Items", systemImage: "checklist")
-                    .labelStyle(.titleAndIcon)
-            }
-            .help("Everything still open, across every recording")
-        }
-        ToolbarItem {
-            Button { model.showingSpeakers = true } label: {
-                Label("Speakers", systemImage: "person.2")
-                    .labelStyle(.titleAndIcon)
-            }
-            .help("Every voice Meetfacts recognises")
-        }
-        ToolbarItem {
-            Button(action: copyTranscript) {
-                Label(
-                    showsCopied ? "Copied" : "Copy",
-                    systemImage: showsCopied ? "checkmark" : "doc.on.doc")
-                    .labelStyle(.titleAndIcon)
-            }
-            .disabled(!(session.map { $0.hasTranscript && !$0.nothingSaid } ?? false))
-            .help(showsCopied ? "Copied to the clipboard" : "Copy the transcript as Markdown (⌥⌘C)")
-        }
-        ToolbarItem {
+        // Three things, so the bar stays calm and fits a narrow window: the
+        // switch, Send as the one action, and the rest behind •••. The
+        // menus carry every item with its key as well.
+        ToolbarItem(placement: .primaryAction) {
             SendMenu(session: session)
         }
-        ToolbarItem {
-            Button {
-                if let session { NSWorkspace.shared.activateFileViewerSelecting([session.dir]) }
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                Button(showsCopied ? "Copied" : "Copy Transcript", action: copyTranscript)
+                    .disabled(!(session.map { $0.hasTranscript && !$0.nothingSaid } ?? false))
+                Button("Show in Finder") {
+                    if let session { NSWorkspace.shared.activateFileViewerSelecting([session.dir]) }
+                }
+                .disabled(session == nil)
+                Divider()
+                Button("Action Items…") { model.showingActions = true }
+                Button("Speakers…") { model.showingSpeakers = true }
             } label: {
-                Label("Finder", systemImage: "folder")
-                    .labelStyle(.titleAndIcon)
+                Label("More", systemImage: showsCopied ? "checkmark" : "ellipsis")
             }
-            .disabled(session == nil)
-            .help("Show this recording in Finder (⇧⌘R)")
+            .menuIndicator(.hidden)
+            .help("Copy, Finder, Action Items and Speakers")
         }
     }
 
@@ -3521,7 +3512,7 @@ private struct SummaryPane: View {
         let shown = summary?.isEmpty == false
         return .summary(
             session: session.id, hasSummary: shown, action: emptyState.action,
-            canRegenerate: model.allowsPro && !noEngine, failed: failure != nil,
+            canRegenerate: !noEngine, failed: failure != nil,
             busy: generating || summarizingElsewhere || !loaded)
     }
 
@@ -3536,7 +3527,7 @@ private struct SummaryPane: View {
     private var emptyState: SummaryEmptyState {
         SummaryEmptyState(
             hasTranscript: session.hasTranscript, nothingSaid: session.nothingSaid,
-            allowsPro: model.allowsPro, noEngine: noEngine, lastFailure: lastFailure, plan: plan)
+            noEngine: noEngine, lastFailure: lastFailure, plan: plan)
     }
 
     @ViewBuilder
@@ -3544,11 +3535,6 @@ private struct SummaryPane: View {
         switch action {
         case .none:
             EmptyView()
-        case .buyPro:
-            // Summaries, by hand or automatic, are Pro: the Summarizer
-            // refuses either way. So this offers Pro, not a Generate button
-            // that would fail.
-            BuyPro(bundle: false)
         case .openSettings:
             Button { model.openSettings(on: .summaries) } label: {
                 Text("Open Settings › Summaries").onAccentLabel()
@@ -3626,7 +3612,7 @@ private struct SummaryPane: View {
                 .textSelection(.enabled)
             Spacer(minLength: Studio.Space.s)
             // With no summary at all, Generate below is the retry.
-            if model.allowsPro && !noEngine && summary?.isEmpty == false {
+            if !noEngine && summary?.isEmpty == false {
                 Button("Retry") { generate() }
             }
             Button {
@@ -3744,7 +3730,7 @@ private struct SummaryPane: View {
                     .foregroundStyle(Studio.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                if model.allowsPro && !noEngine {
+                if !noEngine {
                     Button("Summarize Again") { regenerating = true }
                         .buttonStyle(.accessoryBar)
                         .disabled(generating || summarizingElsewhere)
@@ -3885,7 +3871,7 @@ private struct SummaryPane: View {
                         }
                     }
                     Divider()
-                    Button("Edit Templates…") { model.openSettings(on: .summaries) }
+                    Button("Edit Templates…") { model.openSettings(on: .templates) }
                 } label: {
                     Label("Template: \(over ? (summary?.templateName ?? current.name) : current.name)", systemImage: "doc.text.below.ecg")
                         .font(.system(size: 12))
@@ -4009,8 +3995,8 @@ struct PaneCommand: Equatable {
 
     /// Before the Summary pane has been opened, from the files: chosen, it
     /// opens the pane, which then does what the pane would.
-    static func summary(of session: Session, allowsPro: Bool) -> PaneCommand {
-        let possible = allowsPro && session.hasTranscript && !session.nothingSaid
+    static func summary(of session: Session) -> PaneCommand {
+        let possible = session.hasTranscript && !session.nothingSaid
         return PaneCommand(
             session: session.id, title: session.hasSummary ? "Summarize Again…" : "Generate Summary",
             enabled: possible)
@@ -4021,14 +4007,14 @@ struct PaneCommand: Equatable {
 /// thing it offers. Worked out apart from the view so every case can be
 /// checked.
 struct SummaryEmptyState: Equatable {
-    enum Action: Equatable { case none, buyPro, openSettings, generate, tryAgain }
+    enum Action: Equatable { case none, openSettings, generate, tryAgain }
 
     let title: String
     let message: String
     let action: Action
 
     init(
-        hasTranscript: Bool, nothingSaid: Bool, allowsPro: Bool, noEngine: Bool,
+        hasTranscript: Bool, nothingSaid: Bool, noEngine: Bool,
         lastFailure: String?, plan: String?
     ) {
         let (title, message, action): (String, String, Action) =
@@ -4037,14 +4023,6 @@ struct SummaryEmptyState: Equatable {
             } else if nothingSaid {
                 // A transcript with no words: Generate would write an empty page.
                 ("No Summary", "Nothing was said in this recording, so there is nothing to summarize.", .none)
-            } else if !allowsPro {
-                // Not the engine plan: "Apple Intelligence will write it",
-                // followed by a lock, promised a summary the free tier does
-                // not write.
-                (
-                    "No Summary",
-                    "Summaries are part of Meetfacts Pro. The recording, its transcript and the "
-                        + "speakers stay yours either way.", .buyPro)
             } else if let lastFailure {
                 // The last attempt's reason, not a promise that a model "will
                 // write it": an automatic summary that failed is not coming
@@ -4253,12 +4231,10 @@ struct ActionItems: View {
         if !sessions.contains(where: \.hasSummary) {
             Empty(
                 title: "No Summaries Yet", symbol: "checklist",
-                message: model.allowsPro
-                    ? "Action items come from meeting summaries. Summarize a recording and what "
-                        + "people agreed to do collects here."
-                    : "Action items come from meeting summaries, which are part of Meetfacts Pro."
+                message: "Action items come from meeting summaries. Summarize a recording and what "
+                    + "people agreed to do collects here."
             ) {
-                if !model.allowsPro { BuyPro(bundle: false) }
+                EmptyView()
             }
         } else {
             Empty(

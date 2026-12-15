@@ -244,26 +244,20 @@ struct ModelsPane: View {
     @State private var speechLoading = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.xl) {
-            Text("Meetfacts transcribes with the model chosen here. Parakeet runs on this Mac: it is not included with Meetfacts, and nothing is downloaded until you press Download — after that, transcribing needs no network at all. An oMLX model runs on your oMLX server instead: recordings travel there, and nothing is downloaded.")
-                .font(.system(size: 12))
-                .foregroundStyle(Studio.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            SettingsSection(title: "Speech", failure: failure) {
+        SettingsColumns {
+            SettingsSection(title: "Speech", help: Self.speechHelp, failure: failure) {
                 Picker(
                     "Speech model",
                     selection: $engine.saving(in: "Speech", $failure) {
                         try Config.setTranscription("engine", to: $0)
                     }
                 ) {
-                    Text("Parakeet v3 — 25 European languages").tag("parakeet")
-                    Text("Parakeet v2 — English only").tag("parakeet-v2")
-                    Text("oMLX server — other models and languages, e.g. Whisper").tag("omlx")
+                    Text("Parakeet v3 · 25 European languages").tag("parakeet")
+                    Text("Parakeet v2 · English only").tag("parakeet-v2")
+                    Text("oMLX server · other models and languages").tag("omlx")
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                note("Only the one chosen here is needed.")
                 if engine == "omlx" {
                     Rule()
                     if speechLoading {
@@ -280,7 +274,7 @@ struct ModelsPane: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Try Again") { Task { await refreshSpeechModels() } }
                     } else if speechModels.isEmpty {
-                        Text("oMLX is serving no speech model — add one in its dashboard, then try again.")
+                        Text("oMLX serves no speech model. Add one in its dashboard.")
                             .font(.system(size: 12))
                             .foregroundStyle(Studio.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -296,7 +290,8 @@ struct ModelsPane: View {
                         .pickerStyle(.radioGroup)
                         .labelsHidden()
                     }
-                    note("Recordings go to the oMLX server under Settings › Summaries; voices are still told apart on this Mac. Before oMLX 0.8.6, speakers are placed per pause and subtitle timing is estimated, so Parakeet on this Mac is more precise.")
+                    note("Audio goes to the oMLX server under Summaries; speakers are told apart on this Mac. "
+                        + "Before oMLX 0.8.6, speaker turns and timings are estimated, so Parakeet is more precise.")
                 }
                 Rule()
                 row(.parakeetV3)
@@ -304,20 +299,24 @@ struct ModelsPane: View {
                 row(.parakeetV2)
             }
 
-            SettingsSection(title: "Speakers", failure: failure) {
+        } trailing: {
+            SettingsSection(
+                title: "Speakers",
+                help: "Optional. Remote voices are labelled them 1, them 2, … Without these models every remote voice is “them”.",
+                failure: failure
+            ) {
                 Toggle(
-                    "Tell the voices on the other side of a call apart",
+                    "Tell remote voices apart",
                     isOn: $diarization.saving(in: "Speakers", $failure) {
                         try Config.setTranscription("diarization", to: $0)
                     })
-                note("Optional. They are labelled them 1, them 2, … Without these models every remote voice is “them”.")
                 Rule()
                 row(.diarization)
             }
 
             SettingsSection(
                 title: "Offline test",
-                note: "Speaks a sentence with the macOS voice, transcribes it, and runs the speaker models over it. Turn Wi-Fi off first to see that nothing needs the network. No recording of yours is used."
+                help: "Speaks a sentence with the macOS voice, transcribes it, and runs the speaker models over it. Turn Wi-Fi off first to see that nothing needs the network. No recording of yours is used."
             ) {
                 HStack(spacing: Studio.Space.s) {
                     Button("Run Test") { installer.runTest() }
@@ -333,10 +332,6 @@ struct ModelsPane: View {
                 }
             }
 
-            Text("When you press Download, your Mac asks Hugging Face for the files, and Hugging Face sees that request — your IP address and which files — under its own terms and privacy policy. Nothing about you, your recordings or your transcripts is sent. Each model’s licence is on its page; attribution is under About › Acknowledgements.")
-                .font(.system(size: 12))
-                .foregroundStyle(Studio.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: engine) { if engine == "omlx" { await refreshSpeechModels() } }
@@ -351,6 +346,12 @@ struct ModelsPane: View {
             Text("Transcription needs them; you can download them again.")
         }
     }
+
+    static let speechHelp = "Parakeet runs on this Mac. It is not included with Meetfacts, and nothing downloads until "
+        + "you press Download; after that, transcribing needs no network. Only the model chosen here is needed. "
+        + "An oMLX model runs on your oMLX server instead: recordings travel there.\n\nDownloading asks Hugging Face "
+        + "for the files, so it sees your IP address and which files, under its own terms. Nothing about you or "
+        + "your recordings is sent. Each model’s licence is on its page; attribution is under About › Acknowledgements."
 
     private func refreshSpeechModels() async {
         speechLoading = true

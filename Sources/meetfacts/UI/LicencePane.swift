@@ -64,12 +64,13 @@ struct LicencePane: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Studio.Space.xl) {
+        SettingsColumns {
             status
             if let record { installed(record) }
             // A licence that no longer grants Pro keeps the way to a key open:
             // "activate a working key here again" was a sentence with no field.
             if !grants { entry }
+        } trailing: {
             features
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -145,8 +146,8 @@ struct LicencePane: View {
             // No licence that works: the key below has to come from somewhere.
             if !grants {
                 BuyPro(enterKey: false)
+                    .settingsHelp("Polar’s checkout opens in your browser. The key arrives by email: copy it, then come back here.")
                     .padding(.top, Studio.Space.xs)
-                note("Polar’s checkout opens in your browser. The key arrives by email: copy it, then come back here.")
             }
         }
     }
@@ -187,7 +188,7 @@ struct LicencePane: View {
             guard let record else { return "" }
             return "Licensed to \(record.customerEmail.isEmpty ? "this Mac" : record.customerEmail)."
         case .trial:
-            return "Every Pro feature, with nothing to sign up for. When it ends the free tier keeps working and nothing you made is locked away."
+            return "Every Pro feature. Afterwards the free tier keeps working."
         case .free:
             if let record { return (runsPro() ? "" : "Recording and transcripts keep working. ") + fix(record) }
             if trialEnded != nil {
@@ -196,7 +197,7 @@ struct LicencePane: View {
                     : "Recording and transcripts keep working. Buy Pro to turn the features below back on."
             }
             if runsPro() { return "This run keeps Pro. Activate a key, or buy Pro, to keep it when Meetfacts restarts." }
-            return "Everything already recorded stays yours and stays readable. Pro adds the work below."
+            return "Recording and transcripts are free. Pro adds the rest."
         }
     }
 
@@ -214,8 +215,8 @@ struct LicencePane: View {
 
     private var entry: some View {
         SettingsSection(
-            title: record == nil ? "Licence" : "Another key",
-            note: record == nil
+            title: record == nil ? "Licence key" : "Another key",
+            help: record == nil
                 ? "Your key is in the confirmation email and in your Polar customer portal. "
                     + "Activating it tells Polar that this Mac is one of yours."
                 : "Activating another key replaces the licence above on this Mac."
@@ -249,10 +250,10 @@ struct LicencePane: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
                     .disabled(working != nil)
+                SettingsHelp(
+                    text: "Sent to Polar so you can recognise this Mac in your customer portal, and "
+                        + "deactivate it there. Change it to anything you like.")
             }
-            note(
-                "Sent to Polar so you can recognise this Mac in your customer portal, and "
-                    + "deactivate it there. Change it to anything you like.")
 
             DisclosureGroup(isExpanded: $showingDisclosure) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -417,10 +418,7 @@ struct LicencePane: View {
                         Text(feature.label)
                             .font(.system(size: 13))
                             .foregroundStyle(Studio.textPrimary)
-                        Text(feature.blurb)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Studio.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .settingsHelp(feature.blurb)
                     }
                 }
             }
