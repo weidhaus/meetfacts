@@ -65,6 +65,12 @@ enum Config {
         return model
     }
 
+    /// Whether a recording shows a live transcript while it records, on its
+    /// page in the library (`LiveTranscript`). Default on.
+    static func liveTranscriptEnabled() -> Bool {
+        load()?["live_transcript"] as? Bool ?? true
+    }
+
     /// Whether the system track is speaker-diarized after transcription so
     /// "them" becomes per-voice labels (or known names). Default on; needs
     /// the diarization models installed (Settings › Models), and

@@ -17,6 +17,9 @@ final class RecordingSession: @unchecked Sendable {
     /// What meetfacts knows about the meeting, resolved when recording starts.
     private(set) var meeting: MeetingContext?
     private let system = SystemAudioRecorder()
+    /// Each track's newest audio for the live transcript; empty when there
+    /// is none (`LiveTranscript.wanted`), decided when the session is made.
+    let liveTails: [LiveTrack: LiveAudioTail]
 
     /// What the menu's Sound Check reads while this session records.
     var micLevel: Float { mic.level.value }
@@ -319,6 +322,9 @@ final class RecordingSession: @unchecked Sendable {
             at: candidate, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         dir = candidate
+        liveTails = LiveTranscript.wanted() ? [.me: LiveAudioTail(), .them: LiveAudioTail()] : [:]
+        mic.tail = liveTails[.me]
+        system.tail = liveTails[.them]
         // Before any track exists, so no scan ever sees a track without it.
         liveLock = Self.lockLive(dir)
         // When there is a record: written before any audio, and fatal if the write fails.
