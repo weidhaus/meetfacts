@@ -54,6 +54,73 @@ struct MeetingSummary: Codable, Equatable {
     /// The host that wrote it when that was not this Mac (an oMLX server
     /// elsewhere); nil for a summary written here.
     var ranOn: String? = nil
+    /// The template it was written with (`SummaryTemplate.id`), and its name
+    /// then, so anything routing on it needs no lookup. Nil: written before
+    /// templates, which is General.
+    var template: String? = nil
+    var templateName: String? = nil
+    /// The template's own sections, in its order.
+    var sections: [Section] = []
+    /// The page's blocks in the template's order, with its headings. Nil is
+    /// the order every summary had before templates.
+    var layout: [Block]? = nil
+    /// The questions the person typed during the meeting ("?" notes), each
+    /// answered from the transcript or marked unanswered.
+    var answers: [Answer] = []
+
+    struct Section: Codable, Equatable {
+        var title: String
+        var items: [String] = []
+        /// For a paragraph section.
+        var text: String? = nil
+
+        var isEmpty: Bool { items.isEmpty && (text ?? "").isEmpty }
+    }
+
+    struct Block: Codable, Equatable {
+        /// A `SummaryTemplate.Section.Kind`'s raw value.
+        var kind: String
+        var title: String
+    }
+
+    struct Answer: Codable, Equatable {
+        var question: String
+        /// Nil when the meeting did not answer it — said, not guessed.
+        var answer: String?
+    }
+
+    static let defaultLayout = [
+        Block(kind: "decisions", title: "Decisions"), Block(kind: "actionItems", title: "Action Items"),
+        Block(kind: "keyPoints", title: "Key Points"),
+    ]
+
+    /// One block of the page, ready to show: the order and headings the
+    /// template set, each with its content. Empty blocks are left out.
+    enum Part: Equatable {
+        case list(String, [String])
+        case paragraph(String, String)
+        case actions(String)
+    }
+
+    var parts: [Part] {
+        var custom = sections.makeIterator()
+        var out: [Part] = []
+        for block in layout ?? Self.defaultLayout {
+            switch block.kind {
+            case "decisions": if !decisions.isEmpty { out.append(.list(block.title, decisions)) }
+            case "actionItems": if !actionItems.isEmpty { out.append(.actions(block.title)) }
+            case "keyPoints": if !keyPoints.isEmpty { out.append(.list(block.title, keyPoints)) }
+            default:
+                guard let section = custom.next(), !section.isEmpty else { continue }
+                if let text = section.text, !text.isEmpty {
+                    out.append(.paragraph(section.title, text))
+                } else {
+                    out.append(.list(section.title, section.items))
+                }
+            }
+        }
+        return out
+    }
 
     struct Coverage: Codable, Equatable {
         let coveredSeconds: Int
@@ -64,35 +131,45 @@ struct MeetingSummary: Codable, Equatable {
     /// showing a page for it would be showing nothing.
     var isEmpty: Bool {
         overview.isEmpty && keyPoints.isEmpty && decisions.isEmpty && actionItems.isEmpty
+            && sections.allSatisfy(\.isEmpty)
     }
 
     /// Readable rendering, written beside transcript.md.
-    func rendered(title: String) -> String {
+    func rendered(title: String, notes: MeetingNotes? = nil) -> String {
         var out = "# \(title)\n\n"
         if !overview.isEmpty { out += "\(overview)\n\n" }
-        if !decisions.isEmpty {
-            out += "## Decisions\n\n"
-            for d in decisions { out += "- \(d)\n" }
-            out += "\n"
-        }
-        if !actionItems.isEmpty {
-            out += "## Action items\n\n"
-            for a in actionItems {
-                out += "- [\(a.done ? "x" : " ")] \(a.task)"
-                if let owner = a.owner, !owner.isEmpty { out += " — **\(owner)**" }
+        for part in parts {
+            switch part {
+            case .paragraph(let heading, let text):
+                out += "## \(heading)\n\n\(text)\n\n"
+            case .list(let heading, let items):
+                out += "## \(heading)\n\n"
+                for item in items { out += "- \(item)\n" }
                 out += "\n"
+            case .actions(let heading):
+                out += "## \(heading)\n\n"
+                for a in actionItems {
+                    out += "- [\(a.done ? "x" : " ")] \(a.task)"
+                    if let owner = a.owner, !owner.isEmpty { out += " — **\(owner)**" }
+                    out += "\n"
+                }
+                out += "\n"
+            }
+        }
+        if !answers.isEmpty {
+            out += "## Your Questions\n\n"
+            for a in answers {
+                out += "- **\(a.question)** \(a.answer ?? "Not answered in the meeting.")\n"
             }
             out += "\n"
         }
-        if !keyPoints.isEmpty {
-            out += "## Notes\n\n"
-            for k in keyPoints { out += "- \(k)\n" }
-            out += "\n"
+        if let notes, !notes.isEmpty {
+            out += "## Your Notes\n\n\(notes.markdown)\n"
         }
         out += "---\n\n"
         // The window's words, so the file and the page cannot disagree.
         if let coverage { out += "*\(SessionStore.coverageText(coverage)).*\n\n" }
-        out += "*Written by \(engine)\(ranOn.map { " on \($0)" } ?? ""). Summaries can be wrong — transcript.md is the record.*\n"
+        out += "*Written by \(engine)\(ranOn.map { " on \($0)" } ?? "")\(templateName.map { ", \($0) template" } ?? ""). Summaries can be wrong — transcript.md is the record.*\n"
         return out
     }
 
@@ -122,11 +199,11 @@ struct MeetingSummary: Codable, Equatable {
     /// Markdown first, JSON second — the same ordering the transcript uses, so
     /// a crash between the two never leaves the canonical file without its
     /// readable twin.
-    func write(to dir: URL, title: String) throws {
+    func write(to dir: URL, title: String, notes: MeetingNotes? = nil) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        try Data(rendered(title: title).utf8)
+        try Data(rendered(title: title, notes: notes ?? MeetingNotes.load(in: dir)).utf8)
             .write(to: dir.appendingPathComponent("summary.md"), options: .atomic)
         try encoder.encode(self)
             .write(to: dir.appendingPathComponent("summary.json"), options: .atomic)
@@ -145,10 +222,14 @@ protocol SummaryEngine: Sendable {
     func availability() async -> SummaryAvailability
     /// Roughly how much transcript fits in one request, in characters.
     var contextBudget: Int { get }
-    func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary
+    /// In the template's shape, reading the person's notes alongside.
+    func summarize(
+        _ text: String, context: MeetingContext?, template: SummaryTemplate, notes: MeetingNotes?
+    ) async throws -> MeetingSummary
     /// Terse notes on one part of a transcript too long for one request,
-    /// for `summarize` to read in its place (`SummaryPrompt.condense`).
-    func condense(_ text: String) async throws -> String
+    /// for `summarize` to read in its place (`SummaryPrompt.condense`),
+    /// keeping whatever the person's notes from that part point at.
+    func condense(_ text: String, notes: MeetingNotes?) async throws -> String
 }
 
 enum SummaryAvailability: Equatable {
@@ -196,4 +277,36 @@ enum SummaryError: LocalizedError, CustomStringConvertible {
         case .needsPro: return "summaries are a Pro feature"
         }
     }
+}
+
+extension MeetingSummary {
+    /// Every key but the overview may be missing: a summary.json written
+    /// before templates has no sections, layout or answers, and must still
+    /// open — with the page it always had.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(overview: try c.decodeIfPresent(String.self, forKey: .overview) ?? "")
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        keyPoints = try c.decodeIfPresent([String].self, forKey: .keyPoints) ?? []
+        decisions = try c.decodeIfPresent([String].self, forKey: .decisions) ?? []
+        actionItems = try c.decodeIfPresent([ActionItem].self, forKey: .actionItems) ?? []
+        engine = try c.decodeIfPresent(String.self, forKey: .engine) ?? ""
+        generatedAt = try c.decodeIfPresent(Date.self, forKey: .generatedAt) ?? Date()
+        coverage = try c.decodeIfPresent(Coverage.self, forKey: .coverage)
+        ranOn = try c.decodeIfPresent(String.self, forKey: .ranOn)
+        template = try c.decodeIfPresent(String.self, forKey: .template)
+        templateName = try c.decodeIfPresent(String.self, forKey: .templateName)
+        sections = try c.decodeIfPresent([Section].self, forKey: .sections) ?? []
+        layout = try c.decodeIfPresent([Block].self, forKey: .layout)
+        answers = try c.decodeIfPresent([Answer].self, forKey: .answers) ?? []
+    }
+}
+
+extension SummaryEngine {
+    /// General, without notes: what every summary was before templates.
+    func summarize(_ text: String, context: MeetingContext?) async throws -> MeetingSummary {
+        try await summarize(text, context: context, template: .general, notes: nil)
+    }
+
+    func condense(_ text: String) async throws -> String { try await condense(text, notes: nil) }
 }
