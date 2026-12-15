@@ -229,6 +229,7 @@ struct NotesView: View {
                 .font(.system(size: 11))
         }
         .menuStyle(.borderlessButton)
+        .controlSize(.small)
         .fixedSize()
         .help("The template the summary is written with. Automatic picks one from the meeting’s title.")
     }
@@ -281,14 +282,12 @@ struct NotesView: View {
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(Studio.textSecondary)
                 .frame(width: 44, alignment: .trailing)
-            Image(systemName: Self.symbol(mark))
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(mark == .plain ? Studio.textSecondary.opacity(0.5) : Studio.accentInk)
-                .frame(width: 12)
-                .accessibilityLabel(Self.spoken(mark))
+            Self.markView(mark)
+            // The mark is the icon, so the text is shown without it, and an
+            // edit keeps it.
             TextField("", text: Binding(
-                get: { note.text },
-                set: { model.update(note.id, to: $0) }), axis: .vertical)
+                get: { note.parsed.body },
+                set: { model.update(note.id, to: Self.prefix(mark) + $0) }), axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .foregroundStyle(Studio.textPrimary)
@@ -305,6 +304,31 @@ struct NotesView: View {
         .padding(.horizontal, Studio.Space.s)
         .padding(.vertical, 3)
         .onHover { hovered = $0 ? note.id : (hovered == note.id ? nil : hovered) }
+    }
+
+    /// A small dot for a plain note, the mark's symbol for the others.
+    @ViewBuilder
+    static func markView(_ mark: MeetingNotes.Note.Mark) -> some View {
+        Group {
+            if mark == .plain {
+                Circle().fill(Studio.textSecondary.opacity(0.45)).frame(width: 4, height: 4)
+            } else {
+                Image(systemName: symbol(mark))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Studio.accentInk)
+            }
+        }
+        .frame(width: 12)
+        .accessibilityLabel(spoken(mark))
+    }
+
+    static func prefix(_ mark: MeetingNotes.Note.Mark) -> String {
+        switch mark {
+        case .plain: return ""
+        case .important: return "! "
+        case .question: return "? "
+        case .todo: return "[] "
+        }
     }
 
     static func symbol(_ mark: MeetingNotes.Note.Mark) -> String {
