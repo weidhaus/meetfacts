@@ -3,6 +3,7 @@ import AppKit
 import ArgumentParser
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 import UserNotifications
 
 @main
@@ -10,7 +11,7 @@ struct Meetfacts: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "meetfacts",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, ModelsCommand.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, SelfTest.self],
+        subcommands: [Run.self, Doctor.self, ModelsCommand.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, TranscribeCommand.self, SelfTest.self],
         defaultSubcommand: Run.self
     )
 
@@ -559,6 +560,13 @@ struct Doctor: ParsableCommand {
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     var shouldTerminate: () -> NSApplication.TerminateReply = { .terminateNow }
+    /// Files opened with Meetfacts: Finder's Open With, a drop on its Dock
+    /// icon, `open -a Meetfacts file.m4a` from a script.
+    var openFiles: ([URL]) -> Void = { _ in }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        openFiles(urls.filter(\.isFileURL))
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         shouldTerminate()
@@ -641,6 +649,11 @@ final class AppController {
     private var micOffNoted = false
     /// The Transcribe drop folder, while `voice_notes.enabled` is on.
     private var voiceNotes: VoiceNoteWatcher?
+    /// Audio and video files on their way into the library: dropped on the
+    /// icon or the window, chosen with Transcribe File…, opened from Finder.
+    private lazy var importer = SessionImporter(
+        root: { [weak self] in self?.root ?? Config.defaultRoot },
+        enqueue: { [transcription = self.transcription] dir in Task { await transcription.enqueue(dir) } })
     /// What the menu, the heartbeat and notifications call the recording
     /// running now: the meeting's title, else its date (`SessionStore`).
     private var recordingTitle: String?
@@ -710,6 +723,9 @@ final class AppController {
         // finalized either way rather than cut off by a terminate.
         SessionsWindowController.shared.onQuit = { [weak self] in self?.shutdown() }
         SessionsWindowController.shared.onRetryTranscription = { [weak self] in self?.retryTranscription($0) }
+        SessionsWindowController.shared.onImport = { [weak self] in self?.importer.add($0) }
+        menuBar.onTranscribeFile = { [weak self] in self?.chooseFilesToTranscribe() }
+        appDelegate.openFiles = { [weak self] in self?.importer.add($0) }
         SessionsWindowController.shared.activity = { [weak self] dir in
             guard let self else { return .idle }
             return Self.activity(
@@ -917,6 +933,23 @@ final class AppController {
             await transcription.resumePending(roots: roots)
         }
         applyVoiceNotes()
+        menuBar.acceptDrops(into: importer)
+    }
+
+    /// The menu's Transcribe File…: an open panel in front of whatever app
+    /// is, since Meetfacts lives in the menu bar and has no window to own it.
+    private func chooseFilesToTranscribe() {
+        let panel = NSOpenPanel()
+        panel.title = "Transcribe File"
+        panel.message = "Each file becomes a session in Meetfacts: transcribed on this Mac, speakers told apart. The files stay where they are."
+        panel.prompt = "Transcribe"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.audio, .movie]
+        NSApp.activate()
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        importer.add(panel.urls)
     }
 
     /// Start, stop or move the voice-note inbox to match the config, handing
@@ -926,7 +959,6 @@ final class AppController {
     private func applyVoiceNotes() {
         voiceNotes?.stop()
         voiceNotes = nil
-        menuBar.acceptVoiceNoteDrops(into: nil)
         guard Config.voiceNotesEnabled() else { return }
         let folders = VoiceNoteFolders(root: Config.voiceNotesFolder())
         do {
@@ -941,7 +973,6 @@ final class AppController {
         }
         watcher.start()
         voiceNotes = watcher
-        menuBar.acceptVoiceNoteDrops(into: folders)
         logError(Data("voice notes · watching \(folders.inbox.path)\n".utf8))
     }
 

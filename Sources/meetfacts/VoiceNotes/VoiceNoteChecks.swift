@@ -15,45 +15,46 @@ enum VoiceNoteChecks {
         try filing(c)
     }
 
-    /// The overlay says what the drop will do; these are its words.
+    /// The overlay says what the drop will do; these are its words. A drop
+    /// on the icon makes sessions (`SessionImporter`), not Inbox copies.
     private static func dropSummary(_ c: Checks) {
         let one = VoiceNoteDropSummary(
             audio: ["WhatsApp Audio 2026-10-26 at 13.16.42.opus"], seconds: 192)
-        c.expect(one.title, "Transcribe 1 voice note", "one note: counted in the title")
+        c.expect(one.title, "Transcribe 1 file", "one file: counted in the title")
         c.expect(
             one.details,
             [
                 "WhatsApp Audio 2026-10-26 at 13.16.42.opus",
                 "3 min 12 s · stays on this Mac",
-                "Text to ~/Transcribe/Output as .txt",
+                "Speakers, summary and search in Meetfacts",
             ],
-            "…named, timed, and where the text goes")
+            "…named, timed, and where it goes")
 
         let mixed = VoiceNoteDropSummary(
-            audio: ["a.m4a", "b.opus"], promised: 1, skipped: 2, seconds: nil, markdown: true)
-        c.expect(mixed.title, "Transcribe 3 voice notes", "promised files count too")
+            audio: ["a.m4a", "b.mov"], promised: 1, skipped: 2, seconds: nil)
+        c.expect(mixed.title, "Transcribe 3 files", "promised files count too")
         c.expect(
             mixed.details,
             [
                 "Stays on this Mac",
-                "Text to ~/Transcribe/Output as .md",
-                "2 files skipped — not audio",
+                "Speakers, summary and search in Meetfacts",
+                "2 files skipped — not audio or video",
             ],
-            "several: no single name, no length when one is unknown, Markdown, skips said")
+            "several: no single name, no length when one is unknown, skips said")
 
         let none = VoiceNoteDropSummary(skipped: 1)
         c.expect(none.title, "Nothing to transcribe", "nothing accepted: said plainly")
-        c.expect(none.details, ["Drop .m4a, .mp3, .ogg, .opus or .wav files"], "…with what would be")
+        c.expect(none.details, ["Drop audio or video files"], "…with what would be")
 
         c.expect(VoiceNoteDropSummary.duration(0.4), "1 s", "under a second rounds up to one")
         c.expect(VoiceNoteDropSummary.duration(42), "42 s", "seconds")
         c.expect(VoiceNoteDropSummary.duration(180), "3 min", "whole minutes")
         c.expect(VoiceNoteDropSummary.duration(3_870), "1 h 4 min", "hours")
-        c.expect(VoiceNoteDropSummary.added(1).title, "Added to the queue", "after the drop: one")
+        c.expect(VoiceNoteDropSummary.added(1).title, "Added to Meetfacts", "after the drop: one")
         c.expect(
             VoiceNoteDropSummary.added(1).details.first, "Your original stays where it was",
-            "…and the original was copied, not moved")
-        c.expect(VoiceNoteDropSummary.added(3).title, "3 added to the queue", "after the drop: several")
+            "…and the original was read, not moved")
+        c.expect(VoiceNoteDropSummary.added(3).title, "3 added to Meetfacts", "after the drop: several")
     }
 
     /// A file is handed on once it has stopped changing, and only once.
