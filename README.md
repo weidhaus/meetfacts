@@ -22,9 +22,9 @@ A meeting recorder for macOS that transcribes on your Mac, works out who said wh
 </p>
 
 <p align="center">
-  <a href="docs/media/meetfacts.mp4"><img src="docs/media/meetfacts.gif" width="720" alt="Meetfacts demo: start recording from the menu bar, two audio tracks fill, then a speaker-tagged transcript and a summary with action items"></a>
+  <a href="docs/media/meetfacts.mp4"><img src="docs/media/meetfacts.gif" width="720" alt="Meetfacts demo: two-track recording with a live transcript, notes during the call, speaker naming, a summary with action items, asking an AI app about meetings, and file import and export"></a>
   <br>
-  <sub><a href="docs/media/meetfacts.mp4">Watch with sound (MP4, 21 s)</a></sub>
+  <sub><a href="docs/media/meetfacts.mp4">Watch with sound (MP4, 34 s)</a></sub>
 </p>
 
 Meetfacts records both sides of a call, your microphone and everyone else's
