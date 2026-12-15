@@ -44,6 +44,9 @@ final class MicRecorder: @unchecked Sendable {
 
     /// Loudness of the latest buffer, for the menu's Sound Check.
     let level = AudioLevel()
+    /// The live transcript's copy of the newest audio, while one is wanted
+    /// (`RecordingSession`). Set before `start`.
+    var tail: LiveAudioTail?
 
     /// `file` and `firstBufferAt` are the only state shared between the main
     /// thread and the audio tap callback, so they live behind this lock. The
@@ -752,6 +755,7 @@ final class MicRecorder: @unchecked Sendable {
             guard let self else { return }
             self.level.push(buffer)
             guard let file = self.file else { return }
+            self.tail?.push(buffer)
             self.markBuffer()
             self.padIfPending(file)
 
@@ -817,6 +821,7 @@ final class MicRecorder: @unchecked Sendable {
                 guard let source, let mono = try Self.convert(source, with: converter) else { return }
                 self.level.push(mono)
                 guard let file else { return }
+                self.tail?.push(mono)
                 self.padIfPending(file)
                 try file.write(from: mono)
                 self.wrote(AVAudioFramePosition(mono.frameLength))
