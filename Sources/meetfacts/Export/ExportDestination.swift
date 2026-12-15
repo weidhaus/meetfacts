@@ -41,7 +41,7 @@ struct ExportDestination: Codable, Identifiable, Equatable {
             case .folder: return "folder"
             case .slack: return "number"
             case .notion: return "doc.richtext"
-            case .webhook: return "point.3.connected.trianglepath.dotted"
+            case .webhook: return "link"
             }
         }
 

@@ -138,10 +138,16 @@ enum Summarizer {
     /// outcome is kept for the window (`SummaryFailure`): why it failed, in
     /// its words, or nothing once a summary lands.
     @discardableResult
+    ///
+    /// `template` is a template's id, chosen for this run (the window's menu,
+    /// `--template`); nil lets the session's own choice and the rules decide
+    /// (`SummaryTemplate.resolve`).
     static func summarize(
-        session dir: URL, onProgress: (@Sendable (Stage) -> Void)? = nil
+        session dir: URL, template: String? = nil, onProgress: (@Sendable (Stage) -> Void)? = nil
     ) async throws -> MeetingSummary {
-        let summary = try await keepingOutcome(in: dir) { try await write(session: dir, onProgress: onProgress) }
+        let summary = try await keepingOutcome(in: dir) {
+            try await write(session: dir, template: template, onProgress: onProgress)
+        }
         // Notes already exported to a folder take the new summary in.
         await Exports.refreshFolders(dir)
         return summary
@@ -163,7 +169,7 @@ enum Summarizer {
     }
 
     private static func write(
-        session dir: URL, onProgress: (@Sendable (Stage) -> Void)?
+        session dir: URL, template chosen: String?, onProgress: (@Sendable (Stage) -> Void)?
     ) async throws -> MeetingSummary {
         // Pro, however it was asked for. Summarizing is the whole of what
         // Meetfacts adds on top of a recorder, so gating only the automatic half
@@ -180,8 +186,13 @@ enum Summarizer {
         }
 
         let meeting = loadMeeting(in: dir)
+        let template = SummaryTemplate.resolve(session: dir, chosen: chosen).template
+        let notes = MeetingNotes.load(in: dir)
         var summary = try await summarize(
-            transcript, context: meeting, engine: engine, onProgress: onProgress)
+            transcript, context: meeting, engine: engine, template: template,
+            notes: notes.isEmpty ? nil : notes, onProgress: onProgress)
+        summary.template = template.id
+        summary.templateName = template.name
         // Re-summarizing must not lose what was already ticked off, nor strand
         // the reminders those ticks were linked to.
         if let old = SessionStore.summary(in: dir) {
@@ -191,7 +202,7 @@ enum Summarizer {
         // is about to have rather than the date it is about to stop being.
         nameIfUnnamed(dir, from: summary)
         let pushed = pushToReminders(summary, dir: dir) ?? summary
-        try pushed.write(to: dir, title: SessionStore.summaryTitle(in: dir))
+        try pushed.write(to: dir, title: SessionStore.summaryTitle(in: dir), notes: notes)
         return pushed
     }
 
@@ -254,22 +265,32 @@ enum Summarizer {
     /// they reach (`coverage`).
     static func summarize(
         _ transcript: Transcript, context: MeetingContext?, engine: SummaryEngine,
+        template: SummaryTemplate = .general, notes: MeetingNotes? = nil,
         onProgress: (@Sendable (Stage) -> Void)? = nil
     ) async throws -> MeetingSummary {
         let budget = engine.contextBudget
         var pieces = turns(of: transcript)
         for _ in 0..<condenseRounds where joined(pieces).count > budget {
             let parts = groups(pieces, size: budget)
-            var notes: [Piece] = []
+            var condensed: [Piece] = []
+            var from = 0
             for (index, part) in parts.enumerated() {
                 onProgress?(.condensing(part: index + 1, of: parts.count))
+                let to = part.last?.reach ?? from
+                // Only the notes typed while this part was said: each part
+                // is condensed on its own, and a note about minute 40 means
+                // nothing to the part that ends at minute 10.
+                let during = notes?.during(from: from, to: to)
+                from = to
                 // Notes cut off at the reply limit throw (`OMLXEngine.reply`),
                 // and the summary fails saying the model ran out of room:
                 // never a summary of the part's start, counted as all of it.
-                notes.append(Piece(text: try await engine.condense(joined(part)), reach: part.last?.reach ?? 0))
+                condensed.append(Piece(
+                    text: try await engine.condense(joined(part), notes: during?.isEmpty == false ? during : nil),
+                    reach: part.last?.reach ?? 0))
             }
-            guard joined(notes).count < joined(pieces).count else { break }
-            pieces = notes
+            guard joined(condensed).count < joined(pieces).count else { break }
+            pieces = condensed
         }
         onProgress?(.writing)
         var used = -1
@@ -279,7 +300,8 @@ enum Summarizer {
         if kept.isEmpty, let first = pieces.first {
             kept = [Piece(text: String(first.text.prefix(budget)), reach: first.reach)]
         }
-        var summary = try await engine.summarize(joined(Array(kept)), context: context)
+        var summary = try await engine.summarize(
+            joined(Array(kept)), context: context, template: template, notes: notes)
         if kept.count < pieces.count {
             summary.coverage = .init(coveredSeconds: kept.last?.reach ?? 0, totalSeconds: pieces.last?.reach ?? 0)
         }

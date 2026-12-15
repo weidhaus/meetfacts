@@ -10,7 +10,7 @@ struct Meetfacts: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "meetfacts",
         abstract: "Local meeting recorder + transcriber. Records mic and system audio as two tracks, then transcribes on-device.",
-        subcommands: [Run.self, Doctor.self, ModelsCommand.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, SelfTest.self, LiveBench.self],
+        subcommands: [Run.self, Doctor.self, ModelsCommand.self, Devices.self, MeetingCommand.self, NotifyCommand.self, SummarizeCommand.self, ConfigCommand.self, Install.self, BundleCommand.self, Speakers.self, Diarize.self, SessionsCommand.self, MCPCommand.self, SelfTest.self, LiveBench.self],
         defaultSubcommand: Run.self
     )
 
@@ -266,7 +266,25 @@ struct SummarizeCommand: ParsableCommand {
     @Flag(name: .long, help: "Turn on automatic summaries after each transcript.")
     var enable: Bool = false
 
+    @Flag(name: .long, help: "List the summary templates, and which this session would get.")
+    var templates: Bool = false
+
+    @Option(name: .long, help: "Template to summarize with, by id (see --templates). Remembered for the session.")
+    var template: String?
+
     func run() throws {
+        if templates {
+            let dir = try? Speakers.resolveSession(session)
+            let picked = dir.map { SummaryTemplate.resolve(session: $0) }
+            for t in SummaryTemplate.all() {
+                let mark = t.id == picked?.template.id ? "•" : " "
+                let edited = t.isBuiltIn && SummaryTemplate.isEdited(t.id) ? " (edited)" : (t.isBuiltIn ? "" : " (yours)")
+                print("\(mark) \(t.id.padding(toLength: 20, withPad: " ", startingAt: 0)) \(t.name)\(edited)")
+            }
+            if let picked, let why = picked.reason.sentence { print("\n• \(why).") }
+            print("\nYour templates: \((SummaryTemplate.folder.path as NSString).abbreviatingWithTildeInPath)")
+            return
+        }
         if models {
             try runBlocking { try await Self.listModels() }
             return
@@ -293,9 +311,15 @@ struct SummarizeCommand: ParsableCommand {
         if model != nil || enable { return }
 
         let dir = try Speakers.resolveSession(session)
+        if let template {
+            guard SummaryTemplate.named(template) != nil else {
+                throw ValidationError("No template called “\(template)”. meetfacts summarize --templates lists them.")
+            }
+            try SummaryTemplate.setChoice(template, in: dir)
+        }
         let summary = try runBlocking { try await Summarizer.summarize(session: dir) }
         print()
-        print(summary.rendered(title: dir.lastPathComponent))
+        print(summary.rendered(title: dir.lastPathComponent, notes: MeetingNotes.load(in: dir)))
     }
 
     private static func listModels() async throws {
@@ -700,6 +724,7 @@ final class AppController {
         SessionsWindowController.shared.isStopping = { [weak self] in self?.resuming == true && self?.stopOnceStarted == true }
         SessionsWindowController.shared.onSetPaused = { [weak self] in self?.setPaused($0) }
         menuBar.onToggle = { [weak self] in self?.toggle() }
+        menuBar.onTakeNotes = { [weak self] in self?.takeNotes() }
         menuBar.onPause = { [weak self] in
             guard let self else { return }
             self.setPaused(self.phase != .paused)
@@ -1502,6 +1527,7 @@ final class AppController {
                     recording: true, elapsed: "0:00", title: self.recordingTitle, mic: newSession.micName)
                 self.activityChanged()
                 self.consent.recordingStarted()
+                if Config.notesOpenOnRecord() { self.takeNotes() }
                 self.ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
                     [weak self] _ in
                     MainActor.assumeIsolated { self?.tick() }
@@ -1531,6 +1557,16 @@ final class AppController {
             // A quit that waited for this start: its recording is saved now.
             self.replyToQuit()
         }
+    }
+
+    /// The Notes panel for the recording, its notes stamped with how far
+    /// into it they were typed (`RecordingSession.captured`, pauses left
+    /// out, as the transcript counts).
+    private func takeNotes() {
+        guard let session else { return }
+        NotesPanel.shared.show(
+            session: session.dir, title: recordingTitle ?? SessionStore.load(dir: session.dir).title,
+            elapsed: { [weak session] in session?.captured() })
     }
 
     /// `automatically`: auto-stop ended it, and says so. `endedAt`, and
@@ -1568,6 +1604,7 @@ final class AppController {
             "\(Health.stamp()) ○ stopped\(automatically ? " (auto)" : "") · \(elapsed) · \(session.dir.path)\n".utf8
         ))
         let dir = session.dir
+        NotesPanel.shared.recordingStopped(dir)
         let key = TranscriptionCoordinator.key(dir)
         handingOver.insert(key)
         self.session = nil

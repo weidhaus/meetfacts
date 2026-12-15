@@ -539,9 +539,10 @@ struct ExportEditor: View {
         (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
     }
 
-    /// Templates the summaries so far were written with.
+    /// Every summary template there is, then any older summary's that is
+    /// gone since.
     static func knownTemplates(root: URL = Config.resolveRoot(cliOverride: nil)) -> [String] {
-        var seen: [String] = []
+        var seen = SummaryTemplate.all().map(\.name)
         for dir in SessionStore.folders(in: root).suffix(200) {
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("summary.json")),
                 let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -550,7 +551,7 @@ struct ExportEditor: View {
             else { continue }
             seen.append(name)
         }
-        return seen.sorted()
+        return seen
     }
 
     static func knownApps(root: URL = Config.resolveRoot(cliOverride: nil)) -> [String] {
