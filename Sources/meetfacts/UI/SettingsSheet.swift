@@ -909,6 +909,12 @@ enum SummarySettingsNotes {
 }
 
 private struct SummarySettings: View {
+    /// "about 55 min" for the menu, where "minutes of talk" ran past the card.
+    static func short(_ chars: Int) -> String {
+        SummarySettingsNotes.spokenLength(chars)
+            .replacingOccurrences(of: " minutes of talk", with: " min").replacingOccurrences(of: " of talk", with: "")
+    }
+
     @Environment(SessionsModel.self) private var model
     @State private var automatic = Config.summaryEnabled()
     @State private var autoName = Config.autoNameSessions()
@@ -1005,14 +1011,15 @@ private struct SummarySettings: View {
                             }
                         }
                     ) {
-                        Text("Default, " + SummarySettingsNotes.spokenLength(OMLXEngine.defaultContextChars)).tag(0)
+                        Text("Default · " + Self.short(OMLXEngine.defaultContextChars)).tag(0)
                         ForEach([18_000, 40_000, 80_000, 200_000], id: \.self) { size in
-                            Text(SummarySettingsNotes.spokenLength(size).prefix(1).uppercased() + SummarySettingsNotes.spokenLength(size).dropFirst())
+                            Text(Self.short(size).prefix(1).uppercased() + Self.short(size).dropFirst())
                                 .tag(size)
                         }
                     }
                     .pickerStyle(.menu)
-                    .fixedSize()
+                    // No fixedSize: in a narrow card the menu truncates rather
+                    // than running past the card's edge.
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
