@@ -213,7 +213,7 @@ struct ExportEditor: View {
                 .font(.system(size: 22))
                 .foregroundStyle(Studio.accentInk)
             VStack(alignment: .leading, spacing: 2) {
-                Text(isNew ? "New \(draft.kind.shortLabel) Destination" : draft.displayName)
+                Text(draft.kind.label)
                     .font(.system(size: 17, weight: .semibold))
                 TextField("Name", text: $draft.name, prompt: Text(ExportSettingsText.suggestedName(draft.kind)))
                     .textFieldStyle(.roundedBorder)
@@ -268,19 +268,12 @@ struct ExportEditor: View {
             Spacer()
             Button("Choose…", action: chooseFolder)
         }
-        LabeledContent("Subfolder") {
-            TextField("Subfolder", text: $draft.subfolder, prompt: Text("Meetings/{year}"))
-                .textFieldStyle(.roundedBorder)
+        Grid(alignment: .leading, horizontalSpacing: Studio.Space.s, verticalSpacing: Studio.Space.s) {
+            field("Subfolder", $draft.subfolder, "Meetings/{year}")
+            field("File name", $draft.fileName, ExportDestination.defaultFileName)
+            field("Tags", $tags, "meeting, work")
         }
-        LabeledContent("File name") {
-            TextField("File name", text: $draft.fileName, prompt: Text(ExportDestination.defaultFileName))
-                .textFieldStyle(.roundedBorder)
-        }
-        note("Use {date} {time} {year} {month} {day} {title} {app} {template}.")
-        LabeledContent("Tags") {
-            TextField("Tags", text: $tags, prompt: Text("meeting, work"))
-                .textFieldStyle(.roundedBorder)
-        }
+        note("Names can use {date} {time} {year} {month} {day} {title} {app} {template}.")
         Toggle("Link people as [[Name]] for Obsidian", isOn: $draft.wikiLinks)
         note("Notes have properties Obsidian and Dataview read: date, people, app, template, tags. A note you edit afterwards is never overwritten.")
     }
@@ -298,11 +291,13 @@ struct ExportEditor: View {
         note(draft.trigger == .automatic
             ? "After the summary is written, or after the transcript when summaries aren’t automatic. Each meeting once."
             : "From the Send button above a recording.")
-        ruleField("Summary template", $templates, "Sales call, 1:1", suggestions: Self.knownTemplates())
-        ruleField("Title contains", $includes, "Acme, Demo", suggestions: [])
-        ruleField("Title doesn’t contain", $excludes, "Private, 1:1", suggestions: [])
-        ruleField("App", $apps, "Zoom, Google Meet", suggestions: Self.knownApps())
-        ruleField("With any of", $people, "Ana, Ben", suggestions: [])
+        Grid(alignment: .leading, horizontalSpacing: Studio.Space.s, verticalSpacing: Studio.Space.s) {
+            field("Summary template", $templates, "Sales call, 1:1", suggestions: Self.knownTemplates())
+            field("Title contains", $includes, "Acme, Demo")
+            field("Title doesn’t contain", $excludes, "Private, 1:1")
+            field("App", $apps, "Zoom, Google Meet", suggestions: Self.knownApps())
+            field("With any of", $people, "Ana, Ben")
+        }
         Stepper(value: $draft.rules.minMinutes, in: 0...240, step: 5) {
             Text(draft.rules.minMinutes == 0 ? "Any length" : "\(draft.rules.minMinutes) minutes or longer")
         }
@@ -310,8 +305,12 @@ struct ExportEditor: View {
         note("Leave a rule empty to take every meeting. Several words in one rule mean any of them.")
     }
 
-    private func ruleField(_ label: String, _ text: Binding<String>, _ prompt: String, suggestions: [String]) -> some View {
-        LabeledContent(label) {
+    /// A labelled text field in a grid row, so every field starts at the
+    /// same edge; with suggestions, a menu beside it adds one.
+    private func field(_ label: String, _ text: Binding<String>, _ prompt: String, suggestions: [String] = []) -> some View {
+        GridRow {
+            Text(label)
+                .gridColumnAlignment(.trailing)
             HStack(spacing: Studio.Space.xs) {
                 TextField(label, text: text, prompt: Text(prompt))
                     .textFieldStyle(.roundedBorder)

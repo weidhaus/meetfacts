@@ -64,6 +64,10 @@ struct ExportMeeting: Equatable {
     static func droppingTitle(_ markdown: String) -> String {
         var lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
         if lines.first?.hasPrefix("# ") == true { lines.removeFirst() }
+        // …then the engine line, which says which model wrote it: a note
+        // for the record on disk, noise in someone's vault or channel.
+        while lines.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeFirst() }
+        if lines.first?.hasPrefix("engine: ") == true { lines.removeFirst() }
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

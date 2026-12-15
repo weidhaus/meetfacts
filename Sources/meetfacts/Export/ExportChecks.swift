@@ -126,6 +126,8 @@ enum ExportChecks {
         c.expect(lean.contains("— **Ana Ruiz**"), true, "owners in bold without links")
         c.expect(lean.contains("people:") || lean.contains("Transcript") || lean.contains("Decisions"), false,
                  "fields not chosen are not there at all")
+        c.expect(ExportMeeting.droppingTitle("# Acme\n\nengine: parakeet (v3)\n\n**[0:00] me:** Hi\n"),
+                 "**[0:00] me:** Hi", "the transcript without its title and engine line")
         c.expect(ExportRender.yaml("say \"hi\"\nnow"), #""say \"hi\" now""#, "YAML strings escaped, one line")
     }
 
