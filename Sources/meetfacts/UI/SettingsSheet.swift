@@ -163,29 +163,61 @@ struct SettingsSheet: View {
 struct SettingsColumns<Leading: View, Trailing: View>: View {
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
-    @State private var wide = true
 
     /// Two cards of at least this width, and the gap between them.
     static var twoColumns: CGFloat { 2 * 360 + Studio.Space.xl }
 
     var body: some View {
-        Group {
-            if wide {
-                HStack(alignment: .top, spacing: Studio.Space.xl) {
-                    VStack(alignment: .leading, spacing: Studio.Space.xl) { leading }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .leading, spacing: Studio.Space.xl) { trailing }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: Studio.Space.xl) {
-                    leading
-                    trailing
-                }
-            }
+        // A layout, not a width read after the fact: the first frame is
+        // already right, so nothing reflows (and a narrow pane never draws
+        // as two squeezed columns first).
+        ColumnsLayout(minimum: Self.twoColumns, gap: Studio.Space.xl) {
+            VStack(alignment: .leading, spacing: Studio.Space.xl) { leading }
+            VStack(alignment: .leading, spacing: Studio.Space.xl) { trailing }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: Bool.self) { $0.size.width >= Self.twoColumns } action: { wide = $0 }
+    }
+}
+
+/// Two subviews side by side, each half the width, from `minimum` up;
+/// below it, one above the other at the full width.
+private struct ColumnsLayout: Layout {
+    let minimum: CGFloat
+    let gap: CGFloat
+
+    private func frames(_ width: CGFloat, _ subviews: Subviews) -> [CGRect] {
+        guard subviews.count == 2 else {
+            var y: CGFloat = 0
+            return subviews.map { view in
+                let h = view.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+                defer { y += h + gap }
+                return CGRect(x: 0, y: y, width: width, height: h)
+            }
+        }
+        if width >= minimum {
+            let column = (width - gap) / 2
+            return subviews.enumerated().map { index, view in
+                let h = view.sizeThatFits(ProposedViewSize(width: column, height: nil)).height
+                return CGRect(x: CGFloat(index) * (column + gap), y: 0, width: column, height: h)
+            }
+        }
+        let top = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        let bottom = subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        return [CGRect(x: 0, y: 0, width: width, height: top),
+                CGRect(x: 0, y: top + gap, width: width, height: bottom)]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? minimum
+        let height = frames(width, subviews).map(\.maxY).max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(bounds.width, subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
     }
 }
 
