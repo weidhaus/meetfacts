@@ -240,7 +240,7 @@ struct MCPTool {
             name: "search_transcripts", title: "Search what was said",
             description: "Find what was said across every transcript. Returns the matching paragraphs with meeting, "
                 + "time and speaker, plus the paragraphs around them, so most questions are answered without "
-                + "reading whole transcripts. Matching ignores case and accents. Use speaker \"me\" for what the "
+                + "reading whole transcripts. Matching ignores case. Use speaker \"me\" for what the "
                 + "user said themself, e.g. commitments like \"I'll\" or \"I will\".",
             properties: [
                 "query": text("Words to find. By default every word must be in the same paragraph; put a phrase in quotes to keep it together."),

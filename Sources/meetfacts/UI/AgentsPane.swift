@@ -44,8 +44,9 @@ struct AgentsPane: View {
 
             SettingsSection(
                 title: "What agents may read",
-                note: "What an agent reads goes to that app’s AI provider, under its terms. With LM Studio the model "
-                    + "runs on this Mac and nothing leaves it.",
+                note: "To keep one recording away from every agent, right-click it in the library and choose Hide "
+                    + "from AI Agents.\n\nWhat an agent reads goes to that app’s AI provider, under its terms. With "
+                    + "LM Studio the model runs on this Mac and nothing leaves it.",
                 failure: failure
             ) {
                 Toggle(
@@ -75,8 +76,6 @@ struct AgentsPane: View {
                         try AgentAccess.set("edits", to: $0)
                     })
                 note("Nothing else is ever changed or deleted.")
-
-                note("To keep one recording away from every agent, right-click it in the library and choose Hide from AI Agents.")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

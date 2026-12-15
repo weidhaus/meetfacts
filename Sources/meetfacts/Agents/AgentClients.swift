@@ -31,7 +31,7 @@ enum AgentClient: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .claudeDesktop: return "The Claude app on this Mac. Restart it after connecting."
-        case .claudeCode: return "Every project, through `claude mcp add --scope user`."
+        case .claudeCode: return "Every project you open in Claude Code."
         case .cursor: return "All workspaces (~/.cursor/mcp.json)."
         case .codex: return "The Codex CLI and the ChatGPT app (~/.codex/config.toml)."
         case .lmStudio: return "Runs a local model: nothing you recorded leaves this Mac."
