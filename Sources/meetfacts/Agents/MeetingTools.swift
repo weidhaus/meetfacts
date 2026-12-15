@@ -157,21 +157,7 @@ struct MeetingTools {
                 here += 1
                 total += 1
                 guard hits.count < limit else { continue }
-                var hit: [String: Any] = [
-                    "meeting_id": session.id,
-                    "meeting": session.title,
-                    "at": Format.clock(block.startMs),
-                    "speaker": block.speaker,
-                    "text": Self.excerpt(block.text, around: needles),
-                ]
-                if let date = session.date { hit["date"] = Self.stamp(date) }
-                if context > 0 {
-                    let before = blocks[max(0, index - context)..<index].map(Self.line)
-                    let after = blocks[(index + 1)..<min(blocks.count, index + 1 + context)].map(Self.line)
-                    if !before.isEmpty { hit["before"] = before }
-                    if !after.isEmpty { hit["after"] = after }
-                }
-                hits.append(hit)
+                hits.append(Self.hit(blocks, index, in: session, needles: needles, context: context))
             }
             if here > 0 { perMeeting.append(["meeting_id": session.id, "meeting": session.title, "hits": here]) }
         }
@@ -183,6 +169,27 @@ struct MeetingTools {
         }
         if total == 0 { result["note"] = emptyNote() }
         return Self.json(result)
+    }
+
+    /// One search hit: the paragraph, cut down around the match, and the
+    /// paragraphs either side of it.
+    private static func hit(
+        _ blocks: [TranscriptBlock], _ index: Int, in session: Session, needles: [String], context: Int
+    ) -> [String: Any] {
+        let block = blocks[index]
+        var hit: [String: Any] = [
+            "meeting_id": session.id,
+            "meeting": session.title,
+            "at": Format.clock(block.startMs),
+            "speaker": block.speaker,
+            "text": excerpt(block.text, around: needles),
+        ]
+        if let date = session.date { hit["date"] = stamp(date) }
+        let before = blocks[max(0, index - context)..<index].map(line)
+        let after = blocks[(index + 1)..<min(blocks.count, index + 1 + context)].map(line)
+        if !before.isEmpty { hit["before"] = before }
+        if !after.isEmpty { hit["after"] = after }
+        return hit
     }
 
     // MARK: - get_meeting
