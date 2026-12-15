@@ -79,6 +79,14 @@ enum ImportExportChecks {
                  "JSON: words carry their own times")
         c.expect(parsed?["speakers"] as? [String] ?? [], ["Me", "Anna", "Ben"], "JSON: speakers in order of speaking")
 
+        var imported = source
+        imported.imported = true
+        imported.transcript.segments[0].speaker = "them"
+        imported.transcript.segments[2].speaker = "them 2"
+        c.expect(TranscriptExport.speakers(of: imported.transcript, imported: true), ["Speaker 1", "Anna", "Speaker 2"],
+                 "an imported file's unnamed voices are Speaker 1, 2…, not Them")
+        c.expect(TranscriptExport.speaker("them 2", mic: nil), "Them 2", "…and a meeting's stay Them")
+
         wrapping(c)
         cueRules(c)
         try wordFile(c)

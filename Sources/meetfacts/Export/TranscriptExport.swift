@@ -75,14 +75,19 @@ enum TranscriptExport {
         var duration: TimeInterval?
         var transcript: Transcript
         var words = WordTimings()
+        /// Made from a file (`MediaImport`): nobody in it is "me" or "them",
+        /// so its unnamed voices are Speaker 1, Speaker 2…
+        var imported = false
     }
 
     /// The session's transcript, read for export: nil when it has none that reads.
     static func source(for session: Session) -> Source? {
         guard let transcript = try? Transcript.read(from: session.dir, rewriting: false) else { return nil }
+        let meta = (try? Data(contentsOf: session.dir.appendingPathComponent("meta.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         return Source(
             title: session.title, date: session.date, duration: session.duration, transcript: transcript,
-            words: WordTimings.read(from: session.dir))
+            words: WordTimings.read(from: session.dir), imported: meta?[MediaImport.metaKey] != nil)
     }
 
     static func render(_ source: Source, as format: FileFormat, options: Options = Options()) -> String {
@@ -98,20 +103,21 @@ enum TranscriptExport {
     // MARK: - Speakers
 
     /// A label as a reader should see it: "me" is the microphone's name, or
-    /// Me; the voices nobody has named yet are Them, Them 2…
-    static func speaker(_ label: String, mic: String?) -> String {
+    /// Me; the voices nobody has named yet are Them, Them 2… in a meeting,
+    /// and Speaker 1, Speaker 2… in an imported file, which has no "us".
+    static func speaker(_ label: String, mic: String?, imported: Bool = false) -> String {
         let lower = label.lowercased()
         if lower == "me" { return mic.flatMap { $0.isEmpty ? nil : $0 } ?? "Me" }
-        if lower == "them" { return "Them" }
-        if lower.hasPrefix("them "), let n = Int(lower.dropFirst(5)) { return "Them \(n)" }
+        if lower == "them" { return imported ? "Speaker 1" : "Them" }
+        if lower.hasPrefix("them "), let n = Int(lower.dropFirst(5)) { return imported ? "Speaker \(n)" : "Them \(n)" }
         return label
     }
 
     /// Everyone who speaks, in the order they first do.
-    static func speakers(of transcript: Transcript) -> [String] {
+    static func speakers(of transcript: Transcript, imported: Bool = false) -> [String] {
         var seen: [String] = []
         for segment in transcript.segments where !WordTimings.normalized(segment.text).isEmpty {
-            let name = speaker(segment.speaker, mic: transcript.mic)
+            let name = speaker(segment.speaker, mic: transcript.mic, imported: imported)
             if !seen.contains(name) { seen.append(name) }
         }
         return seen
@@ -133,7 +139,7 @@ enum TranscriptExport {
         case pause(String)
     }
 
-    static func pieces(of transcript: Transcript) -> [Piece] {
+    static func pieces(of transcript: Transcript, imported: Bool = false) -> [Piece] {
         var out: [Piece] = []
         var pauses = transcript.pauses ?? []
         var lastEnd: Int?
@@ -145,7 +151,7 @@ enum TranscriptExport {
                 out.append(.pause(pauses.removeFirst().marker))
                 paused = true
             }
-            let name = speaker(segment.speaker, mic: transcript.mic)
+            let name = speaker(segment.speaker, mic: transcript.mic, imported: imported)
             if !paused, let lastEnd, segment.start_ms - lastEnd < 2_000,
                 case .paragraph(var current)? = out.last, current.speaker == name
             {
@@ -165,7 +171,7 @@ enum TranscriptExport {
         var parts: [String] = []
         if let date = source.date { parts.append(date.formatted(date: .abbreviated, time: .shortened)) }
         if let duration = source.duration, duration > 0 { parts.append(Format.duration(duration)) }
-        let names = speakers(of: source.transcript)
+        let names = speakers(of: source.transcript, imported: source.imported)
         if !names.isEmpty { parts.append(names.joined(separator: ", ")) }
         return parts.joined(separator: " · ")
     }
@@ -178,7 +184,7 @@ enum TranscriptExport {
             if !line.isEmpty { lines.append(line) }
             lines.append("")
         }
-        for piece in pieces(of: source.transcript) {
+        for piece in pieces(of: source.transcript, imported: source.imported) {
             switch piece {
             case .pause(let marker):
                 lines += [marker, ""]
@@ -199,7 +205,7 @@ enum TranscriptExport {
             let line = summaryLine(source)
             if !line.isEmpty { lines += ["*\(line)*", ""] }
         }
-        for piece in pieces(of: source.transcript) {
+        for piece in pieces(of: source.transcript, imported: source.imported) {
             switch piece {
             case .pause(let marker):
                 lines += ["*\(marker)*", ""]
@@ -290,7 +296,7 @@ enum TranscriptExport {
         for segment in source.transcript.segments {
             let words = timedWords(segment, source.words).words
             guard !words.isEmpty else { continue }
-            let name = speaker(segment.speaker, mic: source.transcript.mic)
+            let name = speaker(segment.speaker, mic: source.transcript.mic, imported: source.imported)
             var turnStart = name != lastSpeaker
             var run: [TimedWord] = []
             func texts(_ run: [TimedWord]) -> [String] {
@@ -387,7 +393,7 @@ enum TranscriptExport {
             let text = WordTimings.normalized(segment.text)
             guard !text.isEmpty else { continue }
             var entry: [String: Any] = [
-                "speaker": speaker(segment.speaker, mic: transcript.mic),
+                "speaker": speaker(segment.speaker, mic: transcript.mic, imported: source.imported),
                 "start_ms": segment.start_ms,
                 "end_ms": segment.end_ms,
                 "text": text,
@@ -402,7 +408,7 @@ enum TranscriptExport {
         }
         var root: [String: Any] = [
             "title": source.title,
-            "speakers": speakers(of: transcript),
+            "speakers": speakers(of: transcript, imported: source.imported),
             "segments": segments,
             "engine": transcript.engine,
             "model": transcript.model,
