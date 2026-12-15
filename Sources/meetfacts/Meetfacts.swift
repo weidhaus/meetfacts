@@ -937,7 +937,7 @@ final class AppController {
             await transcription.resumePending(roots: roots)
         }
         applyVoiceNotes()
-        if let importer { menuBar.acceptDrops(into: importer) }
+        menuBar.acceptDrops(into: importer)
     }
 
     /// The menu's Transcribe File…: an open panel in front of whatever app
