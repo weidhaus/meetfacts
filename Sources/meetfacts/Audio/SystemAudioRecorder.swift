@@ -39,6 +39,8 @@ final class SystemAudioRecorder {
 
     /// Loudness of the latest buffer, for the menu's Sound Check.
     let level = AudioLevel()
+    /// The live transcript's copy of the newest audio (`MicRecorder.tail`).
+    var tail: LiveAudioTail?
 
     /// `file` and `firstBufferAt` cross between the main thread (start/stop/
     /// cleanup) and the IO proc block running on `queue`, so they live behind
@@ -370,6 +372,7 @@ final class SystemAudioRecorder {
             self.level.push(buffer)
             // No file is the Sound Check: measured above, written nowhere.
             guard let file else { return }
+            self.tail?.push(buffer)
             do {
                 if let converter {
                     guard let converted = try MicRecorder.convert(buffer, with: converter) else { return }

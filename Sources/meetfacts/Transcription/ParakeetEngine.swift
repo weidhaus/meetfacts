@@ -96,6 +96,19 @@ actor ParakeetEngine: TranscriptionEngine {
         return Self.segments(from: words)
     }
 
+    /// Each word in 16 kHz mono `samples`, timed from their start: one pass
+    /// of the live transcript (`WindowedLiveTranscriber`).
+    func words(in samples: [Float]) async throws -> [TranscriptSegment] {
+        guard let manager else { throw EngineError.notPrepared }
+        var state = try TdtDecoderState(
+            decoderLayers: (models?.version ?? version).decoderLayers
+        )
+        let result = try await manager.transcribe(samples, decoderState: &state)
+        return buildWordTimings(from: result.tokenTimings ?? []).map {
+            TranscriptSegment(start: $0.startTime, end: $0.endTime, text: $0.word)
+        }
+    }
+
     /// Throw `unreadableAudio` for a file FluidAudio would bring the daemon
     /// down on, before it is asked to read it. A track with no frames
     /// (recorder died before its first buffer) makes AVFoundation raise an
