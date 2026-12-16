@@ -363,9 +363,12 @@ extension SelfTest {
             // so its state is read off the drawing — the tick OCRs as a "V"
             // ahead of the label — and the click aims inside the box itself.
             let label = "Notify me when the transcript is ready"
-            // The tick reads as "V" or "v" depending on the card behind it.
-            let ticked = {
-                shown.text.first { $0.contains(label) }.map { $0.components(separatedBy: label)[0].lowercased().contains("v") }
+            // On and off as the switch is: read from what it saves, not from
+            // the tick's OCR, which read "v" or not by where on the pane the
+            // box sat (a section added above it moved it, and the tick read
+            // as nothing). The label must still be drawn for the click.
+            let ticked: () -> Bool? = {
+                shown.text.contains { $0.contains(label) } ? Config.notifyTranscriptReady() : nil
             }
             let before = ticked()
             shown.click(beside: label)
