@@ -134,8 +134,6 @@ struct IPhonePane: View {
         }
     }
 
-    }
-
     private func row(_ title: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title).foregroundStyle(Studio.textPrimary)
