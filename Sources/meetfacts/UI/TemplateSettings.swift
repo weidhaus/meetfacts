@@ -9,7 +9,6 @@ import SwiftUI
 /// meeting's title that pick it. A built-in can be changed and put back. Every
 /// template is also a file, so one can be shared by sending it.
 struct TemplatesSection: View {
-    @Environment(SessionsModel.self) private var model
     @State private var templates = SummaryTemplate.all()
     @State private var automatic = Config.summaryTemplateAutomatic()
     @State private var standard = Config.summaryTemplateDefault() ?? SummaryTemplate.general.id
@@ -27,13 +26,7 @@ struct TemplatesSection: View {
             help: "A template sets a summary’s sections and what goes in each. Decisions and action items keep working in every one, so ticking and Reminders do too. Each template is a JSON file: copy one in to add it, send one to share it.",
             failure: failure
         ) {
-            if model.allowsPro {
-                controls
-            } else {
-                ProLocked(
-                    headline: "Templates are part of Meetfacts Pro",
-                    blurb: "Summaries shaped like the meeting: a sales call’s next step, a standup’s blockers, or your own sections.")
-            }
+            controls
         }
         .sheet(item: $editing) { template in
             TemplateEditor(template: template, isNew: editingIsNew) { saved in

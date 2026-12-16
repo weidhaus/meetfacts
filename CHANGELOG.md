@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.8 — 2026-12-16
+
+### Changed
+
+- Summary templates are free, as meetfacts.com says: pick a template for any summary by hand, and set up, edit or add templates in Settings › Templates, without Pro. Summaries written on their own after every recording stay Pro.
+
 ## 1.3.7 — 2026-12-16
 
 ### Fixed
