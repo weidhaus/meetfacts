@@ -32,6 +32,8 @@ extension SelfTest {
                   Keychain.combined(errSecInteractionNotAllowed, errSecItemNotFound)],
                  [errSecSuccess, errSecItemNotFound, errSecInteractionNotAllowed],
                  "keychain: a delete takes it from either keychain; nothing in both is not found; a refusal is said")
+        c.expect([Keychain.mayPrompt(team: "5SB3S8ESR3"), Keychain.mayPrompt(team: nil), Keychain.mayPrompt(team: "ABCDE12345")],
+                 [true, false, false], "keychain: only a build signed by our team may ask for the password; an ad-hoc build never does")
         let plain = Install.entitlements(profiled: false), profiled = Install.entitlements(profiled: true)
         let kept = ["com.apple.security.device.audio-input", "com.apple.security.personal-information.calendars"]
         c.expect(kept.map { [plain[$0] as? Bool, profiled[$0] as? Bool] }, [[true, true], [true, true]],

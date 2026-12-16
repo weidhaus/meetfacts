@@ -20,6 +20,36 @@ enum Keychain {
         return SecTaskCopyValueForEntitlement(task, "keychain-access-groups" as CFString, nil) != nil
     }()
 
+    /// The team this process is signed by: nil for an ad-hoc or unsigned
+    /// build (`swift build`, a self-test, CI, an agent's scratch build).
+    static let signingTeam: String? = {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
+            == errSecSuccess
+        else { return nil }
+        return (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
+    }()
+
+    /// Only a build signed by our team may ask for the keychain password.
+    /// Every ad-hoc build has a signature of its own, so the login keychain
+    /// asked about each one, and "Always Allow" only ever added that one
+    /// build to the item's list (holdfn#82). Pure.
+    static func mayPrompt(team: String?) -> Bool { team == Install.teamID }
+
+    /// First thing in every run: a build that is not ours never shows a
+    /// keychain prompt. It reads a real item as "not allowed", and so behaves
+    /// as a Mac without a licence or trial, instead of asking for the
+    /// password. The legacy switch is the one that covers the file-based
+    /// login keychain, where those prompts come from.
+    static func quietUnlessReleased(team: String? = signingTeam) {
+        guard !mayPrompt(team: team) else { return }
+        SecKeychainSetUserInteractionAllowed(false)
+    }
+
     /// `query` aimed at the keychain this build uses. Pure.
     static func scoped(_ query: [String: Any], modern: Bool = modern) -> [String: Any] {
         guard modern else { return query }
@@ -63,14 +93,22 @@ enum Keychain {
                     kSecAttrService as String: service,
                     kSecAttrAccount as String: account,
                 ]
-                guard SecItemCopyMatching(scoped(item, modern: true) as CFDictionary, nil) == errSecItemNotFound
-                else { continue }
+                let present = SecItemCopyMatching(scoped(item, modern: true) as CFDictionary, nil)
+                guard present == errSecItemNotFound else {
+                    if present != errSecSuccess {
+                        logError(Data("keychain: could not look for \(service) in the data-protection keychain (\(present))\n".utf8))
+                    }
+                    continue
+                }
                 var lookup = item
                 lookup[kSecReturnData as String] = true
                 lookup[kSecMatchLimit as String] = kSecMatchLimitOne
                 var found: CFTypeRef?
-                guard SecItemCopyMatching(lookup as CFDictionary, &found) == errSecSuccess, let data = found as? Data
-                else { continue }
+                let read = SecItemCopyMatching(lookup as CFDictionary, &found)
+                guard read == errSecSuccess, let data = found as? Data else {
+                    logError(Data("keychain: could not read \(service) from the login keychain (\(read))\n".utf8))
+                    continue
+                }
                 var add = scoped(item, modern: true)
                 add[kSecValueData as String] = data
                 add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
@@ -82,7 +120,7 @@ enum Keychain {
                 }
             }
         }
-        if copied > 0 { logError(Data("keychain: moved \(copied) item(s) to the data-protection keychain\n".utf8)) }
+        logError(Data("keychain: moved \(copied) item(s) to the data-protection keychain\n".utf8))
         return copied
     }
 
@@ -96,9 +134,13 @@ enum Keychain {
             kSecMatchLimit as String: kSecMatchLimitAll,
         ]
         var found: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess,
-            let items = found as? [[String: Any]]
-        else { return [] }
+        let status = SecItemCopyMatching(query as CFDictionary, &found)
+        guard status == errSecSuccess, let items = found as? [[String: Any]] else {
+            if status != errSecItemNotFound {
+                logError(Data("keychain: could not list \(service) in the login keychain (\(status))\n".utf8))
+            }
+            return []
+        }
         return items.compactMap { $0[kSecAttrAccount as String] as? String }
     }
 }

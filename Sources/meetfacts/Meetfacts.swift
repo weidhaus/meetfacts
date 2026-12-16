@@ -21,6 +21,8 @@ struct Meetfacts: ParsableCommand {
         // Before anything can reach a FluidAudio loader: Meetfacts does not
         // fetch models, whichever subcommand this turns out to be.
         ModelFetch.forbid()
+        // Before anything can touch the keychain (holdfn#82).
+        Keychain.quietUnlessReleased()
         Rebrand.migrateStateDirectories()
         main(nil)
     }
