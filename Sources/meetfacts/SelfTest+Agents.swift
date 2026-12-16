@@ -164,6 +164,19 @@ extension SelfTest {
         c.expect(AgentAccess.current(), AgentAccess(transcripts: false, days: 7, edits: false),
                  "the switches round-trip through config.json")
 
+        // An import is listed by when the meeting was, not when it came in.
+        let importRoot = scratch.appendingPathComponent("Imported", isDirectory: true)
+        _ = try Self.session(
+            importRoot, "2026.12.15-1700", minutes: 5, title: "Imported voice memo", attendees: [], speakers: ["me"],
+            segments: [("me", 0, "Recorded weeks ago.")], summary: nil, started: Self.date("2026.11.20-1000"))
+        _ = try Self.session(
+            importRoot, "2026.12.15-0900", minutes: 5, title: "Morning call", attendees: [], speakers: ["me"],
+            segments: [("me", 0, "Recorded today.")], summary: nil)
+        let importTools = MeetingTools(root: importRoot, access: AgentAccess(), now: now)
+        c.expect(importTools.sessions().map(\.id), ["2026.12.15-0900", "2026.12.15-1700"],
+                 "an imported recording sorts by its meeting date")
+        c.expect(try importTools.meeting("latest").id, "2026.12.15-0900", "and latest is the newest meeting")
+
         // Prompts.
         let prompts = (call("prompts/list")["result"] as? [String: Any])?["prompts"] as? [[String: Any]] ?? []
         c.expect(prompts.compactMap { $0["name"] as? String }, ["prepare", "commitments", "decisions", "digest"], "four prompts")
@@ -206,11 +219,11 @@ extension SelfTest {
     /// One recording folder, as the recorder and transcriber leave it.
     private static func session(
         _ root: URL, _ folder: String, minutes: Int, title: String?, attendees: [String], speakers: [String],
-        segments: [(String, Int, String)], summary: MeetingSummary?
+        segments: [(String, Int, String)], summary: MeetingSummary?, started startDate: Date? = nil
     ) throws -> URL {
         let dir = root.appendingPathComponent(folder, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let started = ISO8601DateFormatter().string(from: date(folder))
+        let started = ISO8601DateFormatter().string(from: startDate ?? date(folder))
         try JSONSerialization.data(withJSONObject: ["started": started, "duration_seconds": Double(minutes * 60)])
             .write(to: dir.appendingPathComponent("meta.json"))
         let transcript = Transcript(
