@@ -16,19 +16,6 @@ jobs:
       - run: command -v swiftlint || brew install swiftlint
       - run: command -v gtimeout || brew install coreutils
       - run: make lint
-      # TEMP (branch only): HoldFn Link checks and Settings › iPhone previews.
-      - name: link selftest and previews
-        run: |
-          set -o pipefail
-          swift build -c release --arch arm64 2>&1 | grep -E 'error|Build complete' | tail -60
-          BIN="$(swift build -c release --arch arm64 --show-bin-path)/meetfacts"
-          MEETFACTS_PREVIEW_DIR="$RUNNER_TEMP/shots" gtimeout 180 "$BIN" selftest --only link 2>&1 | tail -60
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots
-          path: ${{ runner.temp }}/shots
-          if-no-files-found: ignore
       # gtimeout is the regression guard from WEI-79: SecItemAdd with no
       # login keychain blocks on a modal forever instead of failing, so a
       # plain `swift run` here would hang the runner instead of failing it.
