@@ -12,6 +12,13 @@ enum Tailscale: Equatable, Sendable {
     case connected(name: String)
 
     static let download = URL(string: "https://tailscale.com/download/mac")!
+    /// Tailscale for iPhone in the App Store.
+    static let iPhoneApp = URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!
+    /// The Tailscale app, where it signs in and connects; nil with only the command line.
+    static var app: URL? {
+        let url = URL(fileURLWithPath: "/Applications/Tailscale.app")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
 
     /// The command lines the Tailscale apps install, in order.
     private static let commands = [

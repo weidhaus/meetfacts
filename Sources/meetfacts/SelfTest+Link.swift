@@ -21,6 +21,9 @@ extension SelfTest {
         c.expect(MacLink.Pairing(url: newer.url!) == nil, true, "a newer version is refused, not misread")
         c.expect([LinkHost.isCGNAT("100.84.1.2"), LinkHost.isCGNAT("100.200.1.1"), LinkHost.isCGNAT("10.0.0.1")],
                  [true, false, false], "Tailscale's 100.64.0.0/10 and nothing else counts as a VPN address")
+        let asked = Date()
+        _ = (LinkHost.addresses(), LinkHost.computerName())
+        c.expect(Date().timeIntervalSince(asked) < 1, true, "this Mac's addresses and name in under a second (no network name lookups)")
         func status(_ json: String) -> Tailscale { Tailscale.parse(Data(json.utf8)) }
         c.expect(status(#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net."}}"#),
                  .connected(name: "studio.example.ts.net"), "Tailscale running: this Mac's tailnet name, without the dot")
@@ -214,8 +217,14 @@ extension SelfTest {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let written: [Bool] = MainActor.assumeIsolated {
             _ = NSApplication.shared
-            LinkHost.shared.showPreview()
-            return [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)].map { name, look in
+            let looks: [(String, NSAppearance.Name, Tailscale)] = [
+                ("light", .aqua, .connected(name: "studio.example.ts.net")),
+                ("dark", .darkAqua, .connected(name: "studio.example.ts.net")),
+                ("tailscale-off-light", .aqua, .stopped),
+                ("no-tailscale-dark", .darkAqua, .notInstalled),
+            ]
+            return looks.map { name, look, tailscale in
+                LinkHost.shared.showPreview(tailscale: tailscale)
                 NSApp.appearance = NSAppearance(named: look)
                 let page = IPhonePane()
                     .padding(32)
@@ -239,6 +248,6 @@ extension SelfTest {
                 return (try? png.write(to: folder.appendingPathComponent("iphone-pane-\(name).png"))) != nil
             }
         }
-        c.expect(written, [true, true], "Settings › iPhone drawn in light and dark")
+        c.expect(written, [true, true, true, true], "Settings › iPhone drawn in light and dark, each Tailscale state")
     }
 }

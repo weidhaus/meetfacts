@@ -24,7 +24,14 @@ struct IPhonePane: View {
                         .foregroundStyle(Studio.errorInk)
                 }
             }
-            if host.isOn, let url = host.qrURL {
+            if host.isOn, host.starting {
+                SettingsSection(title: "Pair") {
+                    HStack(spacing: Studio.Space.s) {
+                        ProgressView().controlSize(.small)
+                        Text("Getting the code ready…").font(.system(size: 13)).foregroundStyle(Studio.textSecondary)
+                    }
+                }
+            } else if host.isOn, let url = host.qrURL {
                 SettingsSection(title: "Pair", help: Self.pairHelp) {
                     HStack(alignment: .center, spacing: Studio.Space.xl) {
                         qr(url)
@@ -88,21 +95,45 @@ struct IPhonePane: View {
         }
     }
 
-    /// Its name when connected; else how to get it, which is optional.
-    @ViewBuilder private var tailscaleRow: some View {
-        switch host.tailscale {
-        case .connected(let name):
-            row("Tailscale", name)
-        case .stopped:
-            row("Tailscale", "Not connected")
-        case .notInstalled:
+    /// Optional, for away from home: its name when connected, else the next
+    /// step (get it, open it to sign in), and always the iPhone's half.
+    private var tailscaleRow: some View {
+        VStack(alignment: .leading, spacing: Studio.Space.xs) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Tailscale").foregroundStyle(Studio.textPrimary)
                 Spacer(minLength: Studio.Space.m)
-                Link("Get Tailscale", destination: Tailscale.download)
+                switch host.tailscale {
+                case .connected(let name):
+                    Text(name).foregroundStyle(Studio.textSecondary).textSelection(.enabled)
+                case .stopped:
+                    Text("Not connected").foregroundStyle(Studio.textSecondary)
+                    if let app = Tailscale.app {
+                        Button("Open Tailscale") { NSWorkspace.shared.open(app) }
+                    }
+                    Button("Check Again") { host.refresh() }
+                case .notInstalled:
+                    Link("Get Tailscale", destination: Tailscale.download)
+                    Button("Check Again") { host.refresh() }
+                }
             }
-            .font(.system(size: 13))
+            HStack(spacing: Studio.Space.xs) {
+                Text(Self.tailscaleStep(host.tailscale)).foregroundStyle(Studio.textSecondary)
+                Link("Tailscale for iPhone", destination: Tailscale.iPhoneApp)
+            }
+            .font(.system(size: 12))
         }
+        .font(.system(size: 13))
+    }
+
+    /// The one thing to do next, in a line.
+    static func tailscaleStep(_ state: Tailscale) -> String {
+        switch state {
+        case .connected: "Away from home: Tailscale on the iPhone too, same account."
+        case .stopped: "Open Tailscale and sign in, then Check Again. The iPhone needs it too:"
+        case .notInstalled: "Optional, for away from home. Install it here and on the iPhone:"
+        }
+    }
+
     }
 
     private func row(_ title: String, _ value: String) -> some View {
@@ -134,8 +165,8 @@ struct IPhonePane: View {
     static let pairHelp = """
         On the same Wi-Fi, the iPhone finds this Mac by itself. Away from home, it reaches it through Tailscale: \
         with Tailscale on this Mac and on the iPhone, the code carries this Mac's Tailscale name, and nothing else \
-        needs setting up. Another VPN works too, at the addresses in the code. Turn the switch off and on again after \
-        starting Tailscale.
+        needs setting up. Another VPN works too, at the addresses in the code. After signing in to Tailscale, \
+        press Check Again.
 
         Reset Pairing makes a new key: every iPhone paired before stops working until it scans the new code.
         """
