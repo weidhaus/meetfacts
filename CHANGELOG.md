@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.4 — 2026-12-16
+
+### Added
+
+- Name suggestions for unnamed voices, from the voices Meetfacts remembers, the summary and the invite: "them 1 might be Daniel" above the transcript, with Approve or Dismiss.
+- Settings › Meetings › Speakers: approve suggestions automatically when two signals agree. A name given that way waits for Keep (remember the voice) or Undo.
+- Your name instead of "me" in every recording, old and new: set it in Settings › Meetings › Speakers, or by renaming "me" with "Use in every recording".
+
 ## 1.3.3 — 2026-12-16
 
 ### Added
