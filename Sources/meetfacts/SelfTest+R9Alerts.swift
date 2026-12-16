@@ -22,6 +22,7 @@ extension SelfTest {
         whatsNewSkipped(c)
         try settingsRows(c)
         try voicesSearch(c)
+        try templatesFree(c)
     }
 
     // MARK: - Simulations
@@ -454,6 +455,43 @@ extension SelfTest {
         try fresh.forget("Zoe")
         c.expect(drawn().contains("Zoe") || !SpeakerRegistry().olderOnly.isEmpty, false,
                  "voices: and once forgotten, it is gone from the list and every copy")
+    }
+
+    /// Summary templates are free, as meetfacts.com and the Pro list say:
+    /// without Pro, the session's template menu and Settings › Templates are
+    /// drawn, not a Pro lock. Only summaries written on their own are Pro.
+    private func templatesFree(_ c: Checks) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("meetfacts-r9-templates-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var summary = MeetingSummary(overview: "Agreed to ship on Friday.")
+        summary.template = "standup"
+        summary.templateName = "Standup"
+        try summary.write(to: dir, title: "Daily Standup")
+        let session = Session(
+            dir: dir, started: nil, duration: 600, meeting: nil,
+            hasTranscript: false, hasSummary: true, hasSpeakers: false)
+        let (pane, settings): ([String], [String]) = MainActor.assumeIsolated {
+            let model = SessionsModel(licence: { false })
+            model.activityLookup = { nil }
+            let pane = Offscreen(SummaryPane(session: session).environment(model).padding()
+                .frame(width: 640, height: 600, alignment: .top).background(Studio.surface),
+                size: NSSize(width: 640, height: 600))
+            defer { pane.close() }
+            let settings = Offscreen(TemplatesSection().environment(model).padding()
+                .frame(width: 640, height: 900, alignment: .top).background(Studio.surface),
+                size: NSSize(width: 640, height: 900))
+            defer { settings.close() }
+            return (pane.text, settings.text)
+        }
+        print("  summary without Pro: \(pane.joined(separator: " | "))")
+        print("  Settings › Templates without Pro: \(settings.joined(separator: " | "))")
+        c.expect(pane.contains { $0.contains("Template: Standup") }, true,
+                 "templates free: without Pro, a summary shows its template menu to pick another by hand")
+        c.expect(settings.contains { $0.contains("New Template") }, true,
+                 "templates free: without Pro, Settings › Templates lists and edits templates")
+        c.expect((pane + settings).contains { $0.contains("Meetfacts Pro") }, false,
+                 "templates free: and neither says templates are part of Meetfacts Pro")
     }
 }
 

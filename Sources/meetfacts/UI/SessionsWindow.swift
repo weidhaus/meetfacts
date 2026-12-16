@@ -3493,7 +3493,7 @@ enum VoiceControl {
 
 // MARK: - Summary
 
-private struct SummaryPane: View {
+struct SummaryPane: View {
     let session: Session
 
     @Environment(SessionsModel.self) private var model
@@ -4002,10 +4002,11 @@ private struct SummaryPane: View {
 
     /// The template, as a menu, and why it is the one. Over a summary,
     /// picking another asks before writing it again; before one, it is only
-    /// the choice the summary will be written with.
+    /// the choice the summary will be written with. Free, like the summary
+    /// asked for by hand: only summaries written on their own are Pro.
     @ViewBuilder
     private func templateLine(over: Bool) -> some View {
-        if let resolved, model.allowsPro {
+        if let resolved {
             let current = over ? (summary?.template.flatMap { id in templates.first { $0.id == id } } ?? resolved.template) : resolved.template
             HStack(spacing: Studio.Space.s) {
                 Menu {
