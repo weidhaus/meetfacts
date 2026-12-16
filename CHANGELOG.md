@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.7 — 2026-12-16
+
+### Fixed
+
+- AI apps connected through Meetfacts' MCP server now list meetings by when they happened, not when they were added. An imported recording no longer shows up as the latest meeting, so asking for the latest meeting reads today's call ([#118](https://github.com/weidhaus/meetfacts/pull/118)).
+
 ## 1.3.6 — 2026-12-16
 
 ### Fixed
