@@ -30,7 +30,7 @@ final class LinkHost {
     @ObservationIgnored private var server: LinkServer?
 
     static let configKey = "iphone_server"
-    static let syncKey = "iphone_sync"
+    nonisolated static let syncKey = "iphone_sync"
 
     /// Settings › iPhone › Sync Meetings: off until the owner turns it on.
     private(set) var syncsMeetings = Config.load()?[LinkHost.syncKey] as? Bool ?? false
