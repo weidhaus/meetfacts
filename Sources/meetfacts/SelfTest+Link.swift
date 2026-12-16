@@ -21,6 +21,12 @@ extension SelfTest {
         c.expect(MacLink.Pairing(url: newer.url!) == nil, true, "a newer version is refused, not misread")
         c.expect([LinkHost.isCGNAT("100.84.1.2"), LinkHost.isCGNAT("100.200.1.1"), LinkHost.isCGNAT("10.0.0.1")],
                  [true, false, false], "Tailscale's 100.64.0.0/10 and nothing else counts as a VPN address")
+        func status(_ json: String) -> Tailscale { Tailscale.parse(Data(json.utf8)) }
+        c.expect(status(#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net."}}"#),
+                 .connected(name: "studio.example.ts.net"), "Tailscale running: this Mac's tailnet name, without the dot")
+        c.expect(status(#"{"BackendState":"Stopped","Self":{"DNSName":"studio.example.ts.net."}}"#), .stopped,
+                 "Tailscale stopped: no name")
+        c.expect(status("not json"), .stopped, "Tailscale's answer unreadable: no name")
 
         print("\nMeetfactsLinkWork.phoneLabels")
         c.expect(MeetfactsLinkWork.phoneLabels(["them", "them"]), ["", ""], "one unknown voice: no labels")

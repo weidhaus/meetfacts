@@ -41,7 +41,9 @@ struct IPhonePane: View {
                     }
                 }
                 SettingsSection(title: "Status") {
-                    row("Address", host.hosts.isEmpty ? "No network" : host.hosts.joined(separator: ", "))
+                    row("Address", host.hosts.filter { !$0.hasSuffix(".ts.net") }.joined(separator: ", ").nonEmpty ?? "No network")
+                    Divider()
+                    tailscaleRow
                     Divider()
                     row("Last iPhone", host.seen.map { "\($0.device) · \($0.job) · \($0.at.formatted(.relative(presentation: .named)))" } ?? "None yet")
                 }
@@ -82,6 +84,23 @@ struct IPhonePane: View {
         }
     }
 
+    /// Its name when connected; else how to get it, which is optional.
+    @ViewBuilder private var tailscaleRow: some View {
+        switch host.tailscale {
+        case .connected(let name):
+            row("Tailscale", name)
+        case .stopped:
+            row("Tailscale", "Not connected")
+        case .notInstalled:
+            HStack(alignment: .firstTextBaseline) {
+                Text("Tailscale").foregroundStyle(Studio.textPrimary)
+                Spacer(minLength: Studio.Space.m)
+                Link("Get Tailscale", destination: Tailscale.download)
+            }
+            .font(.system(size: 13))
+        }
+    }
+
     private func row(_ title: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title).foregroundStyle(Studio.textPrimary)
@@ -105,9 +124,15 @@ struct IPhonePane: View {
         """
 
     static let pairHelp = """
-        On the same Wi-Fi, the iPhone finds this Mac by itself. Away from home, it reaches it through Tailscale or \
-        another VPN that both are on, at the addresses in the code.
+        On the same Wi-Fi, the iPhone finds this Mac by itself. Away from home, it reaches it through Tailscale: \
+        with Tailscale on this Mac and on the iPhone, the code carries this Mac's Tailscale name, and nothing else \
+        needs setting up. Another VPN works too, at the addresses in the code. Turn the switch off and on again after \
+        starting Tailscale.
 
         Reset Pairing makes a new key: every iPhone paired before stops working until it scans the new code.
         """
+}
+
+private extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
 }

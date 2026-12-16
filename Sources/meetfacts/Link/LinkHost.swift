@@ -24,6 +24,8 @@ final class LinkHost {
     private(set) var problem: String?
     /// The addresses in the QR code now.
     private(set) var hosts: [String] = []
+    /// Tailscale on this Mac: its tailnet name goes into the QR code too.
+    private(set) var tailscale: Tailscale = .notInstalled
 
     @ObservationIgnored private var server: LinkServer?
 
@@ -55,7 +57,8 @@ final class LinkHost {
         isOn = true
         problem = nil
         pairing = MacLink.Pairing.make(app: .meetfacts, name: "Studio", hosts: [], port: MacLink.App.meetfacts.defaultPort)
-        hosts = ["192.168.1.20", "100.84.1.2", "studio.local"]
+        tailscale = .connected(name: "studio.example.ts.net")
+        hosts = ["192.168.1.20", "100.84.1.2", "studio.local", "studio.example.ts.net"]
         seen = LinkServer.Seen(device: "iPhone", at: Date().addingTimeInterval(-300), job: "Transcribed a recording")
     }
 
@@ -69,7 +72,9 @@ final class LinkHost {
 
     private func start() {
         stop()
-        hosts = Self.addresses()
+        // Asked each time the server starts: Tailscale can be turned on since.
+        tailscale = Tailscale.current()
+        hosts = Self.addresses() + (tailscale.name.map { [$0] } ?? [])
         let pairing = Self.loadPairing() ?? Self.save(MacLink.Pairing.make(
             app: .meetfacts, name: Host.current().localizedName ?? "Mac", hosts: hosts, port: MacLink.App.meetfacts.defaultPort))
         self.pairing = pairing
