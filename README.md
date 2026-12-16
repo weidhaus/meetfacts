@@ -36,11 +36,22 @@ who said what, and writes a summary. It all stays on your Mac.
 - **It records the call, not your screen.** A browser tab, a native client, a
   phone on speaker: any call, in any app. Your microphone and the other side
   are separate tracks, so the transcript knows which of you was talking.
+- **Watch the transcript as you talk.** A live transcript runs a few seconds
+  behind the call, on your Mac. The final one is made from the whole
+  recording when it stops.
 - **Speakers, separated and named.** Each line carries who said it and when.
-  Name a voice once and Meetfacts recognises it in later meetings.
-- **Then it writes the meeting up.** An overview, the decisions and the action
-  items, written on your Mac by Apple's built-in model or a larger one you
-  choose. Action items from every meeting land in one list.
+  Name a voice once and Meetfacts recognises it in later meetings. For voices
+  it doesn't know yet, it suggests a name from the summary and the invite
+  ("them 1 might be Daniel"), and your own name replaces "me" everywhere.
+- **Then it writes the meeting up, in the meeting's shape.** A standup, a
+  sales call and a one-on-one get different summaries: twelve built-in
+  templates, picked from the meeting's title or by you, and your own on top.
+  Written on your Mac by Apple's built-in model or a larger one you choose.
+  Action items from every meeting land in one list.
+- **Notes that the summary reads.** Take Notes… (⌘N) opens a small panel over
+  the call. Start a note with `!` to keep it, `?` for a question the summary
+  answers, `[]` for your own to-do; each note is matched to what was being
+  said at that moment.
 - **Pause without splitting the meeting.** Pause lets go of the microphone;
   Resume carries on in the same recording, with one transcript and one summary.
 - **Search across every recording**, and play any line back from its timestamp.
@@ -51,15 +62,18 @@ who said what, and writes a summary. It all stays on your Mac.
   "brief me before my call with Anna". You choose whether it may read
   transcripts, how far back, and which recordings stay hidden. See
   [docs/mcp.md](docs/mcp.md).
-- **Voice notes, too.** Switch on the voice-note folder, drop a WhatsApp voice
-  note or any audio file into it, and get the text back.
+- **Files in, files out.** Drop an audio or video file on Meetfacts and it is
+  transcribed with speakers, like a recorded meeting. Export any transcript as
+  text, Markdown, SRT, WebVTT or JSON, cut on real word timings (⇧⌘E), or send
+  finished meetings to a folder or an Obsidian vault automatically.
 
-Recording, transcripts, speaker naming, search and summaries you ask for by
+Recording, the live transcript, speaker naming, search, templates, notes,
+file import and export, the AI-app connection and summaries you ask for by
 hand are free, forever, with no limits.
 
 ## Meetfacts Pro
 
-Pro is the work Meetfacts does without being asked. All four features run free
+Pro is the work Meetfacts does without being asked. Every Pro feature runs free
 for 30 days when you first open the app, with no account, email or card. After
 that, Pro is one payment, not a subscription.
 
