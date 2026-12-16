@@ -3,6 +3,7 @@ import CoreImage
 import Darwin
 import Foundation
 import Observation
+import SystemConfiguration
 
 /// Meetfacts' side of HoldFn Link (`MacLink.swift`): Settings › iPhone's
 /// switch, the pairing it shows as a QR code, and the server while it is on.
@@ -26,8 +27,14 @@ final class LinkHost {
     private(set) var hosts: [String] = []
     /// Tailscale on this Mac: its tailnet name goes into the QR code too.
     private(set) var tailscale: Tailscale = .notInstalled
+    /// Looking up the addresses and Tailscale, off the main thread.
+    private(set) var starting = false
+    /// The other app's server on this Mac, while on: the QR code pairs it too.
+    private(set) var sibling: MacLink.Pairing?
 
     @ObservationIgnored private var server: LinkServer?
+    /// Bumped by every start and stop, so a lookup that ends late is dropped.
+    @ObservationIgnored private var generation = 0
 
     static let configKey = "iphone_server"
     nonisolated static let syncKey = "iphone_sync"
@@ -54,6 +61,11 @@ final class LinkHost {
         if on { start() } else { stop() }
     }
 
+    /// Again, after Tailscale was turned on or the network changed.
+    func refresh() {
+        if isOn { start() }
+    }
+
     /// A new id and key: every phone paired before is shut out.
     func resetPairing() {
         stop()
@@ -65,13 +77,13 @@ final class LinkHost {
 
     /// Settings › iPhone as a screenshot shows it: on, with a made-up pairing,
     /// addresses and phone, never this Mac's. Nothing listens.
-    func showPreview() {
+    func showPreview(tailscale: Tailscale = .connected(name: "studio.example.ts.net")) {
         isOn = true
         syncsMeetings = true
         problem = nil
         pairing = MacLink.Pairing.make(app: .meetfacts, name: "Studio", hosts: [], port: MacLink.App.meetfacts.defaultPort)
-        tailscale = .connected(name: "studio.example.ts.net")
-        hosts = ["192.168.1.20", "100.84.1.2", "studio.local", "studio.example.ts.net"]
+        self.tailscale = tailscale
+        hosts = ["192.168.1.20", "100.84.1.2", "studio.local"] + (tailscale.name.map { [$0] } ?? [])
         seen = LinkServer.Seen(device: "iPhone", at: Date().addingTimeInterval(-300), job: "Transcribed a recording")
     }
 
@@ -80,16 +92,34 @@ final class LinkHost {
         guard var pairing else { return nil }
         pairing.hosts = hosts
         pairing.port = server?.port ?? pairing.port
-        return pairing.url
+        var other = sibling
+        other?.hosts = hosts
+        return pairing.url(with: other)
     }
 
     private func start() {
         stop()
-        // Asked each time the server starts: Tailscale can be turned on since.
-        tailscale = Tailscale.current()
-        hosts = Self.addresses() + (tailscale.name.map { [$0] } ?? [])
+        // Asked each time the server starts (Tailscale can be turned on since),
+        // off the main thread: the Tailscale command can take seconds.
+        let started = generation
+        starting = true
+        problem = nil
+        Task {
+            let (tailscale, addresses, name, sibling) = await Task.detached {
+                (Tailscale.current(), Self.addresses(), Self.computerName(), MacLink.sibling(of: .meetfacts))
+            }.value
+            guard started == generation, isOn else { return }
+            starting = false
+            self.sibling = sibling
+            listen(tailscale: tailscale, addresses: addresses, name: name)
+        }
+    }
+
+    private func listen(tailscale: Tailscale, addresses: [String], name: String) {
+        self.tailscale = tailscale
+        hosts = addresses + (tailscale.name.map { [$0] } ?? [])
         let pairing = Self.loadPairing() ?? Self.save(MacLink.Pairing.make(
-            app: .meetfacts, name: Host.current().localizedName ?? "Mac", hosts: hosts, port: MacLink.App.meetfacts.defaultPort))
+            app: .meetfacts, name: name, hosts: hosts, port: MacLink.App.meetfacts.defaultPort))
         self.pairing = pairing
         var current = pairing
         current.hosts = hosts
@@ -108,6 +138,8 @@ final class LinkHost {
     }
 
     private func stop() {
+        generation += 1
+        starting = false
         server?.stop()
         server = nil
     }
@@ -156,8 +188,15 @@ final class LinkHost {
             if name.hasPrefix("utun") && !isCGNAT(ip) { continue }
             if !found.contains(ip) { found.append(ip) }
         }
-        if let local = Host.current().names.first(where: { $0.hasSuffix(".local") }) { found.append(local) }
+        // SystemConfiguration, not Host.current().names: that one resolves
+        // every name over the network and can stall for many seconds.
+        if let local = SCDynamicStoreCopyLocalHostName(nil) as String?, !local.isEmpty { found.append("\(local).local") }
         return Array(found.prefix(5))
+    }
+
+    /// "Constantin's Mac Studio", as Sharing in System Settings names it.
+    nonisolated static func computerName() -> String {
+        (SCDynamicStoreCopyComputerName(nil, nil) as String?).flatMap { $0.isEmpty ? nil : $0 } ?? "Mac"
     }
 
     /// Tailscale's range, 100.64.0.0/10.

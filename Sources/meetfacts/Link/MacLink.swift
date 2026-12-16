@@ -117,6 +117,34 @@ enum MacLink {
             self.init(url: url)
         }
 
+        /// The code with the other Mac app on the same Mac in it too (`a2`,
+        /// `i2`, `k2`, `p2`), so one scan pairs the phone with both.
+        func url(with sibling: Pairing?) -> URL {
+            guard let sibling, sibling.app != app,
+                  var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+            parts.queryItems = (parts.queryItems ?? []) + [
+                URLQueryItem(name: "a2", value: sibling.app.rawValue),
+                URLQueryItem(name: "i2", value: sibling.id),
+                URLQueryItem(name: "k2", value: MacLink.base64url(sibling.key)),
+                URLQueryItem(name: "p2", value: String(sibling.port)),
+            ]
+            return parts.url ?? url
+        }
+
+        /// Every pairing a code carries: its own, and the other app's on the
+        /// same Mac when it has one. Empty for anything else.
+        static func all(text: String) -> [Pairing] {
+            guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let first = Pairing(url: url) else { return [] }
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+            guard let app = value("a2").flatMap(App.init(rawValue:)), app != first.app,
+                  let id = value("i2"), id.count == 16, id.allSatisfy(\.isHexDigit), id != first.id,
+                  let key = value("k2").flatMap(MacLink.data(base64url:)), key.count == 32,
+                  let port = value("p2").flatMap(UInt16.init), port > 0 else { return [first] }
+            return [first, Pairing(id: id, key: key, app: app, name: first.name, hosts: first.hosts, port: port)]
+        }
+
         init(id: String, key: Data, app: App, name: String, hosts: [String], port: UInt16) {
             self.id = id
             self.key = key
@@ -470,6 +498,8 @@ enum LinkClient {
             let (reply, _) = try await channel.receive()
             if reply.type == "error" { throw MacLink.Failure(reply.message ?? "Your Mac refused.") }
             guard reply.type == "welcome", let app = reply.app else { throw MacLink.Failure("Your Mac answered something HoldFn can't read.") }
+            // The other app on the same Mac: never this pairing's server.
+            guard app == pairing.app else { throw MacLink.Unreachable(name: pairing.name) }
             return (channel, MacLink.Welcome(app: app, name: reply.name ?? pairing.name, version: reply.version ?? "",
                                           can: reply.can ?? [], model: reply.model ?? "", hosts: reply.hosts ?? pairing.hosts))
         } catch {
@@ -869,3 +899,22 @@ final class LinkServer: @unchecked Sendable {
         }
     }
 }
+
+#if os(macOS)
+extension MacLink {
+    /// The other Mac app's server on this Mac, while it is on (`iphone_server`
+    /// in its settings): its pairing, for the QR code, so one scan pairs the
+    /// phone with HoldFn and Meetfacts both. nil when it isn't installed or is off.
+    static func sibling(of app: App) -> Pairing? {
+        let other: App = app == .holdfn ? .meetfacts : .holdfn
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/\(other.rawValue)", isDirectory: true)
+        guard let config = try? Data(contentsOf: dir.appendingPathComponent("config.json")),
+              let settings = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
+              settings["iphone_server"] as? Bool == true,
+              let data = try? Data(contentsOf: dir.appendingPathComponent("iphone-link.json")),
+              let pairing = try? JSONDecoder().decode(Pairing.self, from: data), pairing.app == other
+        else { return nil }
+        return pairing
+    }
+}
+#endif
