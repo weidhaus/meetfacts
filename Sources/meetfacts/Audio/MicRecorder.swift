@@ -897,11 +897,9 @@ final class MicRecorder: @unchecked Sendable {
     ) throws -> @Sendable (AVAudioPCMBuffer) -> Void {
         // Cut to one channel at the device's rate, so the converter only resamples.
         let mixFormat = Self.mixFormat(for: inputFormat)
-        guard let made = AVAudioConverter(from: mixFormat ?? inputFormat, to: monoFormat) else {
+        guard let converter = AVAudioConverter(from: mixFormat ?? inputFormat, to: monoFormat) else {
             throw RecorderError.formatUnsupported(inputFormat)
         }
-        // Only `processing` touches it from here on.
-        nonisolated(unsafe) let converter = made
         // Channel 1 again: a restart may be onto a device laid out otherwise.
         // Only the tap's thread touches it from here on.
         pick = ChannelPick()
