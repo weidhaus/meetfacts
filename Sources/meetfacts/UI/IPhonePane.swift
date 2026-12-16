@@ -39,6 +39,11 @@ struct IPhonePane: View {
                             step(1, "Open HoldFn on your iPhone.")
                             step(2, "Settings › Your Mac › Pair.")
                             step(3, "Scan this code.")
+                            if host.sibling != nil {
+                                Text("It pairs HoldFn on this Mac too.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Studio.textSecondary)
+                            }
                             HStack(spacing: Studio.Space.s) {
                                 Button(copied ? "Copied" : "Copy Code") {
                                     NSPasteboard.general.clearContents()

@@ -29,6 +29,8 @@ final class LinkHost {
     private(set) var tailscale: Tailscale = .notInstalled
     /// Looking up the addresses and Tailscale, off the main thread.
     private(set) var starting = false
+    /// The other app's server on this Mac, while on: the QR code pairs it too.
+    private(set) var sibling: MacLink.Pairing?
 
     @ObservationIgnored private var server: LinkServer?
     /// Bumped by every start and stop, so a lookup that ends late is dropped.
@@ -90,7 +92,9 @@ final class LinkHost {
         guard var pairing else { return nil }
         pairing.hosts = hosts
         pairing.port = server?.port ?? pairing.port
-        return pairing.url
+        var other = sibling
+        other?.hosts = hosts
+        return pairing.url(with: other)
     }
 
     private func start() {
@@ -101,11 +105,12 @@ final class LinkHost {
         starting = true
         problem = nil
         Task {
-            let (tailscale, addresses, name) = await Task.detached {
-                (Tailscale.current(), Self.addresses(), Self.computerName())
+            let (tailscale, addresses, name, sibling) = await Task.detached {
+                (Tailscale.current(), Self.addresses(), Self.computerName(), MacLink.sibling(of: .meetfacts))
             }.value
             guard started == generation, isOn else { return }
             starting = false
+            self.sibling = sibling
             listen(tailscale: tailscale, addresses: addresses, name: name)
         }
     }

@@ -38,11 +38,15 @@ struct Session: Identifiable, Equatable {
     /// transcript: it is what tells a failed run from one never tried.
     var logTail: String? = nil
 
+    /// The summary's own title ("Vertragsabwicklung und Orderform-PDF"),
+    /// named before an app's "WhatsApp call", as HoldFn on the iPhone does.
+    var summaryTitle: String? = nil
+
     /// The memberwise initializer, written out only to keep `id`.
     init(
         dir: URL, started: Date?, duration: TimeInterval?, meeting: MeetingContext?,
         hasTranscript: Bool, hasSummary: Bool, hasSpeakers: Bool,
-        name: String? = nil, nothingSaid: Bool = false, logTail: String? = nil
+        name: String? = nil, nothingSaid: Bool = false, logTail: String? = nil, summaryTitle: String? = nil
     ) {
         // Native: as bridged from the URL, every hash and comparison of it
         // went character by character through NSString.
@@ -59,6 +63,7 @@ struct Session: Identifiable, Equatable {
         self.name = name
         self.nothingSaid = nothingSaid
         self.logTail = logTail
+        self.summaryTitle = summaryTitle
     }
 
     /// When this was recorded. meta.json is authoritative; the folder name is
@@ -103,6 +108,7 @@ struct Session: Identifiable, Equatable {
     /// already something better than a date.
     var meetingName: String? {
         if let t = meeting?.title, !t.isEmpty { return t }
+        if let t = summaryTitle { return t }
         if let p = meeting?.platform, !p.isEmpty { return "\(p) call" }
         return nil
     }
@@ -338,8 +344,18 @@ enum SessionStore {
             hasSpeakers: exists("speakers.json"),
             name: name(in: dir),
             nothingSaid: hasTranscript && saysNothing(dir),
-            logTail: hasTranscript ? nil : NoTranscript.logTail(in: dir)
+            logTail: hasTranscript ? nil : NoTranscript.logTail(in: dir),
+            summaryTitle: storedSummaryTitle(in: dir)
         )
+    }
+
+    /// summary.json's `title`, read without decoding the whole summary.
+    static func storedSummaryTitle(in dir: URL) -> String? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("summary.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let title = (object["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty else { return nil }
+        return title
     }
 
     /// A session folder from before they were made owner-only (0700,
