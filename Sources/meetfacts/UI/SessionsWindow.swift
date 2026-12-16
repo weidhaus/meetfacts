@@ -3181,7 +3181,7 @@ struct SuggestionBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(given, id: \.label) { found in
-                row(found, said: "Named \(found.label) \(found.name)", buttons: [(.keep, "Keep"), (.undo, "Undo")],
+                row(found, said: "\(found.label) is now \(found.name)", buttons: [(.keep, "Keep"), (.undo, "Undo")],
                     help: "Keep also remembers the voice, so later meetings name it too")
             }
             ForEach(suggested, id: \.label) { found in

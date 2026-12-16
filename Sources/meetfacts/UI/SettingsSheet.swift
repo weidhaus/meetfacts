@@ -753,12 +753,19 @@ struct MeetingSettings: View {
                 help: "Your name is shown instead of “me” in every recording, old and new. Meetfacts suggests who the other voices are from the voices it remembers, the summary and the invite. Automatically, it names a voice only when two of those agree, and you can still undo it.",
                 failure: failure
             ) {
-                TextField("Your name", text: $yourName, prompt: Text("me"))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 240)
-                    .focused($nameFocused)
-                    .onSubmit(saveName)
-                    .onChange(of: nameFocused) { if !nameFocused { saveName() } }
+                HStack(spacing: Studio.Space.s) {
+                    Text("Your name")
+                    TextField("Your name", text: $yourName, prompt: Text("me"))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(maxWidth: 220)
+                        .focused($nameFocused)
+                        .onSubmit(saveName)
+                        .onChange(of: nameFocused) { if !nameFocused { saveName() } }
+                }
+                note("Shown instead of “me” in every recording.")
+                Text("Names for the other voices")
+                    .padding(.top, Studio.Space.xs)
                 Picker(
                     "Suggested names",
                     selection: $speakerNamesAuto.saving(in: "Speakers", $failure) {
