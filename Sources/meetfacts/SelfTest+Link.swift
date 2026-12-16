@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 
 /// HoldFn Link, Meetfacts as the iPhone's Mac: the pairing code, the frames, and a real TLS-PSK round trip
 /// on loopback (the right key gets a transcript, a wrong one never connects).
@@ -40,7 +42,7 @@ extension SelfTest {
         c.expect(outcome.welcome, "meetfacts [transcribe] Test Model", "the phone's hello gets the Mac's welcome")
         c.expect(outcome.transcript, "2 lines, 5 bytes in", "a recording goes up and comes back as lines")
         c.expect(outcome.progressed, true, "progress reaches the phone")
-        c.expect(outcome.summary, "No summary model on this Mac.", "a summary the Mac can't write comes back as its reason")
+        c.expect(outcome.summary, "Meetfacts on your Mac doesn't write summaries.", "a Mac without a summary model is refused by name, before the transcript is sent")
         c.expect(outcome.wrongKey, true, "a phone with another key never connects")
     }
 
@@ -112,5 +114,42 @@ extension SelfTest {
             outcome.wrongKey = true
         }
         return outcome
+    }
+
+    /// Settings › iPhone drawn offscreen in both appearances, with a made-up
+    /// pairing. Only with MEETFACTS_PREVIEW_DIR set; written there as PNGs.
+    func linkPreviews(_ c: Checks) throws {
+        guard let dir = ProcessInfo.processInfo.environment["MEETFACTS_PREVIEW_DIR"] else { return }
+        print("\nSettings › iPhone previews")
+        let folder = URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let written: [Bool] = MainActor.assumeIsolated {
+            _ = NSApplication.shared
+            LinkHost.shared.showPreview()
+            return [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)].map { name, look in
+                NSApp.appearance = NSAppearance(named: look)
+                let page = IPhonePane()
+                    .padding(32)
+                    .frame(width: 760, alignment: .topLeading)
+                    .background(Studio.surface)
+                    .environment(\.colorScheme, look == .aqua ? .light : .dark)
+                let view = NSHostingView(rootView: page)
+                view.appearance = NSAppearance(named: look)
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 900),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.appearance = NSAppearance(named: look)
+                window.contentView = view
+                RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+                let height = max(view.fittingSize.height, 200)
+                window.setContentSize(NSSize(width: 760, height: height))
+                view.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+                guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                guard let png = rep.representation(using: .png, properties: [:]) else { return false }
+                return (try? png.write(to: folder.appendingPathComponent("iphone-pane-\(name).png"))) != nil
+            }
+        }
+        c.expect(written, [true, true], "Settings › iPhone drawn in light and dark")
     }
 }

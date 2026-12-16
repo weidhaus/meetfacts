@@ -49,6 +49,16 @@ final class LinkHost {
         if isOn { start() }
     }
 
+    /// Settings › iPhone as a screenshot shows it: on, with a made-up pairing,
+    /// addresses and phone, never this Mac's. Nothing listens.
+    func showPreview() {
+        isOn = true
+        problem = nil
+        pairing = MacLink.Pairing.make(app: .meetfacts, name: "Studio", hosts: [], port: MacLink.App.meetfacts.defaultPort)
+        hosts = ["192.168.1.20", "100.84.1.2", "studio.local"]
+        seen = LinkServer.Seen(device: "iPhone", at: Date().addingTimeInterval(-300), job: "Transcribed a recording")
+    }
+
     /// The QR code: the pairing with the addresses this Mac has now.
     var qrURL: URL? {
         guard var pairing else { return nil }
