@@ -1,0 +1,11 @@
+name: Suggest an idea
+description: Something Meetfacts could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: The problem it solves for you helps more than the solution.
+    validations:
+      required: true
