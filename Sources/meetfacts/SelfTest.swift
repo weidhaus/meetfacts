@@ -154,6 +154,7 @@ struct SelfTest: ParsableCommand {
             ("exports", ExportChecks.render),
             ("exportDelivery", ExportChecks.delivery),
             ("liveTranscript", LiveTranscriptChecks.run),
+            ("speakerSuggestions", SpeakerSuggestionChecks.run),
             ("voiceNoteOgg", VoiceNoteOggChecks.systemReadsOgg),
             ("voiceNoteOverlay", VoiceNoteOverlayChecks.render),
             ("transcriptExport", ImportExportChecks.export),

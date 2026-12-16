@@ -181,6 +181,24 @@ struct SpeakerRegistry {
         unreadAtLoad = loaded == nil && FileManager.default.fileExists(atPath: file.path)
     }
 
+    /// Lower than `threshold`: a voice this close to a known one is worth
+    /// asking about ("them 1 — Daniel?"), never worth naming on its own.
+    static let suggestionFloor: Float = 0.6
+
+    /// The known voice `embedding` sounds like without clearing `threshold`
+    /// — or clearing it, where `assign` gave that name to a closer voice —
+    /// for a suggestion. Not a name in `excluding` (the call's own labels),
+    /// and only when it beats the runner-up by `margin`.
+    func suggestion(for embedding: [Float], excluding taken: Set<String>) -> String? {
+        let scores = profiles.filter { !taken.contains($0.name.lowercased()) }
+            .map { (profile: $0, score: Self.cosine($0.embedding, embedding)) }
+            .sorted { $0.score > $1.score }
+        guard let top = scores.first, top.score >= Self.suggestionFloor else { return nil }
+        let rival = scores.dropFirst().first { Self.cosine($0.profile.embedding, top.profile.embedding) < Self.same }
+        guard top.score - (rival?.score ?? -1) >= Self.margin else { return nil }
+        return top.profile.name
+    }
+
     func bestMatch(for embedding: [Float]) -> String? {
         assign(["": embedding])[""]
     }

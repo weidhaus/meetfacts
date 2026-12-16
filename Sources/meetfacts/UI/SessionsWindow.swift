@@ -2230,6 +2230,14 @@ private struct TranscriptPane: View {
     @State private var logTail: String?
     /// A transcript was written, with no words in it.
     @State private var nothingSaid = false
+    /// Who the unnamed voices probably are, waiting for Approve; names
+    /// given automatically, waiting for Keep or Undo (`SpeakerSuggestions`).
+    @State private var suggested: [SpeakerSuggestions.Suggestion] = []
+    @State private var given: [SpeakerSuggestions.Suggestion] = []
+    /// Your own track's label: "me", or the name it was given.
+    @State private var micLabel = "me"
+    /// transcript.json as last read: a summary that named a voice rewrote it.
+    @State private var transcriptStamp: Date?
 
     /// The paragraph being corrected — as it was when editing began, not
     /// its position, which a merge or rename renumbers — the text typed into
@@ -2309,7 +2317,7 @@ private struct TranscriptPane: View {
         // Transcribed, or failed, while the window was closed — or just now,
         // which the app's activity announces: a re-read of the list, and an
         // empty pane looks again rather than repeating what it said.
-        .onChange(of: model.reloads) { if blocks.isEmpty { load() } }
+        .onChange(of: model.reloads) { if blocks.isEmpty || Self.stamp(session.dir) != transcriptStamp { load() } }
         .onChange(of: model.editRequests) {
             guard isEnabled else { return }
             beginEdit(paragraphToEdit)
@@ -2458,7 +2466,14 @@ private struct TranscriptPane: View {
             SpeakerBar(
                 session: session, speakers: speakerOrder, slots: slots, locked: editing != nil,
                 naming: $naming, failure: speakerFailure,
+                suggested: Dictionary(suggested.map { ($0.label, $0.name) }, uniquingKeysWith: { a, _ in a }),
+                mic: micLabel,
                 onRename: rename, onMerge: askToMerge)
+            if !suggested.isEmpty || !given.isEmpty {
+                SuggestionBar(
+                    suggested: suggested, given: given, slots: slots, locked: editing != nil,
+                    act: suggestionAction)
+            }
             if !matches.isEmpty {
                 matchBar(proxy)
             }
@@ -2490,7 +2505,13 @@ private struct TranscriptPane: View {
         .padding(.top, Studio.Space.s)
     }
 
+    private static func stamp(_ dir: URL) -> Date? {
+        (try? dir.appendingPathComponent("transcript.json").resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate
+    }
+
     private func load() {
+        transcriptStamp = Self.stamp(session.dir)
         let transcript = SessionStore.transcript(in: session.dir)
         let pauses = transcript?.pauses ?? []
         blocks = SessionStore.blocks(from: transcript?.segments ?? [], pauses: pauses)
@@ -2498,6 +2519,9 @@ private struct TranscriptPane: View {
         speakerOrder = SessionStore.speakerOrder(in: blocks)
         slots = SpeakerPalette.slots(for: speakerOrder, mic: transcript?.mic)
         rotorLabels = blocks.map { "\($0.speaker), \(Format.clock($0.startMs))" }
+        micLabel = transcript?.mic ?? "me"
+        suggested = blocks.isEmpty ? [] : SpeakerSuggestions.suggestions(in: session.dir)
+        given = SpeakerSuggestions.given(in: session.dir, labels: speakerOrder)
         findMatches()
         nothingSaid = transcript != nil && blocks.isEmpty
         if blocks.isEmpty {
@@ -2573,11 +2597,24 @@ private struct TranscriptPane: View {
         naming = speaker
     }
 
-    private func rename(_ speaker: String, to name: String) {
+    private func rename(_ speaker: String, to name: String, everywhere: Bool) {
         let wanted = name.trimmingCharacters(in: .whitespaces)
         guard !wanted.isEmpty else { return }
         do {
             try SpeakerNaming.rename(speaker, to: wanted, in: session.dir)
+            // Your own track, named for every recording: the setting, and
+            // every other transcript still under "me" or the old name.
+            if everywhere {
+                let previous = Config.yourName()
+                try Config.set("your_name", to: wanted.lowercased() == "me" ? "" : wanted)
+                let dirs = model.sessions.map(\.dir)
+                Task {
+                    await Task.detached(priority: .utility) {
+                        YourName.apply(wanted, replacing: previous, in: dirs)
+                    }.value
+                    model.reload()
+                }
+            }
             naming = nil
             speakerFailure = nil
             reload()
@@ -2600,6 +2637,21 @@ private struct TranscriptPane: View {
             paragraphs: blocks.filter { $0.speaker == pendingMerge.source }.count,
             teachesVoice: SpeakerNaming.mergeTeachesVoice(
                 pendingMerge.source, into: pendingMerge.target, in: session.dir))
+    }
+
+    private func suggestionAction(_ action: SuggestionBar.Action, _ found: SpeakerSuggestions.Suggestion) {
+        do {
+            switch action {
+            case .approve: try SpeakerSuggestions.approve(found, in: session.dir)
+            case .dismiss: SpeakerSuggestions.dismiss(found, in: session.dir)
+            case .keep: try SpeakerSuggestions.keep(found, in: session.dir)
+            case .undo: try SpeakerSuggestions.undo(found, in: session.dir)
+            }
+            speakerFailure = nil
+            reload()
+        } catch {
+            fail(found.label, SessionStore.speakerChangeFailure(error, speaker: found.label, merging: false))
+        }
     }
 
     private func merge(_ merge: Merge) {
@@ -2901,7 +2953,11 @@ private struct SpeakerBar: View {
     var locked = false
     @Binding var naming: String?
     var failure: TranscriptPane.SpeakerFailure?
-    let onRename: (String, String) -> Void
+    /// Label → the name suggested for it, shown on its chip.
+    var suggested: [String: String] = [:]
+    /// Your own track's label.
+    var mic = "me"
+    let onRename: (String, String, Bool) -> Void
     let onMerge: (String, String) -> Void
 
     var body: some View {
@@ -2916,7 +2972,9 @@ private struct SpeakerBar: View {
                             get: { naming == speaker },
                             set: { naming = $0 ? speaker : (naming == speaker ? nil : naming) }),
                         failure: failure?.speaker == speaker ? failure?.text : nil,
-                        onRename: { onRename(speaker, $0) },
+                        suggestion: suggested[speaker],
+                        isMic: speaker.lowercased() == mic.lowercased(),
+                        onRename: { onRename(speaker, $0, $1) },
                         onMerge: { onMerge(speaker, $0) })
                 }
             }
@@ -2936,11 +2994,18 @@ private struct SpeakerChip: View {
     var locked = false
     @Binding var presented: Bool
     var failure: String?
-    let onRename: (String) -> Void
+    /// Who this voice probably is (`SpeakerSuggestions`), beside its label.
+    var suggestion: String?
+    /// Your own track: its name can be your name in every recording.
+    var isMic = false
+    /// The name, and whether it is your name everywhere.
+    let onRename: (String, Bool) -> Void
     let onMerge: (String) -> Void
 
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var typed = ""
+    /// On by default: a name for yourself is the same name in every meeting.
+    @State private var everywhere = true
     @FocusState private var fieldFocused: Bool
 
     private var named: Bool { SessionStore.isNamed(speaker) }
@@ -2961,6 +3026,16 @@ private struct SpeakerChip: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: 160, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
+                if let suggestion {
+                    // Asked, not said: the name in the secondary ink with a
+                    // question mark, as the voice is still its label.
+                    Text("\(suggestion)?")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Studio.textSecondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: 120, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 if !named {
                     Image(systemName: "pencil")
                         .font(.caption2)
@@ -3005,23 +3080,38 @@ private struct SpeakerChip: View {
                 .font(.headline)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Also remembers the voice, so later meetings use this name automatically.")
+            Text(isMic
+                    ? "This is you: your microphone."
+                    : "Also remembers the voice, so later meetings use this name automatically.")
                 .font(.caption)
                 .foregroundStyle(Studio.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            TextField("Name", text: $typed)
+            TextField(isMic ? "Your name" : "Name", text: $typed)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 240)
                 .focused($fieldFocused)
-                .onSubmit { onRename(typed) }
+                .onSubmit { onRename(typed, isMic && everywhere) }
                 .onAppear { fieldFocused = true }
+
+            if isMic {
+                Toggle("Use in every recording", isOn: $everywhere)
+                    .toggleStyle(.checkbox)
+                    .font(.callout)
+            }
+
+            if let suggestion, !named {
+                Divider()
+                Text("Suggested").font(.caption).foregroundStyle(Studio.textSecondary)
+                Button { onRename(suggestion, false) } label: { Text(suggestion).lineLimit(2) }
+                    .buttonStyle(.link)
+            }
 
             if !invited.isEmpty {
                 Divider()
                 Text("From the invite").font(.caption).foregroundStyle(Studio.textSecondary)
                 ForEach(invited, id: \.self) { candidate in
-                    Button { onRename(candidate) } label: {
+                    Button { onRename(candidate, isMic && everywhere) } label: {
                         Text(candidate)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
@@ -3065,13 +3155,70 @@ private struct SpeakerChip: View {
                 Spacer()
                 // The default button wears the accent, so its label is the
                 // on-accent ink, as the prominent buttons' are.
-                Button { onRename(typed) } label: { Text("Save").onAccentLabel() }
+                Button { onRename(typed, isMic && everywhere) } label: { Text("Save").onAccentLabel() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .frame(maxWidth: 280, alignment: .leading)
         .padding(14)
+    }
+}
+
+/// Under the speakers: who the unnamed voices probably are, each with
+/// Approve and Dismiss, and the names given automatically, each with Keep
+/// and Undo (`SpeakerSuggestions`). Says which signals agreed, so a name is
+/// never a mystery.
+struct SuggestionBar: View {
+    enum Action { case approve, dismiss, keep, undo }
+
+    let suggested: [SpeakerSuggestions.Suggestion]
+    let given: [SpeakerSuggestions.Suggestion]
+    let slots: [String: Int]
+    var locked = false
+    let act: (Action, SpeakerSuggestions.Suggestion) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(given, id: \.label) { found in
+                row(found, said: "Named \(found.label) \(found.name)", buttons: [(.keep, "Keep"), (.undo, "Undo")],
+                    help: "Keep also remembers the voice, so later meetings name it too")
+            }
+            ForEach(suggested, id: \.label) { found in
+                row(found, said: "\(found.label) might be \(found.name)",
+                    buttons: [(.approve, "Approve"), (.dismiss, "Dismiss")],
+                    help: "Approve names this voice and remembers it, as naming it yourself does")
+            }
+        }
+        .readingColumn()
+        .padding(.vertical, Studio.Space.s)
+        .bandBackground()
+    }
+
+    private func row(
+        _ found: SpeakerSuggestions.Suggestion, said: String, buttons: [(Action, String)], help: String
+    ) -> some View {
+        HStack(spacing: Studio.Space.s) {
+            SpeakerAvatar(name: found.name, slot: slots[found.label], size: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(said)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Studio.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("From \(found.signals.words)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Studio.textSecondary)
+            }
+            Spacer(minLength: Studio.Space.s)
+            ForEach(buttons, id: \.1) { action, title in
+                Button(title) { act(action, found) }
+                    .help(help)
+            }
+        }
+        .buttonStyle(.accessoryBar)
+        .disabled(locked)
+        .accessibilityElement(children: .contain)
     }
 }
 
