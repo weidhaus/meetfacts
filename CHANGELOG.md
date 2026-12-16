@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.3 — 2026-12-16
+
+### Added
+
+- HoldFn on your iPhone can use this Mac for transcription, speakers and summaries (Settings › iPhone). Pair by scanning the code shown there; the iPhone talks to this Mac directly, also over Tailscale.
+- Sync my meetings with my iPhone (Settings › iPhone, off by default): HoldFn on the iPhone lists this Mac's meetings and keeps them up to date, straight from this Mac, with no cloud in between.
+
 ## 1.3.2 — 2026-12-15
 
 ### Changed
