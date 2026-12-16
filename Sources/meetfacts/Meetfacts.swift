@@ -150,6 +150,8 @@ struct Run: ParsableCommand {
 
         RunPro.start(LicenceStore.allowsPro)
         let controller = AppController(rootOverride: out)
+        // Settings › iPhone: serve HoldFn for iPhone if it was left on.
+        MainActor.assumeIsolated { LinkHost.shared.startIfOn() }
         // Once the notification delegate is in place and macOS has had a
         // moment to answer: a notice posted before then is dropped.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { LicenceStore.noteProEndedIfNeeded() }
