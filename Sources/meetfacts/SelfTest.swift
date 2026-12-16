@@ -168,6 +168,7 @@ struct SelfTest: ParsableCommand {
             ("r9Alerts", r9Alerts),
             ("r10", r10),
             ("templates", templatesAndNotes),
+            ("link", link),
         ]
     }
 

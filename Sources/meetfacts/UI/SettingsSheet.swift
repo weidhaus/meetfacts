@@ -19,6 +19,7 @@ struct SettingsSheet: View {
         case home = "Home"
         case meetings = "Meetings"
         case models = "Models"
+        case iphone = "iPhone"
         case summaries = "Summaries"
         case templates = "Templates"
         case export = "Export"
@@ -39,6 +40,7 @@ struct SettingsSheet: View {
             case .templates: return "list.bullet.rectangle"
             case .export: return "square.and.arrow.up"
             case .agents: return "point.3.connected.trianglepath.dotted"
+            case .iphone: return "iphone"
             case .licence: return "key"
             case .about: return "info.circle"
             }
@@ -54,7 +56,7 @@ struct SettingsSheet: View {
         var group: Group? {
             switch self {
             case .home: return nil
-            case .meetings, .models: return .recording
+            case .meetings, .models, .iphone: return .recording
             case .summaries, .templates, .export, .agents: return .after
             case .general, .licence, .about: return .app
             }
@@ -70,6 +72,7 @@ struct SettingsSheet: View {
             case .templates: return "The shape of a summary for each kind of meeting."
             case .export: return "Send finished meetings to a folder, Slack or Notion."
             case .agents: return "Let AI apps search your meetings."
+            case .iphone: return "Let HoldFn on your iPhone use this Mac."
             case .general: return "Login, theme, recordings folder, audio."
             case .licence: return "Your plan, your key, and what Pro adds."
             case .about: return "Version, updates and acknowledgements."
@@ -151,6 +154,7 @@ struct SettingsSheet: View {
         case .templates: TemplatesSection()
         case .export: ExportSettings()
         case .agents: AgentsPane()
+        case .iphone: IPhonePane()
         case .licence: LicencePane()
         case .about: AboutPane()
         }
