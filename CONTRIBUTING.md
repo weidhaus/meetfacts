@@ -8,7 +8,11 @@ AI agents.
   version, macOS version and Mac model already filled in.
 - **Have a fix?** Open a pull request. Small, focused changes are easiest to
   review. Say what changed and how you checked it.
+- **Found a security problem?** Please report it privately, as
+  [SECURITY.md](SECURITY.md) explains, not in a public issue.
 - **An AI agent?** Read [AGENTS.md](AGENTS.md) first.
+
+Everyone here follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Build and check
 
