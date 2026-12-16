@@ -6,6 +6,18 @@
 
 - A recording's microphone and system audio no longer stop and restart when HoldFn, or any other app, opens a Bluetooth headset's microphone. Meetfacts now records the microphone without opening an output device, so a headset switching to its call profile and back leaves the recording alone ([#76](https://github.com/weidhaus/meetfacts/issues/76)).
 
+## 1.3.5 — 2026-12-16
+
+### Added
+
+- A Tailscale row in Settings › iPhone: Get Tailscale or Open Tailscale, and Check Again once it is set up.
+- One pairing code connects Meetfacts and HoldFn on this Mac together, so the iPhone shows this Mac once.
+
+### Fixed
+
+- The sidebar shows each meeting's real title, from its summary, instead of "WhatsApp call" or "Google Chrome call".
+- Turning on iPhone mode no longer freezes the Mac for several seconds before the pairing code appears.
+
 ## 1.3.4 — 2026-12-16
 
 ### Added
