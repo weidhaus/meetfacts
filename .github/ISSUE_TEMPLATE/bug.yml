@@ -1,0 +1,38 @@
+name: Report a problem
+description: Something in Meetfacts doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. This is public: please leave out recordings, transcripts, summaries or speaker names, and anything else you'd rather not share.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it?
+      description: Steps to make it happen again, if you know them.
+  - type: input
+    id: version
+    attributes:
+      label: Meetfacts version
+      description: Settings › About shows it. Report an Issue there fills this in.
+      placeholder: "1.2.3 (45)"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "26.1 (25B78)"
+  - type: input
+    id: mac
+    attributes:
+      label: Mac model
+      placeholder: "Mac16,10"

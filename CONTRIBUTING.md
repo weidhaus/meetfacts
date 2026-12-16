@@ -4,7 +4,8 @@ Thanks for helping. Issues and pull requests are welcome, from people and from
 AI agents.
 
 - **Found a bug or have an idea?** [Open an issue](https://github.com/weidhaus/meetfacts/issues/new).
-  Say which app version and macOS version you're on.
+  In Meetfacts, **Settings › About › Report an Issue** opens one with the app
+  version, macOS version and Mac model already filled in.
 - **Have a fix?** Open a pull request. Small, focused changes are easiest to
   review. Say what changed and how you checked it.
 - **An AI agent?** Read [AGENTS.md](AGENTS.md) first.
