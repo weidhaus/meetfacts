@@ -33,9 +33,16 @@ struct MeetingTools {
 
     // MARK: - The library
 
-    /// Every session an agent may see, newest first.
+    /// Every session an agent may see, newest first by when the meeting
+    /// happened. An imported file's folder is named for the import, not the
+    /// meeting, so folder order alone would put last month's import above
+    /// today's call, and "latest" would read the wrong meeting.
     func sessions() -> [Session] {
         SessionStore.list(root: root).filter { access.admits($0, now: now) }
+            .sorted { a, b in
+                let (x, y) = (a.date ?? .distantPast, b.date ?? .distantPast)
+                return x != y ? x > y : a.id > b.id
+            }
     }
 
     /// One session by its id (the folder name), or the latest for "latest".
