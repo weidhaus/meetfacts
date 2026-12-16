@@ -1,9 +1,13 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 
-/// Records the default input device to a file via AVAudioEngine, encoding AAC
-/// mono. Buffers stream straight to disk — nothing is held in memory, so
-/// session length is unbounded.
+/// Records the microphone to a file, 16-bit mono. Buffers stream straight to
+/// disk — nothing is held in memory, so session length is unbounded.
+///
+/// Raw capture, the default and every restart's, runs on an input-only HAL
+/// unit (`InputUnit`), which never opens an output device; voice processing
+/// on AVAudioEngine, which needs one.
 ///
 /// With voice processing on (opt-in via `mic_voice_processing`), Apple's echo canceller subtracts
 /// speaker playback from the mic so the system track doesn't bleed into the
@@ -28,6 +32,16 @@ final class MicRecorder: @unchecked Sendable {
     }
 
     private var engine = AVAudioEngine()
+    /// Raw capture's unit, or nil while the engine records (voice processing)
+    /// or nothing does. Set where capture is built, read on the main thread.
+    private var _unit: InputUnit?
+    private var unit: InputUnit? {
+        get { lock.lock(); defer { lock.unlock() }; return _unit }
+        set { lock.lock(); defer { lock.unlock() }; _unit = newValue }
+    }
+    /// Where raw capture's buffers are handled, in order, off the HAL's
+    /// real-time thread: the tap's thread, as `pick` and `writes` call it.
+    private let processing = DispatchQueue(label: "com.meetfacts.Meetfacts.mic-buffers", qos: .userInitiated)
     /// Where the engine is rebuilt — a restart's, a resume's — one at a time,
     /// and never on the main thread: a Bluetooth headset renegotiating its
     /// microphone holds `engine.start` for up to 48 s, and on the main thread
@@ -247,19 +261,28 @@ final class MicRecorder: @unchecked Sendable {
         // headset connecting, Meet taking the mic, the default input or output
         // switching — and never starts again on its own. Unhandled, a change
         // two seconds into a meeting left a 1.4 s mic track for a 72-minute call.
+        // Raw capture's unit says the same through `hardwareChanged` too.
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
         ) { [weak self] note in
-            // Paused, `engine` may be a resume's, opening on another thread
-            // (`resume(afterPause:)`): not read until `resumed`. Restarting,
-            // it is the restart's, which answers this change too.
-            guard let self, !self.paused, !self.restarting, (note.object as AnyObject?) === self.engine else { return }
-            // A Bluetooth reconnect publishes several changes within
-            // milliseconds; one rebuild answers them all, and keepAlive
-            // catches anything this skips.
-            guard Self.uptime - self.attachedAt > 0.3 else { return }
-            self.restart("audio configuration changed")
+            self?.hardwareChanged("audio configuration changed", from: note.object as AnyObject?)
         }
+    }
+
+    /// On the main thread: the hardware under `source` changed, so capture
+    /// is rebuilt if `source` is what records now — the HAL unit, or the
+    /// engine while voice processing runs. An output device changing reaches
+    /// only the engine, which runs one.
+    private func hardwareChanged(_ why: String, from source: AnyObject?) {
+        // Paused, the engine or unit may be a resume's, opening on another
+        // thread (`resume(afterPause:)`): not read until `resumed`. Restarting,
+        // it is the restart's, which answers this change too.
+        guard !paused, !restarting, let source, source === (unit ?? engine) else { return }
+        // A Bluetooth reconnect publishes several changes within
+        // milliseconds; one rebuild answers them all, and keepAlive
+        // catches anything this skips.
+        guard Self.uptime - attachedAt > 0.3 else { return }
+        restart(why)
     }
 
     /// Stop capturing and finalize the file. Idempotent.
@@ -278,19 +301,31 @@ final class MicRecorder: @unchecked Sendable {
                 file = nil
             }
         } else if !paused {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
+            halt()
         }
         paused = false
         file = nil
         level.reset()
     }
 
-    /// Stop the engine and release it, so nothing of it holds the input open.
+    /// Stop the engine or unit and release it, so nothing of it holds the input open.
     private func letGo() {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        halt()
         engine = AVAudioEngine()
+    }
+
+    /// Stop whichever captures: raw capture's unit, released, or the engine.
+    private func halt() {
+        if let unit {
+            unit.stop()
+            self.unit = nil
+            // The buffers it captured before it stopped land in the track
+            // now, not after the caller has moved on.
+            processing.sync {}
+        } else {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+        }
     }
 
     /// Seconds the microphone has gone without delivering audio — since
@@ -412,8 +447,7 @@ final class MicRecorder: @unchecked Sendable {
         lock.unlock()
         let uid = preferredDeviceUID
         engineQueue.async { [self] in
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
+            halt()
             let track = file
             do {
                 switch Self.rebuild(discarding: discarding, stopped: stopped, hasTrack: track != nil) {
@@ -592,18 +626,30 @@ final class MicRecorder: @unchecked Sendable {
 
     // MARK: -
 
-    /// Build the engine graph, create the AAC file — unless there is a
-    /// `track` to carry on — and start capture, on microphone `uid` (nil:
-    /// the system default). At start, and again (voiceProcessing: false) at
-    /// each restart and resume; on `engineQueue`.
+    /// Open the microphone — `uid`, or the system default — create the track
+    /// unless there is one to carry on, and start capture. At start, and
+    /// again raw at each restart and resume; on `engineQueue`.
+    ///
+    /// Raw capture runs on `InputUnit`, which opens no output device; voice
+    /// processing on AVAudioEngine, whose duplex unit needs one.
     private func attach(voiceProcessing: Bool, onto track: AVAudioFile?, device uid: String?) throws {
-        // Timed per step. "mic 48043ms" narrowed the stall to this function;
+        // Timed per step. "mic 48043ms" narrowed a stall to this function;
         // which line owns it decides whether the fix is the input device, the
         // output device AVAudioEngine insists on running, or the graph itself.
-        let began = Date()
-        var marks: [(String, TimeInterval)] = []
-        func mark(_ what: String) { marks.append((what, Date().timeIntervalSince(began))) }
-        defer {
+        var steps = Steps()
+        defer { steps.log() }
+        if voiceProcessing, try attachVoice(onto: track, device: uid, steps: &steps) { return }
+        try attachRaw(onto: track, device: uid, steps: &steps)
+    }
+
+    /// Each step's time since the last, logged as one line.
+    private struct Steps {
+        private let began = Date()
+        private var marks: [(String, TimeInterval)] = []
+
+        mutating func mark(_ what: String) { marks.append((what, Date().timeIntervalSince(began))) }
+
+        func log() {
             var last: TimeInterval = 0
             let breakdown = marks.map { name, at -> String in
                 defer { last = at }
@@ -611,77 +657,44 @@ final class MicRecorder: @unchecked Sendable {
             }.joined(separator: " · ")
             logError(Data("  mic: \(breakdown)\n".utf8))
         }
+    }
 
-        // A restart keeps writing the track it already has: reopening the URL
-        // for writing would truncate everything recorded so far.
-        engine = AVAudioEngine()
-        let input = engine.inputNode
-        mark("engine+input")
+    /// The microphone `uid` names, or nil for the system default. Resolved
+    /// at each attach rather than held as a device object: a Bluetooth
+    /// headset chosen last week may be off today, and a meeting must never
+    /// fail to record because of it.
+    private static func chosen(_ uid: String?) -> AudioDevices.Device? {
+        guard let uid else { return nil }
+        if let device = AudioDevices.find(uid) { return device }
+        logError(Data("mic: configured microphone is not connected (\(uid)) — using the system default\n".utf8))
+        return nil
+    }
 
-        // Resolved here, at record start, rather than held as a device object:
-        // a Bluetooth headset chosen last week may be off today, and a meeting
-        // must never fail to record because of it.
-        if let uid {
-            if let device = AudioDevices.find(uid) {
-                do {
-                    try input.auAudioUnit.setDeviceID(device.id)
-                    activeDevice = device
-                } catch {
-                    logError(Data(
-                        "mic: could not select \(device.name) (\(error)) — using the system default\n"
-                            .utf8))
-                    activeDevice = nil
-                }
-            } else {
-                logError(Data(
-                    "mic: configured microphone is not connected (\(uid)) — using the system default\n"
-                        .utf8))
-                activeDevice = nil
-            }
-        } else {
-            activeDevice = nil
-        }
+    /// The track's format: the one it has, or mono at the input's rate. One
+    /// explicit mono client format — with voice processing the Voice I/O
+    /// boundary format on both sides of the duplex unit, never the inherited
+    /// multichannel route format (a 9-channel device yielded digital
+    /// silence). Raw capture takes one channel to the same shape; speech
+    /// models want one anyway. A restart converts to the track's existing
+    /// format, whatever rate the new device runs at.
+    private static func trackFormat(_ track: AVAudioFile?, input: AVAudioFormat) throws -> AVAudioFormat {
+        guard let format = track?.processingFormat ?? AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: input.sampleRate, channels: 1, interleaved: false)
+        else { throw RecorderError.formatUnsupported(input) }
+        return format
+    }
 
-        var voice = voiceProcessing
-        if voice {
-            do {
-                try input.setVoiceProcessingEnabled(true)
-                // The live voice unit makes macOS treat the session like a
-                // call and duck all other audio — meetings played through the
-                // speakers would get quieter the moment recording starts.
-                input.voiceProcessingOtherAudioDuckingConfiguration =
-                    .init(enableAdvancedDucking: false, duckingLevel: .min)
-            } catch {
-                logError(Data(
-                    "warning: mic voice processing unavailable (\(error)) — recording raw mic\n".utf8
-                ))
-                voice = false
-            }
-        }
-        mark("select device")
-        let inputFormat = input.outputFormat(forBus: 0)
-        mark("input format")
-
-        // One explicit mono client format. With voice processing this is the
-        // Voice I/O boundary format on both sides of the duplex unit — never
-        // accept the inherited multichannel route format (a 9-channel device
-        // yielded digital silence). Raw capture downmixes to the same shape;
-        // speech models want one channel anyway. A restart converts to the
-        // track's existing format, whatever rate the new device runs at.
-        guard let monoFormat = track?.processingFormat ?? AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: inputFormat.sampleRate,
-            channels: 1,
-            interleaved: false
-        ) else {
-            throw RecorderError.formatUnsupported(inputFormat)
-        }
-
-        // 16-bit LPCM, not AAC. AAC in CAF stores packet boundaries in a
-        // `pakt` chunk written only on close, so a recording interrupted
-        // mid-meeting is undecodable — verified: CoreAudio and ffmpeg both
-        // refuse one. LPCM has a fixed frame size, so any prefix of the file
-        // reads back fine. Compressed on clean stop; see Transcode.swift.
+    /// Create the track file in `monoFormat`, unless there is a `track` to
+    /// carry on: reopening the URL for writing would truncate everything
+    /// recorded so far.
+    ///
+    /// 16-bit LPCM, not AAC. AAC in CAF stores packet boundaries in a `pakt`
+    /// chunk written only on close, so a recording interrupted mid-meeting is
+    /// undecodable — verified: CoreAudio and ffmpeg both refuse one. LPCM has
+    /// a fixed frame size, so any prefix of the file reads back fine.
+    /// Compressed on clean stop; see Transcode.swift.
+    private func openTrack(_ track: AVAudioFile?, monoFormat: AVAudioFormat) throws {
+        guard track == nil else { return }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: monoFormat.sampleRate,
@@ -690,42 +703,125 @@ final class MicRecorder: @unchecked Sendable {
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false,
         ]
-        if track == nil {
-            do {
-                file = try url.map {
-                    try AVAudioFile(
-                        forWriting: $0,
-                        settings: settings,
-                        commonFormat: monoFormat.commonFormat,
-                        interleaved: monoFormat.isInterleaved
-                    )
-                }
-            } catch {
-                throw RecorderError.fileCreationFailed(error)
+        do {
+            file = try url.map {
+                try AVAudioFile(
+                    forWriting: $0,
+                    settings: settings,
+                    commonFormat: monoFormat.commonFormat,
+                    interleaved: monoFormat.isInterleaved
+                )
             }
-            lock.lock()
-            _written = 0
-            lock.unlock()
+        } catch {
+            throw RecorderError.fileCreationFailed(error)
         }
-        mark("open file")
+        lock.lock()
+        _written = 0
+        lock.unlock()
+    }
 
-        if voice {
-            // Complete the duplex graph: VoiceProcessingIO must render to an
-            // output device or the input side never produces audio. The mixer
-            // has no sources — nothing is monitored or played — its connection
-            // exists solely to give the unit a formatted output path.
-            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: monoFormat)
-            livenessFrames = 0
-            livenessPeak = 0
-            livenessSettled = false
-            installVoiceTap(on: input, format: monoFormat)
+    /// Raw capture on the HAL unit: no output device, so a headset that
+    /// changes profile for another app's call or dictation (HoldFn's
+    /// Bluetooth mic, issue #76) no longer stops the recording's microphone.
+    private func attachRaw(onto track: AVAudioFile?, device uid: String?, steps: inout Steps) throws {
+        let opened = try openUnit(uid)
+        steps.mark("open device")
+        var started = false
+        defer {
+            if !started {
+                opened.stop()
+                if track == nil { file = nil }
+            }
+        }
+        let monoFormat = try Self.trackFormat(track, input: opened.format)
+        try openTrack(track, monoFormat: monoFormat)
+        steps.mark("open file")
+        let handle = try rawHandler(inputFormat: opened.format, monoFormat: monoFormat)
+        do {
+            try opened.start(followingDefault: activeDevice == nil, queue: processing, deliver: handle) {
+                [weak self] source, why in
+                self?.hardwareChanged(why, from: source)
+            }
+        } catch {
+            throw RecorderError.engineStartFailed(error)
+        }
+        started = true
+        unit = opened
+        steps.mark("start")
+        logError(Data("mic: raw input=\(opened.format) tap=\(monoFormat)\n".utf8))
+    }
+
+    /// The HAL unit on microphone `uid`, or on the system default when `uid`
+    /// is nil, not connected or will not open.
+    private func openUnit(_ uid: String?) throws -> InputUnit {
+        if let device = Self.chosen(uid) {
+            do {
+                let opened = try InputUnit(device: device.id)
+                activeDevice = device
+                return opened
+            } catch {
+                logError(Data("mic: could not select \(device.name) (\(error)) — using the system default\n".utf8))
+            }
+        }
+        activeDevice = nil
+        guard let fallback = AudioDevices.defaultInput() else {
+            throw RecorderError.engineStartFailed(NSError(
+                domain: NSOSStatusErrorDomain, code: Int(kAudioHardwareBadDeviceError),
+                userInfo: [NSLocalizedFailureReasonErrorKey: "no input device"]))
+        }
+        do {
+            return try InputUnit(device: fallback.id)
+        } catch {
+            throw RecorderError.engineStartFailed(error)
+        }
+    }
+
+    /// Voice processing on AVAudioEngine; false when it is unavailable, and
+    /// raw capture goes instead.
+    private func attachVoice(onto track: AVAudioFile?, device uid: String?, steps: inout Steps) throws -> Bool {
+        engine = AVAudioEngine()
+        let input = engine.inputNode
+        steps.mark("engine+input")
+        if let device = Self.chosen(uid) {
+            do {
+                try input.auAudioUnit.setDeviceID(device.id)
+                activeDevice = device
+            } catch {
+                logError(Data("mic: could not select \(device.name) (\(error)) — using the system default\n".utf8))
+                activeDevice = nil
+            }
         } else {
-            try installRawTap(on: input, inputFormat: inputFormat, monoFormat: monoFormat)
+            activeDevice = nil
         }
+        do {
+            try input.setVoiceProcessingEnabled(true)
+            // The live voice unit makes macOS treat the session like a
+            // call and duck all other audio — meetings played through the
+            // speakers would get quieter the moment recording starts.
+            input.voiceProcessingOtherAudioDuckingConfiguration =
+                .init(enableAdvancedDucking: false, duckingLevel: .min)
+        } catch {
+            logError(Data("warning: mic voice processing unavailable (\(error)) — recording raw mic\n".utf8))
+            engine = AVAudioEngine()
+            return false
+        }
+        steps.mark("select device")
+        let monoFormat = try Self.trackFormat(track, input: input.outputFormat(forBus: 0))
+        try openTrack(track, monoFormat: monoFormat)
+        steps.mark("open file")
 
-        mark("install tap")
+        // Complete the duplex graph: VoiceProcessingIO must render to an
+        // output device or the input side never produces audio. The mixer
+        // has no sources — nothing is monitored or played — its connection
+        // exists solely to give the unit a formatted output path.
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: monoFormat)
+        livenessFrames = 0
+        livenessPeak = 0
+        livenessSettled = false
+        installVoiceTap(on: input, format: monoFormat)
+        steps.mark("install tap")
         engine.prepare()
-        mark("prepare")
+        steps.mark("prepare")
         do {
             try engine.start()
         } catch {
@@ -733,15 +829,12 @@ final class MicRecorder: @unchecked Sendable {
             if track == nil { file = nil }
             throw RecorderError.engineStartFailed(error)
         }
-        // The one that matters: AVAudioEngine starts its output unit on the
-        // default output device even when nothing is connected to it, so a
-        // recorder that plays nothing can still end up waiting on a Bluetooth
-        // headset to negotiate a profile.
-        mark("engine.start")
-
-        let report = "mic: voiceProcessing=\(input.isVoiceProcessingEnabled) "
-            + "input=\(input.outputFormat(forBus: 0)) tap=\(monoFormat)\n"
-        logError(Data(report.utf8))
+        // AVAudioEngine starts its output unit on the default output device,
+        // so this can wait on a Bluetooth headset to negotiate a profile.
+        steps.mark("engine.start")
+        logError(Data(("mic: voiceProcessing=\(input.isVoiceProcessingEnabled) "
+            + "input=\(input.outputFormat(forBus: 0)) tap=\(monoFormat)\n").utf8))
+        return true
     }
 
     /// Voice-processing path: the unit converts to the mono client format
@@ -789,19 +882,19 @@ final class MicRecorder: @unchecked Sendable {
         }
     }
 
-    /// Raw path: tap at the device's native format and take one channel —
-    /// resampled too, after a restart onto a device at another rate.
+    /// Raw path: take each buffer at the device's native format, keep one
+    /// channel — resampled too, after a restart onto a device at another rate.
+    /// Called in order on `processing`.
     ///
     /// The channel is chosen (`ChannelPick`), not left to the converter:
     /// AVAudioConverter keeps channel 1 whatever is on it, so a USB interface
     /// with the mic on input 2, or an aggregate device, recorded silence and
     /// raised "no signal". Its `downmix` halves a stereo voice and still
     /// drops a 4-channel one.
-    private func installRawTap(
-        on input: AVAudioInputNode,
+    private func rawHandler(
         inputFormat: AVAudioFormat,
         monoFormat: AVAudioFormat
-    ) throws {
+    ) throws -> @Sendable (AVAudioPCMBuffer) -> Void {
         // Cut to one channel at the device's rate, so the converter only resamples.
         let mixFormat = Self.mixFormat(for: inputFormat)
         guard let converter = AVAudioConverter(from: mixFormat ?? inputFormat, to: monoFormat) else {
@@ -810,7 +903,7 @@ final class MicRecorder: @unchecked Sendable {
         // Channel 1 again: a restart may be onto a device laid out otherwise.
         // Only the tap's thread touches it from here on.
         pick = ChannelPick()
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
+        return { [weak self] buffer in
             guard let self else { return }
             // No file is the Sound Check: convert and measure, write nothing.
             let file = self.file

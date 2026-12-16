@@ -22,7 +22,8 @@ audio — no virtual device, no kernel extension). There is no Intel build.
 - **Swift** — single SPM executable target
 - **Core Audio process tap** (`AudioHardwareCreateProcessTap`, macOS 14.2+) —
   system audio capture via a private aggregate device
-- **AVAudioEngine** — mic capture
+- **Core Audio HAL input unit** — mic capture, input only (AVAudioEngine only
+  for the opt-in voice processing, which needs an output)
 - **AVAudioFile** — streaming AAC encode into CAF
 - **FluidAudio / Parakeet** — on-device Core ML transcription
 - **NSStatusItem** — the whole UI

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A recording's microphone and system audio no longer stop and restart when HoldFn, or any other app, opens a Bluetooth headset's microphone. Meetfacts now records the microphone without opening an output device, so a headset switching to its call profile and back leaves the recording alone ([#76](https://github.com/weidhaus/meetfacts/issues/76)).
+
 ## 1.3.5 — 2026-12-16
 
 ### Added
