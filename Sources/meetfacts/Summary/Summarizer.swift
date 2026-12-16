@@ -207,6 +207,9 @@ enum Summarizer {
         // Before the write, so summary.md is headed with the name the session
         // is about to have rather than the date it is about to stop being.
         nameIfUnnamed(dir, from: summary)
+        // Names the summary and the invite agree on, given to the voices now
+        // when that is switched on, and the owners with them.
+        summary = SpeakerSuggestions.applyAutomatic(in: dir, summary: summary) ?? summary
         let pushed = pushToReminders(summary, dir: dir) ?? summary
         try pushed.write(to: dir, title: SessionStore.summaryTitle(in: dir), notes: notes)
         return pushed

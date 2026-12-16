@@ -709,13 +709,22 @@ actor TranscriptionCoordinator {
         let labeler = await diarize(dir, meta)
         var timings: [WordTimings.Entry] = []
         let merged = try await Self.segments(of: meta, in: dir, engine: engine, labeler: labeler, words: &timings)
-        let transcript = Transcript(
+        var transcript = Transcript(
             engine: engine.name,
             model: engine.model,
             created_at: ISO8601DateFormatter().string(from: Date()),
             segments: merged,
             pauses: meta.pauses.isEmpty ? nil : meta.pauses
         )
+        // Your own track under your name, when you gave one (Settings ›
+        // Meetings › Your name).
+        let you = YourName.label()
+        if you != "me" {
+            for i in transcript.segments.indices where transcript.segments[i].speaker == "me" {
+                transcript.segments[i].speaker = you
+            }
+            transcript.mic = you
+        }
         // Here only when there is none that reads (`transcribed`); one that
         // doesn't is kept beside it, never written over.
         let existing = dir.appendingPathComponent("transcript.json")
@@ -728,6 +737,7 @@ actor TranscriptionCoordinator {
             log(dir, "word timings not written (exports will estimate cue times): \(error)")
         }
         try transcript.write(to: dir)
+        SpeakerSuggestions.applyAutomatic(in: dir)
         log(dir, "done — \(merged.count) segments")
         return merged.count
     }

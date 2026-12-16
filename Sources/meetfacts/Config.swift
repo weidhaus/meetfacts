@@ -71,6 +71,21 @@ enum Config {
         load()?["live_transcript"] as? Bool ?? true
     }
 
+    /// Whether a name two signals agree on is given to a voice straight away
+    /// (`speaker_names` = "auto"), or waits for Approve like every other
+    /// suggestion ("ask", the default). `SpeakerSuggestions`.
+    static func speakerNamesAutomatic() -> Bool {
+        load()?["speaker_names"] as? String == "auto"
+    }
+
+    /// Your name, shown for your own track instead of "me" in every
+    /// recording (`your_name`); nil while unset. `YourName`.
+    static func yourName() -> String? {
+        guard let name = (load()?["your_name"] as? String)?.trimmingCharacters(in: .whitespaces),
+            !name.isEmpty else { return nil }
+        return name
+    }
+
     /// Whether the system track is speaker-diarized after transcription so
     /// "them" becomes per-voice labels (or known names). Default on; needs
     /// the diarization models installed (Settings › Models), and

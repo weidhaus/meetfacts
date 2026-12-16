@@ -44,12 +44,15 @@ enum SpeakerNaming {
         let voiceLearned: Bool
     }
 
+    /// `learnVoice` false: the transcript and the session's voices take the
+    /// name, the remembered voices don't — a name Meetfacts gave on its own
+    /// (`SpeakerSuggestions`), until someone keeps it.
     @discardableResult
-    static func rename(_ label: String, to name: String, in dir: URL) throws -> Renamed {
-        try SpeakerStoreLock.with { try renameLocked(label, to: name, in: dir) }
+    static func rename(_ label: String, to name: String, in dir: URL, learnVoice: Bool = true) throws -> Renamed {
+        try SpeakerStoreLock.with { try renameLocked(label, to: name, in: dir, learnVoice: learnVoice) }
     }
 
-    private static func renameLocked(_ label: String, to name: String, in dir: URL) throws -> Renamed {
+    private static func renameLocked(_ label: String, to name: String, in dir: URL, learnVoice: Bool) throws -> Renamed {
         let wanted = canonical(label)
         var transcript = try Transcript.read(from: dir)
         guard
@@ -67,11 +70,16 @@ enum SpeakerNaming {
         // second profile beside it left two names on one voice. Any other
         // voice under that name is someone it was wrongly given to, whose
         // profile stays theirs.
-        var learned = false
+        var learned = false, relabelled = false
         if var speakers = SessionSpeakers.read(from: dir) {
-            var registry = SpeakerRegistry()
+            var registry = learnVoice ? SpeakerRegistry() : SpeakerRegistry(profiles: [])
             for index in speakers.speakers.indices where speakers.speakers[index].label.lowercased() == wanted.lowercased() {
                 let voice = speakers.speakers[index].embedding
+                relabelled = true
+                guard learnVoice else {
+                    speakers.speakers[index].label = name
+                    continue
+                }
                 if let mistyped = registry.profiles.first(where: { $0.name.lowercased() == wanted.lowercased() }),
                    SpeakerRegistry.cosine(mistyped.embedding, voice) >= SpeakerRegistry.same {
                     try registry.rename(mistyped.name, to: name)
@@ -81,12 +89,15 @@ enum SpeakerNaming {
                 speakers.speakers[index].label = name
                 learned = true
             }
-            if learned { try speakers.write(to: dir) }
+            if relabelled { try speakers.write(to: dir) }
         }
 
         let old = relabel(&transcript, from: wanted, to: name)
-        // Your own track, under its new name: still yours.
-        if old.lowercased() == (transcript.mic ?? "me").lowercased() { transcript.mic = name }
+        // Your own track, under its new name: still yours. Back to "me", it
+        // has no name of its own again.
+        if old.lowercased() == (transcript.mic ?? "me").lowercased() {
+            transcript.mic = name.lowercased() == "me" ? nil : name
+        }
         try transcript.write(to: dir)
         return Renamed(previous: old, voiceLearned: learned)
     }

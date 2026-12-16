@@ -725,6 +725,13 @@ struct MeetingSettings: View {
     @State private var transcriptReady = Config.notifyTranscriptReady()
     /// On unless someone turns it off (`live_transcript`).
     @State private var liveTranscript = Config.liveTranscriptEnabled()
+    /// "Ask" unless someone picks "auto" (`speaker_names`).
+    @State private var speakerNamesAuto = Config.speakerNamesAutomatic()
+    /// Your name for your own track (`your_name`), as typed; saved on Return
+    /// or when the field is left.
+    @State private var yourName = Config.yourName() ?? ""
+    @State private var savedName = Config.yourName() ?? ""
+    @FocusState private var nameFocused: Bool
     /// Kept beside the toggle because the two can disagree: the preference
     /// lives in Meetfacts’ config and the permission lives with macOS, and
     /// removing the app takes the second away without touching the first.
@@ -743,6 +750,37 @@ struct MeetingSettings: View {
                 } else {
                     ProLocked(feature: .calendar)
                 }
+            }
+
+            SettingsSection(
+                title: "Speakers",
+                help: "Your name is shown instead of “me” in every recording, old and new. Meetfacts suggests who the other voices are from the voices it remembers, the summary and the invite. Automatically, it names a voice only when two of those agree, and you can still undo it.",
+                failure: failure
+            ) {
+                HStack(spacing: Studio.Space.s) {
+                    Text("Your name")
+                    TextField("Your name", text: $yourName, prompt: Text("me"))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(maxWidth: 220)
+                        .focused($nameFocused)
+                        .onSubmit(saveName)
+                        .onChange(of: nameFocused) { if !nameFocused { saveName() } }
+                }
+                note("Shown instead of “me” in every recording.")
+                Text("Names for the other voices")
+                    .padding(.top, Studio.Space.xs)
+                Picker(
+                    "Suggested names",
+                    selection: $speakerNamesAuto.saving(in: "Speakers", $failure) {
+                        try Config.set("speaker_names", to: $0 ? "auto" : "ask")
+                    }
+                ) {
+                    Text("Ask me to approve each one").tag(false)
+                    Text("Approve automatically when two signals agree").tag(true)
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
             }
 
             SettingsSection(
@@ -804,6 +842,28 @@ struct MeetingSettings: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // Granted or taken back in System Settings while this was open.
         .onReturn { access = CalendarLookup.authorization }
+    }
+
+    /// Your name, in the setting and in every transcript still under "me"
+    /// or the old name — in the background, then the library reads again.
+    private func saveName() {
+        let wanted = yourName.trimmingCharacters(in: .whitespaces)
+        guard wanted != savedName else { return }
+        let previous = savedName.isEmpty ? nil : savedName
+        do {
+            try Config.set("your_name", to: wanted)
+        } catch {
+            failure = SettingFailure(section: "Speakers", text: SettingSave.failed, serial: (failure?.serial ?? 0) + 1)
+            return
+        }
+        savedName = wanted
+        let dirs = model.sessions.map(\.dir)
+        Task {
+            await Task.detached(priority: .utility) {
+                YourName.apply(wanted, replacing: previous, in: dirs)
+            }.value
+            model.reload()
+        }
     }
 
     @ViewBuilder
