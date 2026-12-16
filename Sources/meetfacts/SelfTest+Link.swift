@@ -50,6 +50,89 @@ extension SelfTest {
         c.expect(outcome.progressed, true, "progress reaches the phone")
         c.expect(outcome.summary, "Meetfacts on your Mac doesn't write summaries.", "a Mac without a summary model is refused by name, before the transcript is sent")
         c.expect(outcome.wrongKey, true, "a phone with another key never connects")
+
+        print("\nMacLink sync (loopback, a folder library)")
+        c.expect([FolderLibrary.isMeeting("2026.12.16-1205"), FolderLibrary.isMeeting("2026.12.16-1205-2"),
+                  FolderLibrary.isMeeting("../2026.12.16-1205"), FolderLibrary.isMeeting("2026.12.16-1205/..")],
+                 [true, true, false, false], "only meeting folder names, never a path")
+        c.expect([FolderLibrary.isAudio("mic.m4a"), FolderLibrary.isAudio("../mic.m4a"), FolderLibrary.isAudio("notes.txt")],
+                 [true, false, false], "only audio tracks, never a path")
+        let sync = try runBlocking { try await Self.linkSync() }
+        c.expect(sync.listed, "2026.12.16-0900 [meta.json,transcript.json]", "the index lists finished meetings only, with their files")
+        c.expect(sync.fetched, true, "a file comes down with its modification time")
+        c.expect(sync.stored, "2026.12.16-1205 [meta.json,mic.m4a,transcript.json]", "files go up into a new meeting, times kept")
+        c.expect(sync.escaped, true, "a path outside the library is refused")
+    }
+
+    private struct SyncOutcome: Sendable {
+        var listed = "", stored = ""
+        var fetched = false, escaped = false
+    }
+
+    private struct SyncWork: LinkWork {
+        let root: URL
+        func abilities() async -> ([MacLink.Ability], String) { ([.sync], "") }
+        func transcribe(_ file: URL, speakers: Bool, language: String?,
+                        progress: @escaping @Sendable (Double) -> Void) async throws -> MacLink.Transcript {
+            throw MacLink.Failure("no")
+        }
+        func summarise(_ transcript: Data, language: String?, stage: @escaping @Sendable (String) -> Void) async throws -> (Data, String) {
+            throw MacLink.Failure("no")
+        }
+        func library() async -> FolderLibrary? { FolderLibrary(root: root) }
+    }
+
+    private static func linkSync() async throws -> SyncOutcome {
+        var outcome = SyncOutcome()
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("meetfacts-sync-\(UUID().uuidString)", isDirectory: true)
+        let scratch = fm.temporaryDirectory.appendingPathComponent("meetfacts-sync-up-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root); try? fm.removeItem(at: scratch) }
+        let done = root.appendingPathComponent("2026.12.16-0900"), live = root.appendingPathComponent("2026.12.16-1000")
+        for dir in [done, live, scratch] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        try Data(#"{"started":"2026-12-16T09:00:00Z","ended":"2026-12-16T09:30:00Z"}"#.utf8).write(to: done.appendingPathComponent("meta.json"))
+        try Data(#"{"segments":[]}"#.utf8).write(to: done.appendingPathComponent("transcript.json"))
+        try Data("secret".utf8).write(to: done.appendingPathComponent("notes.txt"))
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_800_000_000)],
+                             ofItemAtPath: done.appendingPathComponent("transcript.json").path)
+        try Data(#"{"started":"2026-12-16T10:00:00Z"}"#.utf8).write(to: live.appendingPathComponent("meta.json"))
+
+        let served = MacLink.Pairing.make(app: .meetfacts, name: "Test", hosts: [], port: 0)
+        let server = LinkServer(pairing: served, work: SyncWork(root: root), version: "test")
+        try server.start()
+        defer { server.stop() }
+        for _ in 0..<50 where server.port == nil { try await Task.sleep(for: .milliseconds(100)) }
+        guard let port = server.port else { throw MacLink.Failure("the server never listened") }
+        var phone = served
+        phone.hosts = ["127.0.0.1"]
+        phone.port = port
+        func describe(_ entries: [MacLink.Entry], _ id: String) -> String {
+            guard let entry = entries.first(where: { $0.id == id }) else { return "\(entries.map(\.id)) without \(id)" }
+            return "\(entries.count == 1 ? "" : "+\(entries.count - 1) ")\(id) [\(entry.files.keys.sorted().joined(separator: ","))]"
+                .replacingOccurrences(of: "+1 ", with: "")
+        }
+
+        outcome.listed = describe(try await LinkClient.index(pairing: phone, device: "Test iPhone"), "2026.12.16-0900")
+        let (data, modified) = try await LinkClient.get("2026.12.16-0900", "transcript.json", pairing: phone, device: "Test iPhone")
+        outcome.fetched = data == Data(#"{"segments":[]}"#.utf8) && abs(modified - 1_800_000_000) < 1
+
+        let up = scratch.appendingPathComponent("file")
+        for (name, body) in [("transcript.json", #"{"segments":[]}"#), ("mic.m4a", "audio"),
+                             ("meta.json", #"{"started":"2026-12-16T12:05:00Z","ended":"2026-12-16T12:35:00Z"}"#)] {
+            try Data(body.utf8).write(to: up)
+            try await LinkClient.put("2026.12.16-1205", name, from: up, modified: 1_800_000_100, pairing: phone, device: "Test iPhone")
+        }
+        let after = try await LinkClient.index(pairing: phone, device: "Test iPhone")
+        let times = after.first { $0.id == "2026.12.16-1205" }?.files.values.allSatisfy { abs($0 - 1_800_000_100) < 1 } ?? false
+        outcome.stored = describe(after.filter { $0.id != "2026.12.16-0900" }, "2026.12.16-1205") + (times ? "" : " (times lost)")
+
+        var escapes = 0
+        for (meeting, name) in [("../outside", "meta.json"), ("2026.12.16-1205", "../../outside.json")] {
+            do { try await LinkClient.put(meeting, name, from: up, modified: 0, pairing: phone, device: "Test iPhone") } catch { escapes += 1 }
+        }
+        do { _ = try await LinkClient.get("2026.12.16-0900", "notes.txt", pairing: phone, device: "Test iPhone") } catch { escapes += 1 }
+        outcome.escaped = escapes == 3 && !fm.fileExists(atPath: root.deletingLastPathComponent().appendingPathComponent("outside").path)
+        return outcome
     }
 
     private struct LinkOutcome: Sendable {

@@ -14,6 +14,10 @@ struct IPhonePane: View {
             SettingsSection(title: "Server", help: Self.serverHelp) {
                 Toggle("Let HoldFn on my iPhone use this Mac", isOn: Binding { host.isOn } set: { host.set(on: $0) })
                     .toggleStyle(.switch)
+                if host.isOn {
+                    Toggle("Sync my meetings with my iPhone", isOn: Binding { host.syncsMeetings } set: { host.set(sync: $0) })
+                        .toggleStyle(.switch)
+                }
                 if let problem = host.problem {
                     Label(problem, systemImage: "exclamationmark.triangle")
                         .font(.system(size: 12))
@@ -116,11 +120,15 @@ struct IPhonePane: View {
     static let serverHelp = """
         HoldFn for iPhone can send its recordings here: Meetfacts transcribes them with the speech model chosen in \
         Models, tells the speakers apart (naming the voices it knows), and writes summaries with your summary model. \
-        Without this Mac, the iPhone does it by itself. Nothing joins your library.
+        Without this Mac, the iPhone does it by itself. A job alone adds nothing to your library.
+
+        Sync keeps the meetings here and the recordings in HoldFn on your iPhone the same, both ways, straight \
+        between the two: transcripts, summaries and names; the iPhone's recordings come here with their audio, \
+        meetings from here go to the iPhone without theirs. Deleting on one side doesn't delete on the other.
 
         Off, nothing listens. On, HoldFn listens for paired iPhones only: the connection is encrypted with a key that \
-        only the QR code carries, and a device without it can't connect. Recordings are transcribed and deleted from \
-        this Mac at once; nothing is kept here.
+        only the QR code carries, and a device without it can't connect. Recordings sent to be transcribed are deleted \
+        from this Mac at once; only Sync keeps anything here.
         """
 
     static let pairHelp = """

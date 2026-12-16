@@ -30,6 +30,18 @@ final class LinkHost {
     @ObservationIgnored private var server: LinkServer?
 
     static let configKey = "iphone_server"
+    static let syncKey = "iphone_sync"
+
+    /// Settings › iPhone › Sync Meetings: off until the owner turns it on.
+    private(set) var syncsMeetings = Config.load()?[LinkHost.syncKey] as? Bool ?? false
+
+    /// Read by the server off the main actor, from the settings file.
+    nonisolated static var syncAllowed: Bool { Config.load()?[syncKey] as? Bool ?? false }
+
+    func set(sync: Bool) {
+        syncsMeetings = sync
+        try? Config.set(Self.syncKey, to: sync)
+    }
 
     /// At launch: the server, if it was on.
     func startIfOn() {
@@ -55,6 +67,7 @@ final class LinkHost {
     /// addresses and phone, never this Mac's. Nothing listens.
     func showPreview() {
         isOn = true
+        syncsMeetings = true
         problem = nil
         pairing = MacLink.Pairing.make(app: .meetfacts, name: "Studio", hosts: [], port: MacLink.App.meetfacts.defaultPort)
         tailscale = .connected(name: "studio.example.ts.net")
@@ -176,12 +189,18 @@ final class LinkHost {
 /// upload is deleted when the job ends, and nothing joins the library.
 struct MeetfactsLinkWork: LinkWork {
     func abilities() async -> ([MacLink.Ability], String) {
-        guard Config.transcriptionEnabled() else { return ([], "") }
-        var can: [MacLink.Ability] = [.transcribe]
+        let sync: [MacLink.Ability] = LinkHost.syncAllowed ? [.sync] : []
+        guard Config.transcriptionEnabled() else { return (sync, "") }
+        var can: [MacLink.Ability] = [.transcribe] + sync
         if Config.diarizationEnabled() { can.append(.speakers) }
         if case .engine = await Summarizer.resolveEngine() { can.append(.summarise) }
         let omlx = Config.transcriptionEngine() == "omlx"
         return (can, omlx ? "oMLX \(Config.transcriptionModel() ?? "")".trimmingCharacters(in: .whitespaces) : "Parakeet v3")
+    }
+
+    /// The recordings folder, while Settings › iPhone › Sync Meetings is on.
+    func library() async -> FolderLibrary? {
+        LinkHost.syncAllowed ? FolderLibrary(root: Config.resolveRoot(cliOverride: nil)) : nil
     }
 
     func transcribe(_ file: URL, speakers: Bool, language: String?,

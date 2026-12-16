@@ -20,6 +20,11 @@ import Security
 //   an 8-byte big-endian body length, the body (bytes, may be empty).
 // - One connection per job: hello → welcome, then one request, its progress
 //   frames, and one result or error.
+// - Sync (Meetfacts only, when its owner allows it): `index` lists the
+//   meeting folders and their files' modification times; `get` and `put`
+//   move one file. The phone decides what moves (`LibrarySync`); the Mac
+//   only answers, and only for folder names and file names `FolderLibrary`
+//   accepts.
 // - The Mac listens only while the owner has the server switched on, and
 //   advertises `_holdfn-link._tcp` on Bonjour with the pairing id in its TXT
 //   record (never the key).
@@ -49,6 +54,8 @@ enum MacLink {
         case speakers
         /// Transcript in, a Meetfacts summary (JSON) out.
         case summarise
+        /// Its meeting library, both ways: index, get, put.
+        case sync
     }
 
     // MARK: Pairing
@@ -151,6 +158,11 @@ enum MacLink {
         var message: String?
         /// welcome: the Mac's addresses now, for the phone to keep.
         var hosts: [String]?
+        /// Sync: the meeting folder, the file in it, and its modification
+        /// time (seconds since 1970).
+        var meeting: String?
+        var file: String?
+        var modified: Double?
 
         init(_ type: String) { self.type = type }
     }
@@ -189,6 +201,13 @@ enum MacLink {
     struct Unreachable: LocalizedError, Equatable {
         let name: String
         var errorDescription: String? { "\(name) can't be reached." }
+    }
+
+    /// Sync: one meeting folder, its files and their modification times
+    /// (seconds since 1970).
+    struct Entry: Codable, Sendable, Equatable {
+        var id: String
+        var files: [String: Double]
     }
 
     struct Failure: LocalizedError, Equatable {
@@ -512,6 +531,123 @@ enum LinkClient {
     }
 }
 
+extension LinkClient {
+    /// A sync request on its own connection; the Mac's reply header and body.
+    private static func ask(_ request: MacLink.Header, file: URL? = nil, pairing: MacLink.Pairing,
+                            device: String) async throws -> (MacLink.Header, Data) {
+        let (channel, welcome) = try await start(pairing, device: device)
+        defer { channel.close() }
+        guard welcome.can.contains(.sync) else { throw MacLink.Failure("\(welcome.app.name) on your Mac doesn't sync.") }
+        if let file { try await channel.send(request, file: file) } else { try await channel.send(request) }
+        let (header, body) = try await channel.receive(maxBody: 100_000_000)
+        if header.type == "error" { throw MacLink.Failure(header.message ?? "Your Mac couldn't sync.") }
+        return (header, body)
+    }
+
+    /// The Mac's meeting folders and their files.
+    static func index(pairing: MacLink.Pairing, device: String) async throws -> [MacLink.Entry] {
+        let (header, body) = try await ask(MacLink.Header("index"), pairing: pairing, device: device)
+        guard header.type == "index" else { throw MacLink.Failure("Your Mac answered something HoldFn can't read.") }
+        return try JSONDecoder().decode([MacLink.Entry].self, from: body)
+    }
+
+    /// One file of one meeting, and its modification time on the Mac.
+    static func get(_ meeting: String, _ file: String, pairing: MacLink.Pairing, device: String) async throws -> (Data, Double) {
+        var request = MacLink.Header("get")
+        request.meeting = meeting
+        request.file = file
+        let (header, body) = try await ask(request, pairing: pairing, device: device)
+        guard header.type == "file" else { throw MacLink.Failure("Your Mac answered something HoldFn can't read.") }
+        return (body, header.modified ?? Date().timeIntervalSince1970)
+    }
+
+    /// One file into one meeting on the Mac, keeping its modification time.
+    static func put(_ meeting: String, _ file: String, from url: URL, modified: Double,
+                    pairing: MacLink.Pairing, device: String) async throws {
+        var request = MacLink.Header("put")
+        request.meeting = meeting
+        request.file = file
+        request.modified = modified
+        let (header, _) = try await ask(request, file: url, pairing: pairing, device: device)
+        guard header.type == "ok" else { throw MacLink.Failure("Your Mac answered something HoldFn can't read.") }
+    }
+}
+
+// MARK: - A folder library (sync)
+
+/// A folder of meeting folders, as both apps keep them
+/// (`2026.12.16-1205/meta.json`, `transcript.json`, …): what sync lists,
+/// reads and writes, and nothing outside it.
+struct FolderLibrary: Sendable {
+    let root: URL
+
+    /// The text sync moves both ways; audio (`isAudio`) goes up from the phone only.
+    static let text = ["meta.json", "transcript.json", "summary.json", "name.txt"]
+
+    /// `2026.12.16-1205`, or with `-2` after a clash.
+    static func isMeeting(_ id: String) -> Bool {
+        id.wholeMatch(of: /[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{4}(-[0-9]{1,3})?/) != nil
+    }
+
+    /// `mic.m4a`, `system.caf`: a track, never a path.
+    static func isAudio(_ name: String) -> Bool {
+        name.wholeMatch(of: /[a-z][a-z0-9_]{0,15}\.(caf|m4a|wav)/) != nil
+    }
+
+    static func isSynced(_ name: String) -> Bool { text.contains(name) || isAudio(name) }
+
+    /// Finished meetings only (meta.json has `ended`): one still recording is left alone.
+    func index() -> [MacLink.Entry] {
+        let fm = FileManager.default
+        let dirs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        return dirs.compactMap { dir in
+            let id = dir.lastPathComponent
+            guard Self.isMeeting(id), (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                  let meta = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
+                  let object = try? JSONSerialization.jsonObject(with: meta) as? [String: Any], object["ended"] != nil
+            else { return nil }
+            var files: [String: Double] = [:]
+            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where Self.isSynced(name) {
+                let url = dir.appendingPathComponent(name)
+                if let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+                    files[name] = date.timeIntervalSince1970
+                }
+            }
+            return MacLink.Entry(id: id, files: files)
+        }
+        .sorted { $0.id > $1.id }
+    }
+
+    /// The file, if the names are ones sync takes and it is there.
+    func url(_ meeting: String, _ name: String) throws -> URL {
+        guard Self.isMeeting(meeting), Self.isSynced(name) else { throw MacLink.Failure("Not a meeting file.") }
+        let url = root.appendingPathComponent(meeting, isDirectory: true).appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw MacLink.Failure("That file isn't there.") }
+        return url
+    }
+
+    /// Writes the file into the meeting (made if new, readable by this user
+    /// only), replacing what was there, with the given modification time.
+    func put(_ meeting: String, _ name: String, from source: URL, modified: Double) throws {
+        guard Self.isMeeting(meeting), Self.isSynced(name) else { throw MacLink.Failure("Not a meeting file.") }
+        let fm = FileManager.default
+        let dir = root.appendingPathComponent(meeting, isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        let target = dir.appendingPathComponent(name)
+        let staged = dir.appendingPathComponent(".\(name).sync-\(UUID().uuidString)")
+        try fm.copyItem(at: source, to: staged)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: modified)], ofItemAtPath: staged.path)
+        if fm.fileExists(atPath: target.path) {
+            _ = try fm.replaceItemAt(target, withItemAt: staged)
+        } else {
+            try fm.moveItem(at: staged, to: target)
+        }
+        try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: modified)], ofItemAtPath: target.path)
+    }
+}
+
 // MARK: - Server (the Mac)
 
 /// What one Mac app does for the phone.
@@ -522,6 +658,12 @@ protocol LinkWork: Sendable {
                     progress: @escaping @Sendable (Double) -> Void) async throws -> MacLink.Transcript
     /// A transcript.json in; the summary's JSON and the model that wrote it out.
     func summarise(_ transcript: Data, language: String?, stage: @escaping @Sendable (String) -> Void) async throws -> (Data, String)
+    /// The meeting library sync reads and writes, while its owner allows it; nil: none.
+    func library() async -> FolderLibrary?
+}
+
+extension LinkWork {
+    func library() async -> FolderLibrary? { nil }
 }
 
 /// The listener: only while the owner has it on. One job at a time across
@@ -617,15 +759,20 @@ final class LinkServer: @unchecked Sendable {
             let upload = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext.isEmpty ? "m4a" : String(ext))
             defer { try? FileManager.default.removeItem(at: upload) }
             let body: Data
-            if request.type == "transcribe" {
+            if request.type == "transcribe" || request.type == "put" {
                 try await channel.receiveBody(count, to: upload)
                 body = Data()
             } else {
                 guard count <= 50_000_000 else { return }
                 body = try await channel.receiveBody(count)
             }
-            try await turn.run {
-                try await self.answer(request, body: body, upload: upload, channel: channel, device: device)
+            if ["index", "get", "put"].contains(request.type) {
+                // Files, not models: never behind a transcription.
+                try await answer(request, body: body, upload: upload, channel: channel, device: device)
+            } else {
+                try await turn.run {
+                    try await self.answer(request, body: body, upload: upload, channel: channel, device: device)
+                }
             }
         } catch {
             // A phone that went away, or the wrong key: nothing to tell anyone.
@@ -667,6 +814,31 @@ final class LinkServer: @unchecked Sendable {
                 reply.model = model
                 try await channel.send(reply, body: json)
                 note(device, job: "Summarised a recording")
+            case "index", "get", "put":
+                guard let library = await work.library() else {
+                    try await fail("Sync is off in \(pairing.app.name) on your Mac (Settings › iPhone).")
+                    return
+                }
+                switch request.type {
+                case "index":
+                    var reply = MacLink.Header("index")
+                    reply.id = id
+                    try await channel.send(reply, body: try JSONEncoder().encode(library.index()))
+                case "get":
+                    let url = try library.url(request.meeting ?? "", request.file ?? "")
+                    var reply = MacLink.Header("file")
+                    reply.id = id
+                    reply.modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?
+                        .timeIntervalSince1970
+                    try await channel.send(reply, body: try Data(contentsOf: url))
+                default:
+                    try library.put(request.meeting ?? "", request.file ?? "", from: upload,
+                                    modified: request.modified ?? Date().timeIntervalSince1970)
+                    var reply = MacLink.Header("ok")
+                    reply.id = id
+                    try await channel.send(reply)
+                }
+                note(device, job: "Synced meetings")
             default:
                 try await fail("This Mac doesn't know that request. Update \(pairing.app.name) on your Mac.")
             }
