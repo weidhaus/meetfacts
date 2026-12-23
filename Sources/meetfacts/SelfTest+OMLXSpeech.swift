@@ -163,6 +163,18 @@ extension SelfTest {
                  "a timed reply becomes its sentences, not one block")
         c.expect(timed.allSatisfy(\.timed), true, "and they are timed, so voices can be placed in them")
 
+        // A track longer than one section: several requests, one clock.
+        let meeting = FileManager.default.temporaryDirectory
+            .appendingPathComponent("omlx-speech-long-\(UUID().uuidString).wav")
+        try patternWave(at: meeting, [(50, true), (1, false), (30, true)])
+        _ = server.taken()
+        let joined = try runBlocking { try await fresh.transcribe(meeting) }
+        c.expect(server.taken().count, 2, "a long track is sent in sections, never whole")
+        c.expect(joined.count == 4 && joined[2].start > 50.2 && joined[2].start < 51.3, true,
+                 "and the second section's times carry on from the first's (\(joined.map(\.start)))")
+        c.expect(joined.last?.words.first?.start == joined.last?.start, true, "its words' times with them")
+        try? FileManager.default.removeItem(at: meeting)
+
         // The conversion carries the audio itself: the fixture is a tone, and
         // the bytes out are not silence. The words-only checks above cannot
         // see a converted file that arrives empty of sound.
@@ -284,6 +296,17 @@ extension SelfTest {
         c.expect(long.count >= 3 && long.allSatisfy { $0.count <= Int(30.4 * 16_000) }, true,
                  "a run that goes on is cut, none much over 30 s (\(secs(long)))")
         c.expect(long.first?.lowerBound, 0, "and it starts where the sound does")
+
+        print("\nOMLXSpeech.sections — a long track in requests of bounded length")
+        c.expect(OMLXSpeech.sections(tone(59)), [0..<(59 * 16_000)], "a short track is one section")
+        let track = tone(50) + hush(1) + tone(80) + [1, 2, 3]
+        let sections = OMLXSpeech.sections(track)
+        c.expect(sections.first?.lowerBound == 0 && sections.last?.upperBound == track.count
+                 && zip(sections, sections.dropFirst()).allSatisfy { $0.upperBound == $1.lowerBound }, true,
+                 "sections cover the track end to end, with no gap or overlap (\(secs(sections)))")
+        c.expect(sections.allSatisfy { $0.count <= 60 * 16_000 + 320 }, true, "none longer than a minute")
+        c.expect(sections[0].upperBound >= 50 * 16_000 && sections[0].upperBound <= 51 * 16_000, true,
+                 "the cut falls in the pause")
     }
 
     /// A 48 kHz stereo WAV of tone and near-silence in the given stretches.

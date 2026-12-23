@@ -22,6 +22,14 @@ struct TranscriptSegment: Sendable, Equatable {
         let end: TimeInterval
     }
 
+    /// The same segment, `offset` seconds later on the clock.
+    func shifted(by offset: TimeInterval) -> TranscriptSegment {
+        TranscriptSegment(
+            start: start + offset, end: end + offset, text: text,
+            words: words.map { Word(text: $0.text, start: $0.start + offset, end: $0.end + offset) },
+            timed: timed)
+    }
+
     /// Timed words grouped into readable segments: break on sentence-ending
     /// punctuation (parakeet emits punctuation), a silence gap, or a hard
     /// length cap so a run-on speaker still wraps. One rule for every engine

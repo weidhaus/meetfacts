@@ -388,19 +388,9 @@ struct OMLXSpeech {
     static func speechRuns(
         _ samples: [Int16], pause: TimeInterval = 0.5, longest: TimeInterval = 30
     ) -> [Range<Int>] {
-        let rate = 16_000
-        let frame = rate / 50   // 20 ms
-        let count = samples.count / frame
+        let loudness = loudness(samples)
+        let count = loudness.count
         guard count > 0 else { return [] }
-        var loudness = [Float](repeating: 0, count: count)
-        for f in 0..<count {
-            var sum: Float = 0
-            for i in (f * frame)..<((f + 1) * frame) {
-                let v = Float(samples[i])
-                sum += v * v
-            }
-            loudness[f] = (sum / Float(frame)).squareRoot()
-        }
         // Sound is what stands clear of the track's own quiet, and of a floor
         // near -47 dBFS for a track that is never quite silent. A track that
         // is talk from end to end has no quiet of its own to stand clear of:
@@ -425,23 +415,55 @@ struct OMLXSpeech {
         }
         if let s = start { runs.append(s..<(lastSound + 1)) }
 
-        // Too long for one request: cut at the quietest frame of its back half.
-        let most = Int(longest * 50)
-        var cut: [Range<Int>] = []
-        for var run in runs {
-            while run.count > most {
-                let window = (run.lowerBound + most / 2)..<(run.lowerBound + most)
-                let at = window.min { loudness[$0] < loudness[$1] } ?? window.upperBound
-                cut.append(run.lowerBound..<at)
-                run = at..<run.upperBound
-            }
-            cut.append(run)
-        }
-
         let pad = 8   // frames, 160 ms each side
-        return cut.filter { $0.count >= 10 }.map {   // under 200 ms is a click, not a word
+        return runs.flatMap { cut($0, longest: longest, loudness) }.filter { $0.count >= 10 }.map {   // under 200 ms is a click, not a word
             (max(0, $0.lowerBound - pad) * frame)..<(min(count, $0.upperBound + pad) * frame)
         }
+    }
+
+    /// All of `samples` in consecutive sections of at most `longest` seconds,
+    /// cut at quiet moments, nothing left out. What oMLX holds while it works
+    /// grows with the length of one request (Cohere Transcribe 2: 9 GB for 20
+    /// minutes, 3.6 GB in sections), so a long track is never sent whole.
+    static func sections(_ samples: [Int16], longest: TimeInterval = 60) -> [Range<Int>] {
+        guard Double(samples.count) > longest * 16_000 else { return [0..<samples.count] }
+        let loudness = loudness(samples)
+        var out = cut(0..<loudness.count, longest: longest, loudness).map {
+            ($0.lowerBound * frame)..<($0.upperBound * frame)
+        }
+        // The samples after the last whole frame belong to the last section.
+        out.append(out.removeLast().lowerBound..<samples.count)
+        return out
+    }
+
+    /// 20 ms of 16 kHz audio, the unit sound is measured in.
+    private static let frame = 320
+
+    /// How loud each whole frame of `samples` is (RMS).
+    private static func loudness(_ samples: [Int16]) -> [Float] {
+        (0..<(samples.count / frame)).map { f in
+            var sum: Float = 0
+            for i in (f * frame)..<((f + 1) * frame) {
+                let v = Float(samples[i])
+                sum += v * v
+            }
+            return (sum / Float(frame)).squareRoot()
+        }
+    }
+
+    /// `run`, in frames, cut at the quietest frame of the back half of every
+    /// `longest` seconds.
+    private static func cut(_ run: Range<Int>, longest: TimeInterval, _ loudness: [Float]) -> [Range<Int>] {
+        let most = Int(longest * 50)
+        var rest = run
+        var out: [Range<Int>] = []
+        while rest.count > most {
+            let window = (rest.lowerBound + most / 2)..<(rest.lowerBound + most)
+            let at = window.min { loudness[$0] < loudness[$1] } ?? window.upperBound
+            out.append(rest.lowerBound..<at)
+            rest = at..<rest.upperBound
+        }
+        return out + [rest]
     }
 }
 
@@ -450,8 +472,10 @@ struct OMLXSpeech {
 /// timed spans the speaker labeler places voices in, as it does for the local
 /// Parakeet. One that sends no timings (0.8.5 and older) gets each stretch of
 /// speech sent on its own instead (`OMLXSpeech.speechRuns`), timed by where it
-/// sits in the track. Nothing is held locally: `prepare()` warms the server's
-/// model, `release()` has nothing to let go of.
+/// sits in the track. A long track goes in sections (`OMLXSpeech.sections`),
+/// so the server's memory stays level however long the meeting was. Nothing is
+/// held locally: `prepare()` warms the server's model, `release()` has nothing
+/// to let go of.
 actor OMLXSpeechEngine: TranscriptionEngine {
     nonisolated let name = "omlx"
 
@@ -475,19 +499,29 @@ actor OMLXSpeechEngine: TranscriptionEngine {
         await speech.load(resolved)
     }
 
-    /// Set once oMLX has answered a whole track with no timings: the server
-    /// does not send them, so later tracks go straight to one request per run.
+    /// Set once oMLX has answered a section with no timings: the server does
+    /// not send them, so later sections go straight to one request per run.
     private var untimedServer = false
 
     func transcribe(_ audio: URL) async throws -> [TranscriptSegment] {
         let samples = try OMLXSpeech.pcm(from: audio)
         guard !samples.isEmpty else { throw OMLXSpeech.Trouble.unreadableAudio(audio.lastPathComponent) }
+        var out: [TranscriptSegment] = []
+        for section in OMLXSpeech.sections(samples) {
+            let start = Double(section.lowerBound) / 16_000
+            out += try await transcribe(Array(samples[section])).map { $0.shifted(by: start) }
+        }
+        return out
+    }
+
+    /// One section's segments, on the section's own clock.
+    private func transcribe(_ samples: [Int16]) async throws -> [TranscriptSegment] {
         let seconds = Double(samples.count) / 16_000
         let runs = OMLXSpeech.speechRuns(samples)
         var whole: String?
         if !untimedServer || runs.isEmpty {
             let reply = try await speech.transcribe(OMLXSpeech.wav(samples[...]), model: resolved)
-            guard !reply.text.isEmpty else { return [] }   // a track that held no speech
+            guard !reply.text.isEmpty else { return [] }   // a section that held no speech
             if !reply.segments.isEmpty { return reply.segments }
             untimedServer = true
             whole = reply.text
