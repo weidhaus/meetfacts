@@ -262,6 +262,10 @@ struct SelfTest: ParsableCommand {
         c.expect(OMLXEngine.isLoopback("0:0:0:0:0:0:0:1"), false,
                  "written out it is not matched — refusing is the safe way to be wrong")
         c.expect(OMLXEngine.isLoopback(nil), false, "no host at all is not loopback")
+        c.expect(text("http://127.0.0.1:8000/v1"), "http://127.0.0.1:8000",
+                 "the /v1 other apps want is dropped: requests add their own")
+        c.expect(text("localhost:8000/v1/"), "http://localhost:8000", "with a trailing slash too")
+        c.expect(text("https://box.example/omlx"), "https://box.example/omlx", "any other path is kept")
         c.expect(text("ftp://box.example:8000"), "nil", "only http and https can reach oMLX")
         c.expect(text("file:///etc/passwd"), "nil", "a local file is not a server")
         c.expect(text(""), "nil", "empty is not an address")
