@@ -63,6 +63,9 @@ struct OMLXEngine: SummaryEngine {
     /// names and the oMLX key on the wire unencrypted. It now means `https`
     /// for everywhere except this machine, where there is no wire to listen to
     /// and oMLX serves plain HTTP by default.
+    ///
+    /// A trailing `/v1` is dropped: many apps want it in the address, and
+    /// every request here adds its own.
     static func address(_ typed: String) -> URL? {
         let trimmed = typed.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
@@ -73,10 +76,13 @@ struct OMLXEngine: SummaryEngine {
             let bare = URL(string: "http://\(trimmed)")?.host()
             text = (isLoopback(bare) ? "http://" : "https://") + trimmed
         }
-        guard let url = URL(string: text), let host = url.host(), !host.isEmpty,
+        guard var parts = URLComponents(string: text), let url = parts.url,
+            let host = url.host(), !host.isEmpty,
             let scheme = url.scheme?.lowercased(), allowedSchemes.contains(scheme)
         else { return nil }
-        return url
+        guard parts.path == "/v1" || parts.path == "/v1/" else { return url }
+        parts.path = ""
+        return parts.url
     }
 
     /// Where the plain-HTTP permission is read from when a request is about
