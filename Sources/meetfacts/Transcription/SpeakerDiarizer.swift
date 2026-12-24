@@ -27,7 +27,20 @@ final class SpeakerDiarizer: @unchecked Sendable {
     /// so the library's clean-audio default of 0.6 merges distinct remote
     /// voices. Calibrated against real recordings: a 3-person meeting must
     /// split into two remote voices while a solo AMA stays one speaker.
+    ///
+    /// A cosine similarity, the scale FluidAudio used when this was
+    /// calibrated and the one `diarization_threshold` in the config is
+    /// written in. FluidAudio now takes a distance (`cutDistance`).
     static let meetingThreshold: Double = 0.5
+
+    /// FluidAudio's clustering threshold for a similarity on Meetfacts'
+    /// scale. Since FluidAudio #801 the threshold is the Euclidean distance
+    /// the dendrogram is cut at; a cosine similarity s between unit vectors
+    /// is the distance sqrt(2 − 2s), the conversion FluidAudio did itself
+    /// before. So 0.5 still cuts at 1.0, as it did when it was calibrated.
+    static func cutDistance(_ similarity: Double) -> Double {
+        (2 - 2 * min(max(similarity, -1), 1)).squareRoot()
+    }
 
     private let threshold: Double
     /// Exact speaker count when the user knows it (`speakers redo`); nil
@@ -52,8 +65,13 @@ final class SpeakerDiarizer: @unchecked Sendable {
             manager = existing
         } else {
             var config = OfflineDiarizerConfig.default
-            config.clustering.threshold = threshold
+            config.clustering.threshold = Self.cutDistance(threshold)
             config.clustering.numSpeakers = numSpeakers
+            // One speaker at a time, as FluidAudio gave before 0.18: a
+            // transcript segment takes the voice it overlaps most
+            // (`SpeakerLabeler`), and overlapping turns would let a second
+            // voice's backchannel claim a stretch the first one is speaking.
+            config.postProcessing.exclusiveSegments = true
             manager = OfflineDiarizerManager(config: config)
             // Not `prepareModels()`: when a load fails, that deletes the
             // model folder and downloads another. Loading the models here
@@ -101,24 +119,29 @@ final class SpeakerDiarizer: @unchecked Sendable {
         return Result(turns: turns, embeddings: embeddings)
     }
 
-    /// What `OfflineDiarizerModels.load(from:)` does, without its search for
-    /// `plda-parameters.json`: that looks beside the model folder before it
-    /// looks inside it, so a file nothing imported or checked would decide
-    /// how voices are told apart. The compiled models come from the imported
-    /// folder and the parameters are the ones the store just read from it.
+    /// What `OfflineDiarizerModels.load(from:)` does, without FluidAudio's
+    /// model cache. That cache searches beside the model folder for
+    /// `plda-parameters.json` before it looks inside it, and since 0.18 it
+    /// counts a pinned model as missing unless the folder holds its own
+    /// revision marker, which an import never writes. The receipt check
+    /// (`LocalModelStore.verify`) is what says these are the right files, so
+    /// Core ML is handed the imported compiled models directly, and the
+    /// parameters are the ones the store just read from the same folder.
     private static func load(from store: LocalModelStore, psi: [Double]) async throws -> OfflineDiarizerModels {
         typealias Names = ModelNames.OfflineDiarizer
+        let folder = store.directory(for: .diarization)
+        func model(_ name: String, on units: MLComputeUnits) async throws -> MLModel {
+            let config = MLModelConfiguration()
+            config.computeUnits = units
+            config.allowLowPrecisionAccumulationOnGPU = true
+            return try await MLModel.load(contentsOf: folder.appendingPathComponent(name), configuration: config)
+        }
         let started = Date()
-        let most = try await ModelHub.loadModels(
-            .diarizer, modelNames: [Names.segmentationPath, Names.embeddingPath, Names.pldaRhoPath],
-            directory: store.root, computeUnits: .all, variant: "offline")
+        let segmentation = try await model(Names.segmentationPath, on: .all)
+        let embedding = try await model(Names.embeddingPath, on: .all)
+        let rho = try await model(Names.pldaRhoPath, on: .all)
         // FBank on the CPU, as the library loads it.
-        let fbank = try await ModelHub.loadModels(
-            .diarizer, modelNames: [Names.fbankPath],
-            directory: store.root, computeUnits: .cpuOnly, variant: "offline")
-        guard let segmentation = most[Names.segmentationPath], let embedding = most[Names.embeddingPath],
-            let rho = most[Names.pldaRhoPath], let filterbank = fbank[Names.fbankPath]
-        else { throw LocalModelProblem.loadFailed(.diarization, "a compiled model did not load") }
+        let filterbank = try await model(Names.fbankPath, on: .cpuOnly)
         return OfflineDiarizerModels(
             segmentationModel: segmentation, fbankModel: filterbank, embeddingModel: embedding,
             pldaRhoModel: rho, pldaPsi: psi, compilationDuration: Date().timeIntervalSince(started))

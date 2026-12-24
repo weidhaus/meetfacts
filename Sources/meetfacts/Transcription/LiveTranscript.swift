@@ -219,7 +219,7 @@ final class LiveTranscript {
 /// Today: `WindowedLiveTranscriber`, which re-reads the newest seconds of
 /// each track with the same on-device model as the final transcript.
 ///
-/// The seam for a streaming model (FluidAudio 0.15.5 ships
+/// The seam for a streaming model (FluidAudio 0.18.8 ships
 /// `StreamingNemotronMultilingualAsrManager`, 25 European languages, and
 /// streaming `SortformerDiarizer`, up to 4 speakers; their models are not
 /// downloaded by Meetfacts): a second implementation that feeds each tail's

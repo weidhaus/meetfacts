@@ -9,14 +9,18 @@ import Foundation
 /// was asked of the network, are in `ModelFetchChecks`.
 enum LocalModelChecks {
     /// A folder shaped like a download of `model`, filled with bytes that
-    /// are nobody's model.
+    /// are nobody's model. Each `model.mil` is shaped like a program that
+    /// loads its weights, because FluidAudio calls a bundle without one
+    /// "missing" before Core ML sees it, and the checks need Core ML to be
+    /// the one that refuses.
     static func synthetic(_ model: LocalModel, in parent: URL, tokens: Int? = nil) -> URL {
         let fm = FileManager.default
         let folder = parent.appendingPathComponent("\(model.folder)-\(UUID().uuidString)")
         for path in model.requiredPaths + model.optionalPaths {
             let url = folder.appendingPathComponent(path)
             try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? Data("synthetic \(path)".utf8).write(to: url)
+            let program = "program(1.0)\n{\n  synthetic \"@model_path/weights/weight.bin\"\n}\n"
+            try? Data(path.hasSuffix("/model.mil") ? program.utf8 : "synthetic \(path)".utf8).write(to: url)
         }
         let parameters: Data
         if model == .diarization {

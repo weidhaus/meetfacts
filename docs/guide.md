@@ -53,7 +53,7 @@ tracks on next launch, marked `"recovered": true` with unknown track offsets.
 
 Built in and on-device. The default engine is **Parakeet TDT 0.6B v3**
 (25 European languages) via [FluidAudio](https://github.com/FluidInference/FluidAudio)'s
-Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Set
+Core ML port — roughly 25 seconds per hour of audio on Apple Silicon. Set
 `"engine": "parakeet-v2"` in config for the English-only v2 model.
 
 **Meetfacts does not include the models, and downloads them only when you ask.**
