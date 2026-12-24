@@ -69,6 +69,7 @@ enum LocalModelChecks {
         receipts(c, store: store)
         damage(c, store: store, downloads: downloads)
         vocabulary(c, tmp: tmp, downloads: downloads)
+        nano(c, tmp: tmp, downloads: downloads)
         linkedStore(c, tmp: tmp, downloads: downloads)
         replacing(c, tmp: tmp, downloads: downloads)
     }
@@ -353,6 +354,20 @@ enum LocalModelChecks {
                  "and the load check refuses it, naming the file")
     }
 
+    /// Nano is told from the other models by what its folder holds, and its
+    /// word timing tokenizer is as required as its compiled models.
+    private static func nano(_ c: Checks, tmp: URL, downloads: URL) {
+        let store = LocalModelStore(root: tmp.appendingPathComponent("nano"))
+        let receipt = try? store.importModel(from: synthetic(.cohereNano, in: downloads), allowUnpinned: true)
+        c.expect(receipt?.model, LocalModel.cohereNano.rawValue, "a Nano download is recognised by what is in it")
+        c.expect(problem { try store.verify(.cohereNano) }, nil, "and passes the load check once imported")
+        let partial = synthetic(.cohereNano, in: downloads)
+        try? FileManager.default.removeItem(at: partial.appendingPathComponent("alignment_tokenizer.json"))
+        c.expect(problem { try store.importModel(from: partial, allowUnpinned: true) },
+                 .missing(.cohereNano, ["alignment_tokenizer.json"]),
+                 "a Nano download without its word timing tokenizer is incomplete")
+    }
+
     /// The store folder and the installed model folder are not looked
     /// through either.
     private static func linkedStore(_ c: Checks, tmp: URL, downloads: URL) {
@@ -489,6 +504,10 @@ enum LocalModelChecks {
             "a file is asked for at the pinned revision, by path, over https")
         c.expect(LocalModelDownload.size(of: .parakeetV3) > 450_000_000, true,
                  "the size shown for the speech model is its pinned files' total")
+        let nano = "\(LocalModel.cohereNano.repository)/resolve/\(LocalModel.cohereNano.pin.revision)"
+        c.expect(["vocab.json", "README.md"].map { LocalModelDownload().url(of: .cohereNano, $0).path },
+                 ["/\(nano)/f16/vocab.json", "/\(nano)/README.md"],
+                 "Nano's files are asked for in the f16 folder, its README at the top of the repository")
 
         guard let server = LoopbackHTTP.start(answering: LoopbackHTTP.Reply(status: 404)) else {
             c.expect(false, true, "a loopback listener could be opened")
@@ -555,7 +574,7 @@ enum LocalModelChecks {
     static func guide(_ c: Checks) {
         print("\nLocalModelGuide")
         let text = LocalModelGuide.text
-        for model in [LocalModel.parakeetV3, .diarization] {
+        for model in [LocalModel.parakeetV3, .cohereNano, .diarization] {
             let command = LocalModelGuide.downloadCommand(for: model)
             c.expect(text.contains(command), true, "\(model.rawValue): the guide carries its download command")
             c.expect(command.contains("--revision \(model.pin.revision)"), true,
@@ -563,9 +582,9 @@ enum LocalModelChecks {
             c.expect(command.contains("--local-dir ~/Downloads/\(model.folder)"), true,
                      "\(model.rawValue): the command downloads real files into a folder of their own")
             c.expect(command.components(separatedBy: "--include ").count - 1,
-                     model.bundles.count + 1 + model.attribution.count,
+                     model.bundles.count + 1 + model.extraFiles.count + model.attribution.count,
                      "\(model.rawValue): one --include per pattern, covering every file import copies")
-            c.expect(text.contains("meetfacts models import ~/Downloads/\(model.folder)"), true,
+            c.expect(text.contains("meetfacts models import \(LocalModelGuide.importFolder(for: model))"), true,
                      "\(model.rawValue): the guide says how to import it")
         }
         c.expect(text.contains("downloads them only when you ask it to") && text.contains("meetfacts models download"),

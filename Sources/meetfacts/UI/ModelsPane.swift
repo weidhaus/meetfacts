@@ -252,12 +252,18 @@ struct ModelsPane: View {
                         try Config.setTranscription("engine", to: $0)
                     }
                 ) {
-                    Text("Parakeet v3 · 25 European languages").tag("parakeet")
+                    Text("Fast · Parakeet v3, 25 European languages").tag("parakeet")
+                    Text("Quality · Cohere 2 Nano, 14 languages").tag("cohere-nano")
                     Text("Parakeet v2 · English only").tag("parakeet-v2")
                     Text("oMLX server · other models and languages").tag("omlx")
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
+                if engine == "cohere-nano" {
+                    note("Slower than Parakeet, and more accurate. It recognises the language as it goes, so a meeting "
+                        + "that switches language is written in both. The live transcript while you record comes from "
+                        + "Parakeet v3 if it is installed; the transcript after you stop is Cohere’s.")
+                }
                 if engine == "omlx" {
                     Rule()
                     if speechLoading {
@@ -295,6 +301,8 @@ struct ModelsPane: View {
                 }
                 Rule()
                 row(.parakeetV3)
+                Rule()
+                row(.cohereNano)
                 Rule()
                 row(.parakeetV2)
             }
@@ -347,7 +355,7 @@ struct ModelsPane: View {
         }
     }
 
-    static let speechHelp = "Parakeet runs on this Mac. It is not included with Meetfacts, and nothing downloads until "
+    static let speechHelp = "Parakeet and Cohere run on this Mac. They are not included with Meetfacts, and nothing downloads until "
         + "you press Download; after that, transcribing needs no network. Only the model chosen here is needed. "
         + "An oMLX model runs on your oMLX server instead: recordings travel there.\n\nDownloading asks Hugging Face "
         + "for the files, so it sees your IP address and which files, under its own terms. Nothing about you or "
@@ -378,6 +386,7 @@ struct ModelsPane: View {
         switch model {
         case .parakeetV3: return "Parakeet TDT 0.6B v3"
         case .parakeetV2: return "Parakeet TDT 0.6B v2"
+        case .cohereNano: return "Cohere Transcribe 2.0 Nano"
         case .diarization: return "Speaker diarization"
         }
     }
@@ -415,7 +424,7 @@ struct ModelsPane: View {
                     .foregroundStyle(Studio.textPrimary)
                 HStack(spacing: 4) {
                     Text("\(state.text) ·")
-                    Link("CC BY 4.0", destination: URL(string: "https://huggingface.co/\(model.repository)")!)
+                    Link(model.licence, destination: URL(string: "https://huggingface.co/\(model.repository)")!)
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(Studio.textSecondary)

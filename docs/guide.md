@@ -56,6 +56,14 @@ Built in and on-device. The default engine is **Parakeet TDT 0.6B v3**
 Core ML port — roughly 25 seconds per hour of audio on Apple Silicon. Set
 `"engine": "parakeet-v2"` in config for the English-only v2 model.
 
+For a more accurate transcript, choose **Quality** under Settings › Models,
+or set `"engine": "cohere-nano"`: Cohere Transcribe 2.0 Nano, 14 languages,
+recognised as it goes, so a meeting that switches between German and
+English is written in both. It is slower than Parakeet and its download is
+about 943 MB. While you record, the live transcript still comes from
+Parakeet v3 if that is installed, and there is none if it is not; the
+transcript after you stop is Nano's.
+
 **Meetfacts does not include the models, and downloads them only when you ask.**
 Settings › Models in the app downloads each one at the revision Meetfacts
 recognises, checks it and installs it. If [HoldFn](https://github.com/weidhaus/holdfn)
@@ -123,8 +131,8 @@ text goes, what will be skipped. The card takes drops too:
 | `Done` | audio that was transcribed |
 | `Done/failed` | audio that was not; move it back into `Inbox` to retry |
 
-Same engine as meetings (Parakeet v3, on-device, language detected
-automatically), same serial queue — a note dropped during a meeting's
+Same engine as meetings (the one chosen under Settings › Models, on-device,
+language detected automatically), same serial queue — a note dropped during a meeting's
 transcription waits its turn. A file is picked up once two looks two seconds
 apart see the same size, so a note still being copied in is not transcribed
 with its end missing. A notification says when each one is done.
@@ -406,7 +414,8 @@ the right trade for the one artifact you cannot re-create.
   transcript too, even while you're muted in the call: Meetfacts records the
   microphone directly.
 - The default Parakeet v3 covers 25 European languages; `"engine":
-  "parakeet-v2"` pins the English-only v2 model.
+  "parakeet-v2"` pins the English-only v2 model, and `"engine":
+  "cohere-nano"` the slower, more accurate Cohere Transcribe 2.0 Nano.
 - The binary embeds its Info.plist (`__TEXT,__info_plist`) so TCC can
   attribute permissions to meetfacts itself when running as a LaunchAgent.
 - Start, Stop, Pause and Resume Recording (Shortcuts, Siri, Spotlight) act only on a

@@ -17,6 +17,7 @@ import Foundation
 enum LocalModel: String, CaseIterable, Sendable {
     case parakeetV3 = "parakeet-v3"
     case parakeetV2 = "parakeet-v2"
+    case cohereNano = "cohere-nano"
     case diarization
 
     /// The folder name FluidAudio's loaders look for: the publisher's
@@ -25,16 +26,29 @@ enum LocalModel: String, CaseIterable, Sendable {
         switch self {
         case .parakeetV3: return "parakeet-tdt-0.6b-v3"
         case .parakeetV2: return "parakeet-tdt-0.6b-v2"
+        case .cohereNano: return "cohere-transcribe-2.0-nano"
         case .diarization: return "speaker-diarization"
         }
     }
 
     var repository: String { "FluidInference/\(folder)-coreml" }
 
+    /// Where the files are in the repository, when not at its top: Nano's
+    /// publisher keeps an INT8 and an FP16 export side by side, and this is
+    /// the FP16 one. Its README stays at the top.
+    var subfolder: String? { self == .cohereNano ? "f16" : nil }
+
+    /// `path`, one of this model's files, as the repository names it.
+    func remotePath(_ path: String) -> String {
+        guard let subfolder, !attribution.contains(path) else { return path }
+        return "\(subfolder)/\(path)"
+    }
+
     var title: String {
         switch self {
         case .parakeetV3: return "Parakeet TDT 0.6B v3 speech models"
         case .parakeetV2: return "Parakeet TDT 0.6B v2 speech models"
+        case .cohereNano: return "Cohere Transcribe 2.0 Nano speech models"
         case .diarization: return "speaker diarization models"
         }
     }
@@ -43,9 +57,12 @@ enum LocalModel: String, CaseIterable, Sendable {
         switch self {
         case .parakeetV3: return "~480 MB"
         case .parakeetV2: return "~465 MB"
+        case .cohereNano: return "~943 MB"
         case .diarization: return "~22 MB"
         }
     }
+
+    var licence: String { self == .cohereNano ? "Apache 2.0" : "CC BY 4.0" }
 
     /// The compiled Core ML models this one is made of.
     var bundles: [String] {
@@ -54,15 +71,30 @@ enum LocalModel: String, CaseIterable, Sendable {
             return ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
         case .parakeetV2:
             return ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecision.mlmodelc"]
+        case .cohereNano:
+            // The decoder that takes the cross-attention K/V from
+            // `cohere_cross_kv`, and the word timing heads beside an encoder
+            // that feeds them.
+            return ["cohere_encoder_v3.mlmodelc", "cohere_decoder_cache_external_v5.mlmodelc",
+                    "cohere_cross_kv.mlmodelc", "cohere_alignment_head.mlmodelc"]
         case .diarization:
             return ["Segmentation.mlmodelc", "FBank.mlmodelc", "Embedding.mlmodelc", "PldaRho.mlmodelc"]
         }
     }
 
-    /// The one JSON file each model needs beside its compiled models.
+    /// The JSON file each model needs beside its compiled models, and that
+    /// says what kind of model it is (`checkParameters`).
     var parameters: String {
-        self == .diarization ? "plda-parameters.json" : "parakeet_vocab.json"
+        switch self {
+        case .parakeetV3, .parakeetV2: return "parakeet_vocab.json"
+        case .cohereNano: return "vocab.json"
+        case .diarization: return "plda-parameters.json"
+        }
     }
+
+    /// Other plain files it cannot load without: Nano's word timing heads
+    /// read the transcript through a tokenizer of their own.
+    var extraFiles: [String] { self == .cohereNano ? ["alignment_tokenizer.json"] : [] }
 
     /// The publisher's licence and attribution files, kept beside the copy
     /// when the download has them.
@@ -77,7 +109,7 @@ enum LocalModel: String, CaseIterable, Sendable {
 
     /// Every file that has to be there.
     var requiredPaths: [String] {
-        bundles.flatMap { bundle in Self.bundleRequired.map { "\(bundle)/\($0)" } } + [parameters]
+        bundles.flatMap { bundle in Self.bundleRequired.map { "\(bundle)/\($0)" } } + [parameters] + extraFiles
     }
 
     /// Files that are copied when present and not missed when absent.
@@ -90,6 +122,7 @@ enum LocalModel: String, CaseIterable, Sendable {
     /// asked about first.
     static func detect(in folder: HeldFolder) -> LocalModel? {
         if folder.hasFolder("Segmentation.mlmodelc") { return .diarization }
+        if folder.hasFolder("cohere_decoder_cache_external_v5.mlmodelc") { return .cohereNano }
         if folder.hasFolder("JointDecisionv3.mlmodelc") { return .parakeetV3 }
         if folder.hasFolder("JointDecision.mlmodelc") { return .parakeetV2 }
         return nil
@@ -151,8 +184,9 @@ enum LocalModelProblem: Error, Equatable, Sendable, CustomStringConvertible {
             return "\(path) is a link to a folder, and Meetfacts does not look through links. "
                 + "Give `meetfacts models import` the folder itself."
         case .unrecognisedFolder(let path):
-            return "\(path) does not look like a supported model folder: it has none of "
-                + "Segmentation.mlmodelc, JointDecisionv3.mlmodelc or JointDecision.mlmodelc. \(Self.guide)"
+            return "\(path) does not look like a supported model folder: it has none of Segmentation.mlmodelc, "
+                + "cohere_decoder_cache_external_v5.mlmodelc, JointDecisionv3.mlmodelc or JointDecision.mlmodelc. "
+                + "\(Self.guide)"
         case .missing(let model, let paths):
             return "the \(model.title) are incomplete. Missing: \(paths.joined(separator: ", ")). "
                 + "Download \(model.repository) again in full, then import it again. \(Self.guide)"
@@ -230,7 +264,7 @@ struct LocalModelReceipt: Codable, Equatable, Sendable {
 }
 
 struct LocalModelStore: Sendable {
-    /// Larger than the largest supported file (the 445 MB encoder weights)
+    /// Larger than the largest supported file (Nano's 717 MB encoder weights)
     /// and small enough that a wrong folder cannot fill the disk.
     static let largestFile: Int64 = 1 << 30
 
@@ -316,10 +350,11 @@ struct LocalModelStore: Sendable {
             guard psi(in: json) != nil else {
                 throw LocalModelProblem.malformed(model, path, "it has no PLDA psi tensor")
             }
-        case .parakeetV3, .parakeetV2:
+        case .parakeetV3, .parakeetV2, .cohereNano:
             guard let vocabulary = json as? [String: String], !vocabulary.isEmpty,
                 vocabulary.keys.allSatisfy({ Int($0) != nil })
             else { throw LocalModelProblem.malformed(model, path, "it is not a token vocabulary") }
+            guard model != .cohereNano else { return }
             // v2 has about a thousand tokens and v3 about eight thousand.
             let multilingual = vocabulary.count >= 4096
             guard multilingual == (model == .parakeetV3) else {

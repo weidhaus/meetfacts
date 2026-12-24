@@ -150,6 +150,7 @@ struct SelfTest: ParsableCommand {
             ("localModelGuide", LocalModelChecks.guide),
             ("localModelDownload", LocalModelChecks.download),
             ("modelFetch", ModelFetchChecks.noFetch),
+            ("cohereNano", CohereChecks.run),
             ("voiceNoteInbox", VoiceNoteChecks.inbox),
             ("exports", ExportChecks.render),
             ("exportDelivery", ExportChecks.delivery),

@@ -17,6 +17,7 @@ struct HomePane: View {
             let speech: String
             switch Config.transcriptionEngine() {
             case "parakeet-v2": speech = "Parakeet v2 · English"
+            case "cohere-nano": speech = "Cohere 2 Nano · 14 languages"
             case "omlx": speech = "oMLX · " + (Config.transcriptionModel() ?? "Automatic")
             default: speech = "Parakeet v3 · 25 languages"
             }

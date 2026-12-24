@@ -83,6 +83,9 @@ enum ModelFetchChecks {
         let v2 = failure { try await ParakeetEngine(version: .v2, store: store).prepare() }
         c.expect(v2 as? LocalModelProblem, .notInstalled(.parakeetV2),
                  "cold store: the v2 engine refuses with 'not installed'")
+        let nano = failure { try await CohereEngine(store: store).prepare() }
+        c.expect(nano as? LocalModelProblem, .notInstalled(.cohereNano),
+                 "cold store: the Cohere engine refuses with 'not installed'")
         let speakers = failure { _ = try await SpeakerDiarizer(store: store).diarize(clip) }
         c.expect(speakers as? LocalModelProblem, .notInstalled(.diarization),
                  "cold store: the diarizer refuses with 'not installed'")
@@ -107,6 +110,8 @@ enum ModelFetchChecks {
         c.expect(loadFailed(v3, .parakeetV3), true, "unloadable v3 model: 'would not load', with what to do")
         let v2 = failure { try await ParakeetEngine(version: .v2, store: store).prepare() }
         c.expect(loadFailed(v2, .parakeetV2), true, "unloadable v2 model: 'would not load'")
+        let nano = failure { try await CohereEngine(store: store).prepare() }
+        c.expect(loadFailed(nano, .cohereNano), true, "unloadable Cohere model: 'would not load'")
         let speakers = failure { _ = try await SpeakerDiarizer(store: store).diarize(clip) }
         c.expect(loadFailed(speakers, .diarization), true, "unloadable diarization models: 'would not load'")
         c.expect(spy.taken().count, 0, "unloadable models: no replacement was asked for")

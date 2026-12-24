@@ -44,7 +44,7 @@ struct LocalModelDownload: Sendable {
 
     /// Hugging Face's address for one file of one repository at one revision.
     func url(of model: LocalModel, _ path: String) -> URL {
-        base.appending(path: "\(model.repository)/resolve/\(model.pin.revision)/\(path)")
+        base.appending(path: "\(model.repository)/resolve/\(model.pin.revision)/\(model.remotePath(path))")
     }
 
     /// The bytes a download of `model` transfers.

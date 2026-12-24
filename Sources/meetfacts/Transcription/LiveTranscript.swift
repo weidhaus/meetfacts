@@ -205,12 +205,18 @@ final class LiveTranscript {
         return out
     }
 
-    /// Whether this recording gets a live transcript: switched on, and the
-    /// recording is transcribed on this Mac. A speech server (oMLX) would be
-    /// sent the newest seconds of the call every second; that is not done.
+    /// Whether this recording gets a live transcript: switched on, the
+    /// recording is transcribed on this Mac, and a model can write it
+    /// (`LocalModel.live`). A speech server (oMLX) would be sent the newest
+    /// seconds of the call every second; that is not done.
     nonisolated static func wanted() -> Bool {
-        Config.liveTranscriptEnabled() && Config.transcriptionEnabled()
-            && ParakeetEngine.version(forConfigured: Config.transcriptionEngine()) != nil
+        Config.liveTranscriptEnabled() && Config.transcriptionEnabled() && model() != nil
+    }
+
+    /// The Parakeet model that writes it, for the configured engine.
+    nonisolated static func model() -> LocalModel? {
+        LocalModel.speech(forConfigured: Config.transcriptionEngine())?
+            .live { (try? LocalModelStore.standard.ready($0)) != nil }
     }
 }
 
@@ -265,7 +271,7 @@ final class WindowedLiveTranscriber: LiveTranscriber {
 
     func start(tails: [LiveTrack: LiveAudioTail], into live: LiveTranscript) {
         stop()
-        let version = ParakeetEngine.version(forConfigured: Config.transcriptionEngine()) ?? .v3
+        let version = ParakeetEngine.version(for: LiveTranscript.model() ?? .parakeetV3)
         task = Task.detached(priority: .utility) {
             let engine = ParakeetEngine(version: version)
             do {

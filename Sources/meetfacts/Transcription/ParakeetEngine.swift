@@ -16,7 +16,7 @@ actor ParakeetEngine: TranscriptionEngine {
 
         var description: String {
             switch self {
-            case .notPrepared: return "parakeet engine used before prepare()"
+            case .notPrepared: return "speech engine used before prepare()"
             case .unreadableAudio(let url, let e):
                 return "unreadable or empty audio \(url.lastPathComponent)"
                     + (e.map { ": \($0)" } ?? "")
@@ -32,14 +32,9 @@ actor ParakeetEngine: TranscriptionEngine {
     private var manager: AsrManager?
     private var models: AsrModels?
 
-    /// Map a configured engine string to a Parakeet version; nil for unknown
-    /// names (callers warn and fall back to the default).
-    static func version(forConfigured engine: String) -> AsrModelVersion? {
-        switch engine {
-        case "parakeet": return .v3
-        case "parakeet-v2": return .v2
-        default: return nil
-        }
+    /// The Parakeet version an imported model holds.
+    static func version(for model: LocalModel) -> AsrModelVersion {
+        model == .parakeetV2 ? .v2 : .v3
     }
 
     /// Which imported model a Parakeet version is loaded from.
