@@ -92,7 +92,13 @@ final class SpeakerDiarizer: @unchecked Sendable {
         // The system track is diarized before it is transcribed, so the
         // engine's own check came too late for it.
         try ParakeetEngine.probe(audio)
-        let result = try await manager.process(audio)
+        // What `process(audio)` does, but with the resampler it used before
+        // 0.18. The new default took 2.6 s longer on a 36-minute track.
+        let (source, seconds) = try AudioSourceFactory().makeDiskBackedSource(
+            from: audio, targetSampleRate: OfflineDiarizerConfig.default.segmentation.sampleRate,
+            resamplerQuality: .fast)
+        defer { source.cleanup() }
+        let result = try await manager.process(audioSource: source, audioLoadingSeconds: seconds)
         let turns = result.segments.map {
             SpeakerTurn(
                 speakerId: $0.speakerId,
