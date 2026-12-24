@@ -13,7 +13,7 @@ struct Diarize: ParsableCommand {
     @Argument(help: "Audio file (anything AVAudioFile reads).")
     var path: String
 
-    @Option(name: .long, help: "Clustering distance threshold (default: meeting-calibrated).")
+    @Option(name: .long, help: "Clustering threshold as a cosine similarity (default: meeting-calibrated).")
     var threshold: Double?
 
     @Option(name: .long, help: "Force an exact speaker count.")

@@ -66,7 +66,11 @@ actor ParakeetEngine: TranscriptionEngine {
         try store.verify(local)
         ModelFetch.forbid()
         let models: AsrModels
-        let manager = AsrManager()
+        // FluidAudio 0.18's seam repair re-decodes gaps at chunk seams: on a
+        // 36-minute meeting it took 19 s to 32 s with no measurable gain.
+        // Its new default resampler took 2.3 s longer on each 36-minute track;
+        // `.fast` is the one it used before.
+        let manager = AsrManager(config: ASRConfig(seamGapRepair: false, resamplerQuality: .fast))
         do {
             models = try await AsrModels.load(from: store.directory(for: local), version: version)
             try await manager.loadModels(models)

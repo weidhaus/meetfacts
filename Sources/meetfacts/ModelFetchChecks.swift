@@ -5,7 +5,7 @@ import Foundation
 ///
 /// Reading the code says Meetfacts no longer calls a FluidAudio downloader.
 /// It cannot say what FluidAudio does once it is handed a folder it dislikes,
-/// because that is FluidAudio's behaviour: at the pinned 0.15.5 every loader
+/// because that is FluidAudio's behaviour: at the pinned 0.18.8 every loader
 /// downloads what is missing, and deletes and re-downloads what will not
 /// load. So this points FluidAudio's registry at a throwaway listener on
 /// loopback, drives each way a load can go wrong, and requires the listener
