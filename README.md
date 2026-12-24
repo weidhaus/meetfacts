@@ -164,8 +164,10 @@ only when you ask ([docs/local-models.md](docs/local-models.md)). Parakeet TDT
 0.6B (v2/v3) is by **NVIDIA**, used under
 [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). Speaker diarization
 derives from **pyannote** `speaker-diarization-community-1` (segmentation by
-Plaquet & Bredin; WeSpeaker embeddings by Wang et al.), also CC-BY-4.0. Both
-were converted to Core ML by [FluidInference](https://github.com/FluidInference/FluidAudio).
+Plaquet & Bredin; WeSpeaker embeddings by Wang et al.), also CC-BY-4.0.
+Cohere Transcribe 2.0 Nano, the optional quality engine, is by **Cohere
+Labs**, used under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+All were converted to Core ML by [FluidInference](https://github.com/FluidInference/FluidAudio).
 Third-party code licences are in [NOTICE](NOTICE); model weight terms are in
 [MODELS.md](MODELS.md). Brand assets and rules are in [Branding/](Branding/brand.md).
 

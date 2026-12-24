@@ -62,6 +62,34 @@ extension LocalModel {
                     .init("parakeet_vocab.json", 18762, "57019fe3c745772ca83a1b048a4bb951cd51329504ea33d4d83316b96e279a97"),  // git
                     .init("README.md", 1665, "491eac9a160dc7b0f7ce1210dea4fff6df0222124e93ea83ae2cd72827b4ce02"),  // git
                 ])
+        case .cohereNano:
+            return LocalModelPin(
+                revision: "e7abe35295a4d6e7cea3d8c81655f7223f10b31f",
+                files: [
+                    .init("cohere_encoder_v3.mlmodelc/analytics/coremldata.bin", 243, "fc59f7238bcc83c37264b606ebca423a43e0febdc0981c3af9cbfa304416012c"),  // lfs
+                    .init("cohere_encoder_v3.mlmodelc/coremldata.bin", 758, "94d1cebd1d887379d03cb9cbae599ffb08c2d198d13e7c9ce2b051c91838587f"),  // lfs
+                    .init("cohere_encoder_v3.mlmodelc/metadata.json", 3539, "6df011c3f6b833bb6ae49fc9e53ba23132d7cab23f97790d8c3485f57eea945a"),  // git
+                    .init("cohere_encoder_v3.mlmodelc/model.mil", 1155951, "9f14e5ebfe4c13275b27b0a7a14cfe401a6eb768221fa51f8b05e22c021f805f"),  // git
+                    .init("cohere_encoder_v3.mlmodelc/weights/weight.bin", 717348480, "88d469357911f49f30aa93c8cb59515a050823a28b735433aaf465b432f7ce41"),  // lfs
+                    .init("cohere_decoder_cache_external_v5.mlmodelc/analytics/coremldata.bin", 243, "949b5884649143ae45e023823b4953fe6d4a34952279008c6e9af18f5ed52170"),  // lfs
+                    .init("cohere_decoder_cache_external_v5.mlmodelc/coremldata.bin", 1351, "02bce4ed24806a875b2bf26c9f1c03e8401eb9d918eac83fb2d3eaf75cf31366"),  // lfs
+                    .init("cohere_decoder_cache_external_v5.mlmodelc/metadata.json", 10941, "145ff1f21d58824f48d42a0dcb4d85d0b83faf3fad850e8bee75f0cb5da4d830"),  // git
+                    .init("cohere_decoder_cache_external_v5.mlmodelc/model.mil", 171733, "86eedd9c9cfd0b67947b7b240d50c0252e1f364511e8e6bd99d0997b78aaeefa"),  // git
+                    .init("cohere_decoder_cache_external_v5.mlmodelc/weights/weight.bin", 151202112, "58fac465074686f129bc02b5e01412b36fe9f708c92f6d3006df6821a88968f2"),  // lfs
+                    .init("cohere_cross_kv.mlmodelc/analytics/coremldata.bin", 243, "d0a57fa09e967b8dc6cf4c7eee3f18573851e5fad59f88ec8d9342c87e544393"),  // lfs
+                    .init("cohere_cross_kv.mlmodelc/coremldata.bin", 708, "31d91870cebca71a254aaac74d610a9bfb5255a69e35314b0c4acaf1979fdf56"),  // lfs
+                    .init("cohere_cross_kv.mlmodelc/metadata.json", 4245, "1a6b24a3e0a9061e104950c7cb67f4aba648f8318973b8477b7ed9abc6392bff"),  // git
+                    .init("cohere_cross_kv.mlmodelc/model.mil", 22127, "3da561cffc85ae35d080fd3183a937de2d68f98b15a1b5904d47cc5bb928ed9f"),  // git
+                    .init("cohere_cross_kv.mlmodelc/weights/weight.bin", 16781184, "9bb78b81803bcbf2e4d194dfebf2e84a96359fc56d94404bab3a80b661d328d7"),  // lfs
+                    .init("cohere_alignment_head.mlmodelc/analytics/coremldata.bin", 243, "80194757ad5bf93ade57a102ee9c1dd9af4537eb0d7090d47fcd88b0c2100f4f"),  // lfs
+                    .init("cohere_alignment_head.mlmodelc/coremldata.bin", 738, "3477c0b78200a83872070a506e9dd0ab75118866750d23a3dccd5e35e4960abe"),  // lfs
+                    .init("cohere_alignment_head.mlmodelc/metadata.json", 3485, "55194e468d8359eb432a81b07a4cabe459aeaac8b75d777457e10eb862c206b3"),  // git
+                    .init("cohere_alignment_head.mlmodelc/model.mil", 55308, "7574ddbac4741b9bcd635998a5f2f1111e0d191db3e5e971de5c6fc900e54561"),  // git
+                    .init("cohere_alignment_head.mlmodelc/weights/weight.bin", 53796416, "f7d7d7f7b0554a406c1955d85b8a018df8e9460b08c18aae1d60f19a93540f2e"),  // lfs
+                    .init("vocab.json", 322131, "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076"),  // git
+                    .init("alignment_tokenizer.json", 1639617, "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587"),  // git
+                    .init("README.md", 14442, "882a0ebce9bf75d0c50f734736cf296473ce59f44f2f33942f62c30497ed0c1a"),  // git
+                ])
         case .diarization:
             return LocalModelPin(
                 revision: "7eab74f3463c736418d0eb10296261ae581146c9",

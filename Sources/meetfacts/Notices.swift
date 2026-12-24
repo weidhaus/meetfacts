@@ -60,6 +60,12 @@ enum Notices {
           Core ML by Fluid Inference.
           https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml
 
+        Cohere Transcribe 2.0 Nano (Core ML) — Apache License 2.0
+          The quality alternative, when configured. Cohere Labs, converted to
+          Core ML by Fluid Inference.
+          https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml
+          https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+
         Speaker diarization (Core ML) — CC BY 4.0
           Modified Core ML conversions of the pyannote Community-1 pipeline.
           Attribution: pyannote, WeSpeaker, BUT Speech@FIT, and Fluid

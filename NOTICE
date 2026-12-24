@@ -30,7 +30,8 @@ Model weights
 --------------------------------------------------------------------------------
 
   meetfacts does not redistribute model weights and does not download them.
-  Parakeet ASR and the speaker diarization models are downloaded by the user
+  Parakeet ASR, Cohere Transcribe 2.0 Nano (Apache License 2.0) and the
+  speaker diarization models are downloaded by the user
   from their publisher and imported with `meetfacts models import`, which keeps
   the publisher's LICENSE, NOTICE.md and README.md beside the copy when the
   download has them. Their licence terms are set by their publishers and are

@@ -51,9 +51,9 @@ enum Config {
         transcription()?["enabled"] as? Bool ?? true
     }
 
-    /// Configured engine name: "parakeet", "parakeet-v2" or "omlx" — the
-    /// server's speech models. The coordinator warns and falls back to
-    /// parakeet for anything else.
+    /// Configured engine name: "parakeet", "parakeet-v2", "cohere-nano" or
+    /// "omlx" — the server's speech models (`LocalModel.speech`). The
+    /// coordinator warns and falls back to parakeet for anything else.
     static func transcriptionEngine() -> String {
         transcription()?["engine"] as? String ?? "parakeet"
     }

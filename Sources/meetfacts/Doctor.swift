@@ -132,8 +132,7 @@ enum DoctorReport {
                 remediation: nil
             )
         }
-        let version = ParakeetEngine.version(forConfigured: Config.transcriptionEngine()) ?? .v3
-        return modelCheck("transcription", ParakeetEngine.localModel(for: version), in: store)
+        return modelCheck("transcription", ModelsCommand.wanted()[0], in: store)
     }
 
     /// The same for the speaker-diarization models.

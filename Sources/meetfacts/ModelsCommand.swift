@@ -15,8 +15,7 @@ struct ModelsCommand: ParsableCommand {
 
     /// The models this configuration would actually load.
     static func wanted() -> [LocalModel] {
-        let version = ParakeetEngine.version(forConfigured: Config.transcriptionEngine()) ?? .v3
-        let speech = ParakeetEngine.localModel(for: version)
+        let speech = LocalModel.speech(forConfigured: Config.transcriptionEngine()) ?? .parakeetV3
         return Config.diarizationEnabled() ? [speech, .diarization] : [speech]
     }
 
@@ -58,7 +57,7 @@ struct ModelsCommand: ParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Download a model's pinned revision from Hugging Face, check it and install it.")
 
-        @Argument(help: "parakeet-v3, parakeet-v2 or diarization. The models the config uses when omitted.")
+        @Argument(help: "parakeet-v3, parakeet-v2, cohere-nano or diarization. The models the config uses when omitted.")
         var model: String?
 
         func run() throws {
@@ -99,7 +98,7 @@ struct ModelsCommand: ParsableCommand {
         @Argument(help: "The folder the model files are in.")
         var folder: String
 
-        @Option(name: .customLong("as"), help: "Which model this is: parakeet-v3, parakeet-v2 or diarization. Worked out from the folder when omitted.")
+        @Option(name: .customLong("as"), help: "Which model this is: parakeet-v3, parakeet-v2, cohere-nano or diarization. Worked out from the folder when omitted.")
         var model: String?
 
         @Flag(name: .long, help: "Accept files that are not the revision this version recognises. They are recorded as unpinned.")
@@ -193,14 +192,13 @@ struct ModelsCommand: ParsableCommand {
         /// Settings › Models runs the same thing.
         static func exercise(_ clip: URL) async throws -> [String] {
             let wanted = ModelsCommand.wanted()
-            let version = ParakeetEngine.version(forConfigured: Config.transcriptionEngine()) ?? .v3
-            let engine = ParakeetEngine(version: version)
+            let engine = wanted[0].engine()
             try await engine.prepare()
             let segments = try await engine.transcribe(clip)
             await engine.release()
             let text = segments.map(\.text).joined(separator: " ")
             var lines = [
-                "✓ \(ParakeetEngine.localModel(for: version).rawValue) loaded from disk and transcribed the clip:",
+                "✓ \(wanted[0].rawValue) loaded from disk and transcribed the clip:",
                 "    \(text.isEmpty ? "(no speech recognised)" : text)",
             ]
             guard wanted.contains(.diarization) else { return lines }

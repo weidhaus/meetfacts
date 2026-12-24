@@ -16,6 +16,10 @@ A file stored in Git LFS already has a SHA-256 there (its LFS object id), and
 that is used as published. The small files kept in plain git have no SHA-256
 in the API, so those are fetched at the pinned revision and hashed here.
 
+A model kept in a subfolder of its repository is listed by the paths inside
+that subfolder, the paths it is installed under; its attribution files are
+taken from the top of the repository.
+
 The result says "these bytes are revision X". It does not say revision X is
 trustworthy; nobody independent signs these repositories, and this file does
 not pretend to be that signature.
@@ -35,7 +39,7 @@ BUNDLE_FILES = [
     "weights/weight.bin",
 ]
 
-# case name, repository, revision, compiled bundles, plain files, attribution files
+# case name, repository, revision, compiled bundles, plain files, attribution files, subfolder
 MODELS = [
     (
         "parakeetV3",
@@ -44,6 +48,7 @@ MODELS = [
         ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"],
         ["parakeet_vocab.json"],
         ["README.md"],
+        None,
     ),
     (
         "parakeetV2",
@@ -52,6 +57,21 @@ MODELS = [
         ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecision.mlmodelc"],
         ["parakeet_vocab.json"],
         ["README.md"],
+        None,
+    ),
+    (
+        "cohereNano",
+        "cohere-transcribe-2.0-nano-coreml",
+        "e7abe35295a4d6e7cea3d8c81655f7223f10b31f",
+        [
+            "cohere_encoder_v3.mlmodelc",
+            "cohere_decoder_cache_external_v5.mlmodelc",
+            "cohere_cross_kv.mlmodelc",
+            "cohere_alignment_head.mlmodelc",
+        ],
+        ["vocab.json", "alignment_tokenizer.json"],
+        ["README.md"],
+        "f16",
     ),
     (
         "diarization",
@@ -60,6 +80,7 @@ MODELS = [
         ["Segmentation.mlmodelc", "FBank.mlmodelc", "Embedding.mlmodelc", "PldaRho.mlmodelc"],
         ["plda-parameters.json"],
         ["LICENSE", "NOTICE.md", "README.md"],
+        None,
     ),
 ]
 
@@ -82,7 +103,7 @@ def main():
         "    var pin: LocalModelPin {",
         "        switch self {",
     ]
-    for case, repo, revision, bundles, plain, attribution in MODELS:
+    for case, repo, revision, bundles, plain, attribution, subfolder in MODELS:
         tree = json.loads(
             get(f"https://huggingface.co/api/models/{OWNER}/{repo}/tree/{revision}?recursive=true&limit=1000")
         )
@@ -93,14 +114,15 @@ def main():
         out.append(f'                revision: "{revision}",')
         out.append("                files: [")
         for path in wanted:
-            entry = entries.get(path)
+            remote = f"{subfolder}/{path}" if subfolder and path not in attribution else path
+            entry = entries.get(remote)
             if entry is None:
-                sys.exit(f"{repo}@{revision} has no {path}")
+                sys.exit(f"{repo}@{revision} has no {remote}")
             if "lfs" in entry:
                 digest, source = entry["lfs"]["oid"], "lfs"
                 size = entry["lfs"]["size"]
             else:
-                data = get(f"https://huggingface.co/{OWNER}/{repo}/resolve/{revision}/{path}")
+                data = get(f"https://huggingface.co/{OWNER}/{repo}/resolve/{revision}/{remote}")
                 digest, source, size = hashlib.sha256(data).hexdigest(), "git", len(data)
                 if size != entry["size"]:
                     sys.exit(f"{repo}@{revision} {path}: fetched {size} bytes, tree says {entry['size']}")

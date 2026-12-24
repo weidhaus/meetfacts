@@ -969,13 +969,13 @@ actor TranscriptionCoordinator {
             self.engine = engine
             return engine
         }
-        let version = ParakeetEngine.version(forConfigured: configured)
-        if version == nil {
+        let speech = LocalModel.speech(forConfigured: configured)
+        if speech == nil {
             logError(Data(
                 "warning: unknown transcription engine \"\(configured)\" — using parakeet\n".utf8
             ))
         }
-        let engine = ParakeetEngine(version: version ?? .v3)
+        let engine = (speech ?? .parakeetV3).engine()
         try await engine.prepare()
         self.engine = engine
         return engine

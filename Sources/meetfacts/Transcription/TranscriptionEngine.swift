@@ -58,6 +58,45 @@ struct TranscriptSegment: Sendable, Equatable {
     }
 }
 
+/// The speech engines that run on this Mac, by the name the config gives
+/// them: the one place a configured name becomes a model and an engine.
+/// "omlx" is a server, not one of these.
+extension LocalModel {
+    /// The speech model behind a configured engine name; nil for "omlx" and
+    /// for names nobody knows, which callers warn about and run Parakeet v3 for.
+    static func speech(forConfigured engine: String) -> LocalModel? {
+        switch engine {
+        case "parakeet": return .parakeetV3
+        case "parakeet-v2": return .parakeetV2
+        case "cohere-nano": return .cohereNano
+        default: return nil
+        }
+    }
+
+    /// The engine that transcribes with this speech model.
+    func engine(store: LocalModelStore = .standard) -> TranscriptionEngine {
+        switch self {
+        case .parakeetV3, .parakeetV2: return ParakeetEngine(version: ParakeetEngine.version(for: self), store: store)
+        case .cohereNano: return CohereEngine(store: store)
+        case .diarization: preconditionFailure("the speaker models transcribe nothing")
+        }
+    }
+
+    /// The model that writes the live transcript while a recording made with
+    /// this one goes on, or nil for none. Parakeet re-reads the newest
+    /// seconds about once a second, which Nano is too slow for, so Parakeet
+    /// v3 does it beside Nano when it is installed; when it is not, there is
+    /// no live transcript, and nothing to report: the final transcript is
+    /// still Nano's. Pure, given `installed`.
+    func live(installed: (LocalModel) -> Bool) -> LocalModel? {
+        switch self {
+        case .parakeetV3, .parakeetV2: return self
+        case .cohereNano: return installed(.parakeetV3) ? .parakeetV3 : nil
+        case .diarization: return nil
+        }
+    }
+}
+
 /// A speech-to-text engine meetfacts can run locally. Engines are prepared lazily
 /// (model download + load) when the transcription queue has work and released
 /// when it drains, so meetfacts never idles holding gigabytes of model weights.

@@ -13,17 +13,24 @@ enum LocalModelGuide {
     /// single flag did not all take effect when this was tried (hf 2.2.0):
     /// one model came back missing with no error.
     static func downloadCommand(for model: LocalModel) -> String {
-        let patterns = model.bundles.map { "\"\($0)/*\"" } + [model.parameters] + model.attribution
+        let files = model.bundles.map { "\($0)/*" } + [model.parameters] + model.extraFiles + model.attribution
+        let patterns = files.map { model.remotePath($0) }.map { $0.contains("*") ? "\"\($0)\"" : $0 }
         var lines = ["hf download \(model.repository)", "--revision \(model.pin.revision)"]
         lines += patterns.map { "--include \($0)" }
         lines.append("--local-dir ~/Downloads/\(model.folder)")
         return lines.joined(separator: " \\\n      ")
     }
 
+    /// The folder the model files land in: the download's own, or the
+    /// subfolder of it the repository keeps them in.
+    static func importFolder(for model: LocalModel) -> String {
+        "~/Downloads/\(model.folder)" + (model.subfolder.map { "/\($0)" } ?? "")
+    }
+
     private static func block(for model: LocalModel) -> String {
         """
             \(downloadCommand(for: model))
-            meetfacts models import ~/Downloads/\(model.folder)
+            meetfacts models import \(importFolder(for: model))
         """
     }
 
@@ -58,6 +65,10 @@ enum LocalModelGuide {
                25 European languages. The default.
              \(LocalModel.parakeetV2.repository)   CC BY 4.0, \(LocalModel.parakeetV2.approximateSize)
                English only. Chosen in Settings › Models, or "engine": "parakeet-v2".
+             \(LocalModel.cohereNano.repository)   Apache 2.0, \(LocalModel.cohereNano.approximateSize)
+               14 languages, slower and more accurate. Chosen in Settings ›
+               Models, or "engine": "cohere-nano". The live transcript still
+               comes from Parakeet v3 when it is installed.
            Speakers, optional:
              \(LocalModel.diarization.repository)   CC BY 4.0 for the files used, \(LocalModel.diarization.approximateSize)
                Labels the other side of a call as them 1, them 2, … Without
@@ -76,6 +87,10 @@ enum LocalModelGuide {
            `--revision` is the exact revision this version of Meetfacts
            recognises. `--local-dir` matters: without it the folder holds
            links into a cache, and Meetfacts copies real files only.
+
+           Cohere 2 Nano instead, from the f16 folder of its repository:
+
+        \(block(for: .cohereNano))
 
         3. Download and import the speaker models by hand (optional)
 

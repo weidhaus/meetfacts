@@ -233,8 +233,9 @@ struct MeetfactsLinkWork: LinkWork {
         var can: [MacLink.Ability] = [.transcribe] + sync
         if Config.diarizationEnabled() { can.append(.speakers) }
         if case .engine = await Summarizer.resolveEngine() { can.append(.summarise) }
-        let omlx = Config.transcriptionEngine() == "omlx"
-        return (can, omlx ? "oMLX \(Config.transcriptionModel() ?? "")".trimmingCharacters(in: .whitespaces) : "Parakeet v3")
+        let engine = Config.transcriptionEngine()
+        let local = engine == "cohere-nano" ? "Cohere 2 Nano" : "Parakeet v3"
+        return (can, engine == "omlx" ? "oMLX \(Config.transcriptionModel() ?? "")".trimmingCharacters(in: .whitespaces) : local)
     }
 
     /// The recordings folder, while Settings › iPhone › Sync Meetings is on.
@@ -247,7 +248,7 @@ struct MeetfactsLinkWork: LinkWork {
         guard Config.transcriptionEnabled() else { throw MacLink.Failure("Transcription is off in Meetfacts on your Mac.") }
         let engine: TranscriptionEngine = Config.transcriptionEngine() == "omlx"
             ? OMLXSpeechEngine(requested: Config.transcriptionModel() ?? "")
-            : ParakeetEngine(version: ParakeetEngine.version(forConfigured: Config.transcriptionEngine()) ?? .v3)
+            : (LocalModel.speech(forConfigured: Config.transcriptionEngine()) ?? .parakeetV3).engine()
         try await engine.prepare()
         progress(0.1)
         let segments: [TranscriptSegment]

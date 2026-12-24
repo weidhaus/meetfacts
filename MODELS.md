@@ -10,12 +10,15 @@ because "fetched from the publisher at the user's request" shrinks the question
 to *"is commercial use permitted"* — it does not remove it.
 
 Licences verified 2026-09-04; revisions and the diarization licence scope
-re-read 2026-10-13. Re-check before any release that changes the model set.
+re-read 2026-10-13; Cohere Transcribe 2.0 Nano added 2026-12-24 from its model
+card (`license: apache-2.0`). Re-check before any release that changes the
+model set.
 
 | Model | Publisher repository | Revision meetfacts recognises | Licence | Commercial use | Gated |
 |---|---|---|---|---|---|
 | Parakeet TDT 0.6B v3 (default) | `FluidInference/parakeet-tdt-0.6b-v3-coreml` | `7dd20fe6b1797d35f5e3307e8b1732d9a178edfe` | CC-BY-4.0 | Yes — upstream card says "ready for commercial/non-commercial use" | No |
 | Parakeet TDT 0.6B v2 | `FluidInference/parakeet-tdt-0.6b-v2-coreml` | `ee09c569f73759e6d44c9bd16766f477b2b36d39` | CC-BY-4.0 | Yes — same wording | No |
+| Cohere Transcribe 2.0 Nano, FP16 | `FluidInference/cohere-transcribe-2.0-nano-coreml`, folder `f16` | `e7abe35295a4d6e7cea3d8c81655f7223f10b31f` | Apache-2.0 | Yes — Apache-2.0 permits it | No |
 | Speaker diarization | `FluidInference/speaker-diarization-coreml` | `7eab74f3463c736418d0eb10296261ae581146c9` | CC-BY-4.0 for the files used — see scope note | Yes | No — **but see below** |
 
 **Revisions.** `import` compares every file with the SHA-256 it has at the
@@ -34,7 +37,8 @@ imports only `Segmentation`, `FBank`, `Embedding`, `PldaRho` and
 `pyannote_segmentation` / `wespeaker*` files that carry other terms.
 
 Upstream sources: Parakeet weights are NVIDIA's (`nvidia/parakeet-tdt-0.6b-v3`
-and `-v2`). The diarization models derive from
+and `-v2`). Cohere Transcribe 2.0 Nano is Cohere Labs'
+(`CohereLabs/cohere-transcribe-2.0-nano`). The diarization models derive from
 `pyannote/speaker-diarization-community-1` — segmentation (Plaquet & Bredin,
 2023), WeSpeaker embeddings (Wang et al., 2023), and VBx-style clustering
 (Landini et al., 2022) — converted to Core ML by FluidInference.

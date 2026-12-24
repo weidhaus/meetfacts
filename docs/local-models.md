@@ -44,10 +44,12 @@ Two different things happen.
 |---|---|---|---|---|
 | Speech (required) | `FluidInference/parakeet-tdt-0.6b-v3-coreml` | CC BY 4.0 | ~480 MB | 25 European languages. The default. |
 | Speech, English only | `FluidInference/parakeet-tdt-0.6b-v2-coreml` | CC BY 4.0 | ~465 MB | Instead of v3, with `"transcription": { "engine": "parakeet-v2" }` in the config. |
+| Speech, quality | `FluidInference/cohere-transcribe-2.0-nano-coreml`, folder `f16` | Apache 2.0 | ~943 MB | 14 languages, slower and more accurate. Instead of v3, with `"engine": "cohere-nano"`, or Quality in Settings › Models. The live transcript still comes from Parakeet v3 when it is installed. |
 | Speakers (optional) | `FluidInference/speaker-diarization-coreml` | CC BY 4.0 for the files used | ~22 MB | Labels the far side of a call as `them 1`, `them 2`, … Without it every remote voice is `them`. |
 
 Each repository page (`https://huggingface.co/<repository>`) carries its
-licence; read it before you download. Parakeet is NVIDIA's model; the speaker
+licence; read it before you download. Parakeet is NVIDIA's model and Cohere
+Transcribe 2.0 Nano is Cohere Labs'; the speaker
 models derive from pyannote's Community-1 pipeline, WeSpeaker and BUT
 Speech@FIT; all were converted to Core ML by Fluid Inference. The speaker
 repository is mixed: its `NOTICE.md` says which files CC BY 4.0 covers, and the
@@ -94,7 +96,9 @@ For the English-only v2 model, `meetfacts models guide` does not print a
 command; it is the first one above with the repository
 `FluidInference/parakeet-tdt-0.6b-v2-coreml`, the revision
 `ee09c569f73759e6d44c9bd16766f477b2b36d39`, and `JointDecision.mlmodelc`
-in place of `JointDecisionv3.mlmodelc`.
+in place of `JointDecisionv3.mlmodelc`. `meetfacts models guide` prints the
+command for Cohere 2 Nano, whose files are in the `f16` folder of its
+repository: import that folder.
 
 Three things in those commands matter:
 
